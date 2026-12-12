@@ -1,0 +1,72 @@
+name: Publish stable Windows builds
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a stable tag matching Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Expected a stable release tagged v$version"
+          }
+      - name: Test and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add $env:TARGET
+          cargo test --release --locked --target $env:TARGET
+          cargo build --release --locked --target $env:TARGET
+          Copy-Item -LiteralPath "target/$env:TARGET/release/center-dot.exe" -Destination "center-dot-$env:ARCH.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: center-dot-${{ matrix.arch }}
+          path: center-dot-${{ matrix.arch }}.exe
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish both binaries with SHA-256 checksums
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @("dist/center-dot-x64.exe", "dist/center-dot-arm64.exe")
+          $sums = foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($file))"
+          }
+          $sums | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
+          gh release create $env:GITHUB_REF_NAME @files dist/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes
