@@ -57,14 +57,8 @@ pub fn show(hwnd: HWND, mut cursor: POINT, dark: bool) -> Option<Slide> {
             (&border as *const u32).cast(),
             size_of::<u32>() as u32,
         );
-        let mut motion = windows_core::BOOL(0);
-        let _ = SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some((&mut motion as *mut windows_core::BOOL).cast()),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-        let animate = motion.as_bool() && SetTimer(Some(hwnd), ANIMATION_TIMER, 15, None) != 0;
+        let animate =
+            crate::motion::enabled() && SetTimer(Some(hwnd), ANIMATION_TIMER, 15, None) != 0;
         let distance = (12 * dpi as i32 / 96) * if up { 1 } else { -1 };
         let from = bounds.top + if animate { distance } else { 0 };
         let _ =

@@ -4,6 +4,7 @@ use crate::{
     desktop::{Screen, selected},
     draw::*,
     mark::Bitmap,
+    motion::{Motion, Track},
     theme::{ThemePalette, rgba},
 };
 use windows::Win32::Graphics::{
@@ -116,6 +117,7 @@ impl Hit {
 #[derive(Default)]
 pub struct Input {
     pub hits: Vec<Hit>,
+    pub motion: Motion,
     pub hover: Option<Action>,
     pub down: Option<Hit>,
     pub focus: Option<Action>,
@@ -217,7 +219,9 @@ impl Painter<'_> {
     fn hit(&mut self, area: D2D_RECT_F, a: Action) -> (f32, bool) {
         self.input.hits.push(Hit { area, action: a });
         (
-            flag(self.input.hover == Some(a)),
+            self.input
+                .motion
+                .sample(Track::Hover(a), flag(self.input.hover == Some(a))),
             self.input.down.is_some_and(|h| h.action == a),
         )
     }
@@ -260,9 +264,9 @@ impl Painter<'_> {
             self.dw,
             rect_f(right - 40., y - 10., 40., 20.),
             label,
-            flag(state),
+            self.input.motion.sample(Track::Position(a), flag(state)),
             over,
-            flag(down),
+            self.input.motion.sample(Track::Press(a), flag(down)),
             self.pal,
         );
     }
@@ -274,18 +278,27 @@ impl Painter<'_> {
             5.,
             self.pal.control_recessed,
         );
+        let target = items.iter().position(|&(_, a)| active == a).unwrap_or(0) as f32;
+        let pos = self
+            .input
+            .motion
+            .sample(Track::Position(items[0].1), target);
+        fill_rounded_rect(
+            self.rt,
+            rect_f(x + pos * w, y + 9., w, 32.),
+            4.,
+            self.pal.accent,
+        );
         for (i, &(label, action)) in items.iter().enumerate() {
             let r = rect_f(x + i as f32 * w, y + 9., w, 32.);
             let (over, down) = self.hit(r, action);
-            let color = if active == action {
-                fill_rounded_rect(self.rt, r, 4., self.pal.accent);
-                self.pal.accent_text
-            } else {
-                if over > 0. || down {
-                    fill_rounded_rect(self.rt, r, 4., self.pal.subtle_hover);
-                }
-                self.pal.text_primary
-            };
+            let selected = (1. - (pos - i as f32).abs()).max(0.);
+            let mut hover = self.pal.subtle_hover;
+            hover.a *= over.max(flag(down)) * (1. - selected);
+            if hover.a > 0. {
+                fill_rounded_rect(self.rt, r, 4., hover);
+            }
+            let color = lerp_color(self.pal.text_primary, self.pal.accent_text, selected);
             self.centered(label, r, 13., color);
         }
     }
@@ -303,8 +316,10 @@ impl Painter<'_> {
             self.rt,
             rect_f(x, y + 15., end - x, 20.),
             (((value - lo) * 100 + (hi - lo) / 2) / (hi - lo)) as u32,
-            over > 0.,
-            down,
+            over,
+            self.input
+                .motion
+                .sample(Track::Press(Action::Slide(field)), flag(down)),
             self.pal,
             None,
         );
@@ -869,6 +884,7 @@ impl Painter<'_> {
     pub fn settings(&mut self, c: &Config, v: &View, screens: &[Screen]) {
         self.input.hits.clear();
         let t = |a, b| c.tr(a, b);
+        let (slide, opacity) = self.input.motion.begin(v.page);
         let nav = [
             (Page::Mark, "", t("准星", "Crosshair")),
             (Page::Display, "\u{E7F4}", t("显示器", "Display")),
@@ -880,19 +896,10 @@ impl Painter<'_> {
             let (hover, _) = self.hit(r, Action::Page(page));
             if v.page == page {
                 fill_rounded_rect(self.rt, r, 5., self.pal.nav_selected_bg);
-                fill_rounded_rect(self.rt, rect_f(11., y + 11., 3., 16.), 1.5, self.pal.accent);
-                draw_text(
-                    self.rt,
-                    self.dw,
-                    title,
-                    rect_f(LEFT, 8., 300., 50.),
-                    27.,
-                    WEIGHT_SEMIBOLD,
-                    self.pal.text_primary,
-                    ALIGN_LEFT,
-                );
             } else if hover > 0. {
-                fill_rounded_rect(self.rt, r, 5., self.pal.subtle_hover);
+                let mut ink = self.pal.subtle_hover;
+                ink.a *= hover;
+                fill_rounded_rect(self.rt, r, 5., ink);
             }
             if page == Page::Mark {
                 let ink = self.pal.text_primary;
@@ -928,6 +935,19 @@ impl Painter<'_> {
                 fill_rounded_rect(self.rt, rect_f(146., y + 15., 8., 8.), 4., self.pal.accent);
             }
         }
+        let selected_index = nav
+            .iter()
+            .position(|(page, _, _)| *page == v.page)
+            .unwrap_or(0);
+        let target = 28. + selected_index as f32 * 42.;
+        let top = self.input.motion.sample(Track::Top, target);
+        let bottom = self.input.motion.sample(Track::Bottom, target + 16.);
+        fill_rounded_rect(
+            self.rt,
+            rect_f(11., top, 3., (bottom - top).max(3.)),
+            1.5,
+            self.pal.accent,
+        );
         let status = if !v.saved {
             t("保存失败", "Save failed")
         } else if !v.overlay_ok {
@@ -961,10 +981,51 @@ impl Painter<'_> {
                 self.pal.text_secondary,
             );
         }
+        let start = self.input.hits.len();
+        use windows_numerics::Matrix3x2;
+        let layer = if opacity < 1. {
+            unsafe { self.rt.CreateLayer(None) }.ok()
+        } else {
+            None
+        };
+        if let Some(layer) = &layer {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: rect_f(LEFT - 4., 0., WIDTH_CARD + 8., HEIGHT as f32),
+                maskTransform: Matrix3x2::identity(),
+                opacity,
+                ..Default::default()
+            };
+            unsafe {
+                self.rt.PushLayer(&params, layer);
+            }
+        }
+        unsafe {
+            self.rt.SetTransform(&Matrix3x2::translation(0., slide));
+        }
+        draw_text(
+            self.rt,
+            self.dw,
+            nav[selected_index].2,
+            rect_f(LEFT, 8., 300., 50.),
+            27.,
+            WEIGHT_SEMIBOLD,
+            self.pal.text_primary,
+            ALIGN_LEFT,
+        );
         match v.page {
             Page::Mark => self.mark_page(c, v, selected(screens, c)),
             Page::Display => self.display(c, v, screens),
             Page::General => self.general(c, v),
+        }
+        unsafe {
+            self.rt.SetTransform(&Matrix3x2::identity());
+            if layer.is_some() {
+                self.rt.PopLayer();
+            }
+        }
+        for hit in &mut self.input.hits[start..] {
+            hit.area.top += slide;
+            hit.area.bottom += slide;
         }
         if let Some(p) = &v.picker {
             self.picker(c, p);

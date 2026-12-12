@@ -7,6 +7,7 @@ mod desktop;
 mod draw;
 mod edit;
 mod icon;
+mod motion;
 mod popup;
 
 mod theme;
@@ -44,6 +45,7 @@ struct App {
     menu: HWND,
     dot: HWND,
     user: Input,
+    frames: std::sync::mpsc::SyncSender<()>,
     popup: Input,
     slide: Option<popup::Slide>,
     view: View,
@@ -153,8 +155,12 @@ impl App {
                     painter.settings(&self.cfg, &self.view, &self.screens)
                 }
             });
+        if !is_menu && input.motion.active {
+            let _ = self.frames.try_send(());
+        }
     }
     fn theme(&mut self) {
+        self.user.motion.enabled = motion::enabled();
         self.palette = theme::current_palette(self.cfg.theme);
         apply_win11_backdrop(self.main, self.palette.is_dark, false);
         apply_win11_backdrop(self.menu, self.palette.is_dark, true);
@@ -895,6 +901,7 @@ fn create_app() -> Result<App> {
             menu,
             dot,
             user: Input::default(),
+            frames: motion::frames(main),
             popup: Input::default(),
             slide: None,
             view: View::new(cfg.show_at_launch),

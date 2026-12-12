@@ -137,8 +137,8 @@ pub fn draw_fluent_slider(
     rt: &ID2D1DCRenderTarget,
     track_rect: D2D_RECT_F,
     value_0_100: u32,
-    hovered: bool,
-    dragging: bool,
+    hovered: f32,
+    dragging: f32,
     pal: &ThemePalette,
     fill_color_override: Option<D2D1_COLOR_F>,
 ) {
@@ -178,13 +178,7 @@ pub fn draw_fluent_slider(
     }
 
     let outer_r = 10.0f32;
-    let inner_r = if dragging {
-        4.2
-    } else if hovered {
-        6.8
-    } else {
-        5.2
-    };
+    let inner_r = lerp(lerp(5.2, 6.8, hovered), 4.2, dragging);
 
     unsafe {
         let shadow_col = D2D1_COLOR_F {
