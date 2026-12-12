@@ -51,6 +51,7 @@ struct App {
     palette: theme::ThemePalette,
     canvas: D2dCanvas,
     caption_icon: Option<HICON>,
+    task_icon: Option<HICON>,
     taskbar: u32,
     dirty: bool,
 }
@@ -160,20 +161,34 @@ impl App {
         repaint(self.menu);
     }
     fn refresh_icon(&mut self) {
-        unsafe {
-            let n = GetSystemMetricsForDpi(SM_CXSMICON, dip(self.main)).clamp(16, 64);
-            let pixels = icon::frame(n as usize, !self.palette.is_dark, true);
-            if let Ok(icon) =
-                CreateIconFromResourceEx(&pixels, true, 0x30000, n, n, LR_DEFAULTCOLOR)
-            {
-                SendMessageW(
-                    self.main,
-                    WM_SETICON,
-                    Some(WPARAM(ICON_SMALL as usize)),
-                    Some(LPARAM(icon.0 as isize)),
-                );
-                if let Some(old) = self.caption_icon.replace(icon) {
-                    let _ = DestroyIcon(old);
+        let dpi = dip(self.main);
+        let small = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }.clamp(16, 64);
+        let task = ((24 * dpi + 48) / 96) as i32;
+        for (kind, px, light, slot) in [
+            (
+                ICON_SMALL,
+                small,
+                !self.palette.is_dark,
+                &mut self.caption_icon,
+            ),
+            (
+                ICON_BIG,
+                task,
+                theme::system_taskbar_light_theme(),
+                &mut self.task_icon,
+            ),
+        ] {
+            if let Ok(icon) = icon::load(px, light, true) {
+                unsafe {
+                    SendMessageW(
+                        self.main,
+                        WM_SETICON,
+                        Some(WPARAM(kind as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                    if let Some(old) = slot.replace(icon) {
+                        let _ = DestroyIcon(old);
+                    }
                 }
             }
         }
@@ -742,6 +757,7 @@ fn create_app() -> Result<App> {
             cfg,
             canvas: D2dCanvas::new()?,
             caption_icon: None,
+            task_icon: None,
             taskbar: desktop::taskbar_message(),
             dirty: false,
         };
@@ -787,7 +803,7 @@ fn run() -> Result<()> {
             for h in [app.dot, app.menu, main] {
                 let _ = DestroyWindow(h);
             }
-            if let Some(icon) = app.caption_icon {
+            for icon in [app.caption_icon, app.task_icon].into_iter().flatten() {
                 let _ = DestroyIcon(icon);
             }
         }

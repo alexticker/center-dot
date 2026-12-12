@@ -156,8 +156,7 @@ pub const TRAY: u32 = WM_APP + 1;
 pub fn tray(hwnd: HWND, visible: bool, cfg: &Config, add: bool) -> Result<()> {
     unsafe {
         let n = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()).clamp(16, 64);
-        let frame = icon::frame(n as usize, system_taskbar_light_theme(), visible);
-        let h = CreateIconFromResourceEx(&frame, true, 0x30000, n, n, LR_DEFAULTCOLOR)?;
+        let h = icon::load(n, system_taskbar_light_theme(), visible)?;
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,

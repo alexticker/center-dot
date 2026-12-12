@@ -687,22 +687,21 @@ impl Painter<'_> {
             if page == Page::Mark {
                 let ink = self.pal.text_primary;
                 let cy = y + 19.;
-                stroke_rounded_rect(
-                    self.rt,
-                    rect_f(28.55, cy - 5.45, 10.9, 10.9),
-                    5.45,
-                    1.125,
-                    ink,
-                );
-                fill_rounded_rect(self.rt, rect_f(32.3, cy - 1.7, 3.4, 3.4), 1.7, ink);
-                for d in [-6.35, 6.35] {
+                stroke_rounded_rect(self.rt, rect_f(29.4, cy - 4.6, 9.2, 9.2), 4.6, 1.125, ink);
+                fill_rounded_rect(self.rt, rect_f(32.5, cy - 1.5, 3., 3.), 1.5, ink);
+                for d in [-5.875, 5.875] {
                     fill_rounded_rect(
                         self.rt,
-                        rect_f(34. + d - 1.35, cy - 0.56, 2.7, 1.12),
+                        rect_f(34. + d - 1.8375, cy - 0.56, 3.675, 1.12),
                         0.56,
                         ink,
                     );
-                    fill_rounded_rect(self.rt, rect_f(33.44, cy + d - 1.35, 1.12, 2.7), 0.56, ink);
+                    fill_rounded_rect(
+                        self.rt,
+                        rect_f(33.44, cy + d - 1.8375, 1.12, 3.675),
+                        0.56,
+                        ink,
+                    );
                 }
             } else {
                 draw_fluent_icon(
