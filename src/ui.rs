@@ -85,6 +85,7 @@ pub enum Action {
     English(bool),
     Record,
     ClearKey,
+    ResetKey,
     Open,
     Exit,
 }
@@ -613,15 +614,21 @@ impl Painter<'_> {
                 .unwrap_or_else(|| t("设置快捷键", "Set shortcut").to_string())
         };
         self.button(
-            rect_f(465., 311., 178., 32.),
+            rect_f(384., 311., 164., 32.),
             &key,
             Action::Record,
             v.recording,
         );
         self.button(
-            rect_f(650., 311., 70., 32.),
+            rect_f(556., 311., 58., 32.),
             t("清除", "Clear"),
             Action::ClearKey,
+            false,
+        );
+        self.button(
+            rect_f(622., 311., 98., 32.),
+            t("恢复默认", "Reset"),
+            Action::ResetKey,
             false,
         );
         let hint = if v.key_ok {

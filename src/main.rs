@@ -332,8 +332,12 @@ impl App {
                     self.view.recording = true;
                 }
             }
-            ClearKey => {
-                self.cfg.shortcut = None;
+            ClearKey | ResetKey => {
+                self.cfg.shortcut = if a == ResetKey {
+                    Config::default().shortcut
+                } else {
+                    None
+                };
                 self.sync_key();
             }
             Open => reveal(self.main),
