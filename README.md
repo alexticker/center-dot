@@ -30,6 +30,16 @@
       <sub>Crosshair and live preview</sub>
     </td>
     <td align="center" width="50%">
+      <img src="assets/screenshots/controls-en.png" alt="Center dot and outline controls" /><br />
+      <sub>Center dot and outline</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/presets-en.png" alt="Saved crosshairs and built-in presets" /><br />
+      <sub>Crosshair presets</sub>
+    </td>
+    <td align="center" width="50%">
       <img src="assets/screenshots/custom-en.png" alt="Custom color picker" /><br />
       <sub>Custom color picker</sub>
     </td>
@@ -48,7 +58,11 @@
 
 ## Features
 
-- **Custom crosshair.** Choose a dot, ring, cross, or ring with a dot. Drag a slider or type a value for size (1–20 px), opacity (10–100%), or outline (0–3 px). Press Enter to apply or Esc to cancel. Switch between actual size and 8× preview on light or dark backgrounds.
+On first launch, the marker is a 4 px green dot with a 1 px black outline at full opacity. **Reset style** restores this appearance without changing your saved presets.
+
+- **Static crosshair.** Choose **Cross** to adjust arm length (1–24 px), thickness (1–8 px), and center gap (0–32 px). The gap spans the full distance between opposite arms before outlining. Turn on **T shape** to hide the top arm. Add a center dot (1–12 px) in a separate color or match the crosshair.
+- **Appearance.** Dot, ring, and ring with a dot use a single size (1–20 px). All shapes support opacity (10–100%) and an optional outline (1–3 px). The preview stays visible as you scroll. Switch between actual size and up to 8× zoom on a light or dark background.
+- **Presets.** Apply a built-in design or save the current appearance with a name. Rename or delete saved presets on the **Presets** page. Each preset keeps its own copy of the appearance. Switching presets preserves your display, offsets, and shortcut.
 - **Custom colors.** Pick a preset or open the Windows Color dialog for the marker or outline. Use the spectrum or enter RGB values. Select **Add to Custom Colors** and then **OK** to save a swatch in the shared 16-color palette. **Esc** discards changes.
 - **Pixel positioning.** Each slider covers ±256 physical pixels. Type up to ±9999 px on either axis for larger offsets. The thumb stays at the nearest end when the value exceeds the slider range. Positive values move right or down. Use **Recenter** to bring the marker back if it moves off the selected display.
 - **Global shortcut.** Press **Ctrl + Alt + F8** to show or hide the marker. In **General**, record a different shortcut, clear it, or restore the default.
