@@ -73,4 +73,15 @@ jobs:
             "$hash  $([IO.Path]::GetFileName($file))"
           }
           $sums | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME @files dist/SHA256SUMS.txt --verify-tag --title $env:GITHUB_REF_NAME --notes-from-tag
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repo = $env:GITHUB_REPOSITORY
+          $tag = $env:GITHUB_REF_NAME
+          # The runner's local checkout can lose the original tag annotation.
+          $ref = gh api "repos/$repo/git/ref/tags/$tag" | ConvertFrom-Json
+          $notes = @('--generate-notes')
+          if ($ref.object.type -eq 'tag') {
+            $sha = $ref.object.sha
+            gh api "repos/$repo/git/tags/$sha" --jq .message | Set-Content -LiteralPath release-notes.md -Encoding utf8
+            $notes = @('--notes-file', 'release-notes.md')
+          }
+          gh release create $tag @files dist/SHA256SUMS.txt --verify-tag --title $tag @notes
