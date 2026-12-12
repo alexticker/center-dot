@@ -9,6 +9,7 @@ mod edit;
 mod icon;
 mod motion;
 mod popup;
+mod presets;
 
 mod theme;
 mod ui;
@@ -35,6 +36,8 @@ const OPEN: u32 = WM_APP + 2;
 const PICK: u32 = WM_APP + 3;
 const RELOAD: u32 = WM_APP + 4;
 const STARTUP_ERROR: u32 = WM_APP + 5;
+const EDIT_PRESET: u32 = WM_APP + 7;
+const DELETE_PRESET: u32 = WM_APP + 8;
 const SAVE_TIMER: usize = 1;
 const SHELL_TIMER: usize = 2;
 const KEY_SELECT: u32 = NIN_SELECT | 1;
@@ -341,6 +344,15 @@ impl App {
             LinkColor => {
                 let s = &mut self.cfg.style;
                 s.cross.dot_color = s.cross.dot_color.is_none().then_some(s.color);
+            }
+            SavePreset => notify(self.main, EDIT_PRESET, 0),
+            RenamePreset(i) => notify(self.main, EDIT_PRESET, i + 1),
+            DeletePreset(i) => notify(self.main, DELETE_PRESET, i),
+            UsePreset(i) => {
+                let builtins = presets::builtins(&self.cfg);
+                if let Some(p) = self.cfg.presets.iter().chain(&builtins).nth(i) {
+                    self.cfg.style = p.style.clone();
+                }
             }
             Step(f, d) => {
                 let (lo, hi) = f.slider_bounds();
@@ -868,6 +880,18 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                             _ => Main,
                         },
                     );
+                }
+                return LRESULT(0);
+            }
+            EDIT_PRESET | DELETE_PRESET => {
+                if IsWindowEnabled(h).as_bool()
+                    && APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.main == h))
+                {
+                    if msg == EDIT_PRESET {
+                        presets::edit(h, w.0.checked_sub(1));
+                    } else {
+                        presets::delete(h, w.0);
+                    }
                 }
                 return LRESULT(0);
             }

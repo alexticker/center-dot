@@ -90,9 +90,23 @@ fn main() {
         fs::write(&file, ico(light, visible, index == "1")).unwrap();
         res.set_icon_with_id(file.to_str().unwrap(), index);
     }
-    res.set_manifest_file("assets/center-dot.manifest")
-        .set("ProductName", "CenterDot")
-        .set("FileDescription", "CenterDot")
-        .compile()
-        .expect("Windows resources");
+    res.append_rc_content(
+        r#"
+101 DIALOGEX 0, 0, 214, 78
+STYLE 0x80C808C8
+CAPTION "CenterDot"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Preset name", 1000, 10, 9, 194, 11
+    EDITTEXT 1001, 10, 22, 194, 16, 0x00810080
+    DEFPUSHBUTTON "Save", 1, 88, 51, 56, 17
+    PUSHBUTTON "Cancel", 2, 148, 51, 56, 17
+END
+"#,
+    )
+    .set_manifest_file("assets/center-dot.manifest")
+    .set("ProductName", "CenterDot")
+    .set("FileDescription", "CenterDot")
+    .compile()
+    .expect("Windows resources");
 }

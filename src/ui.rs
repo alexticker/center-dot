@@ -21,6 +21,7 @@ pub const MENU_H: i32 = 126;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Mark,
+    Presets,
     Display,
     General,
 }
@@ -108,6 +109,10 @@ pub enum Action {
     ToggleDot,
     ToggleOutline,
     LinkColor,
+    UsePreset(usize),
+    SavePreset,
+    RenamePreset(usize),
+    DeletePreset(usize),
     Slide(Field),
     Number(Field),
     Step(Field, i32),
@@ -346,6 +351,10 @@ impl View {
     pub fn scrollbar(&self, c: &Config, height: f32) -> ScrollBar {
         let content = match self.page {
             Page::Mark => MarkLayout::new(&c.style, height).actions + 32. + 12.,
+            Page::Presets => {
+                112. + 68. * (crate::presets::COUNT + c.presets.len()) as f32
+                    + if c.presets.is_empty() { 0. } else { 36. }
+            }
             Page::Display => 434. + 32. + 12.,
             Page::General => self.updates_y() + 71. + 68. + 12.,
         };
@@ -871,6 +880,12 @@ impl Painter<'_> {
         }
         let y = layout.actions;
         self.button(
+            rect_f(self.right() - 248., y, 130., 32.),
+            t("保存为预设", "Save preset"),
+            SavePreset,
+            true,
+        );
+        self.button(
             rect_f(self.right() - 110., y, 110., 32.),
             t("恢复默认", "Reset style"),
             Reset,
@@ -1254,6 +1269,90 @@ impl Painter<'_> {
             ),
         }
     }
+    fn presets(&mut self, c: &Config, m: &Screen, scroll: f32) {
+        let t = |a, b| c.tr(a, b);
+        let right = self.right();
+        self.button(
+            rect_f(right - 148., 17., 148., 32.),
+            t("保存当前准星", "Save current"),
+            Action::SavePreset,
+            true,
+        );
+        let builtins = crate::presets::builtins(c);
+        let mut y = 61.;
+        for (i, preset) in c.presets.iter().chain(&builtins).enumerate() {
+            let custom = i < c.presets.len();
+            if i == 0 || i == c.presets.len() {
+                let title = if custom {
+                    t("我的预设", "My presets")
+                } else {
+                    t("内置预设", "Built-in presets")
+                };
+                self.label(
+                    title,
+                    rect_f(LEFT, y, 240., 34.),
+                    14.,
+                    self.pal.text_secondary,
+                );
+                y += 36.;
+            }
+            let card = rect_f(LEFT, y, self.card_width(), 64.);
+            draw_fluent_card(self.rt, card, 0., false, self.pal);
+            let tile = rect_f(LEFT + 12., y + 8., 56., 48.);
+            fill_rounded_rect(self.rt, tile, 5., rgb(0x202733));
+            if y + 64. >= scroll && y <= self.height + scroll {
+                let b = Bitmap::render(&preset.style, m.width(), m.height());
+                let zoom = (40. * self.scale / b.width.max(b.height) as f32).min(3. * self.scale);
+                self.mark_bitmap(&b, LEFT + 40., y + 32., zoom);
+            }
+            let available = if custom { right - 270. } else { right - 110. };
+            let name_width = available - LEFT - 82.;
+            let mut name = String::new();
+            let mut used = 0.;
+            for ch in preset.name.chars() {
+                used += if ch.is_ascii() { 8. } else { 14. };
+                if used > name_width - 14. {
+                    name.push('…');
+                    break;
+                }
+                name.push(ch);
+            }
+            self.label(
+                &name,
+                rect_f(LEFT + 82., y, name_width, 64.),
+                14.,
+                self.pal.text_primary,
+            );
+            if custom {
+                self.button(
+                    rect_f(right - 258., y + 16., 82., 32.),
+                    t("重命名", "Rename"),
+                    Action::RenamePreset(i),
+                    false,
+                );
+                self.button(
+                    rect_f(right - 168., y + 16., 68., 32.),
+                    t("删除", "Delete"),
+                    Action::DeletePreset(i),
+                    false,
+                );
+            }
+            let active = c.style == preset.style;
+            let label = if active {
+                t("使用中", "In use")
+            } else {
+                t("应用", "Apply")
+            };
+            self.button(
+                rect_f(right - 92., y + 16., 76., 32.),
+                label,
+                Action::UsePreset(i),
+                active,
+            );
+            y += 68.;
+        }
+    }
+
     fn focus(&self) {
         if matches!(
             self.input.focus,
@@ -1314,6 +1413,7 @@ impl Painter<'_> {
         let (slide, opacity) = self.input.motion.begin(v.page);
         let nav = [
             (Page::Mark, "", t("准星", "Crosshair")),
+            (Page::Presets, "\u{E734}", t("预设", "Presets")),
             (Page::Display, "\u{E7F4}", t("显示器", "Display")),
             (Page::General, "\u{E713}", t("常规", "General")),
         ];
@@ -1460,6 +1560,7 @@ impl Painter<'_> {
                     h.area.bottom -= scroll;
                 }
             }
+            Page::Presets => self.presets(c, selected(screens, c), scroll),
             Page::Display => self.display(c, v, screens),
             Page::General => self.general(c, v),
         }

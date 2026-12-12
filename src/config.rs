@@ -112,6 +112,12 @@ impl Style {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Preset {
+    pub name: String,
+    pub style: Style,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortcut {
     pub mods: u32,
@@ -152,6 +158,7 @@ pub const COLORS: [u32; 7] = [
 #[serde(default)]
 pub struct Config {
     pub style: Style,
+    pub presets: Vec<Preset>,
     pub custom_colors: [u32; 16],
     pub monitor: String,
     pub x: i32,
@@ -169,6 +176,7 @@ impl Default for Config {
         custom_colors[..COLORS.len()].copy_from_slice(&COLORS);
         Self {
             style: Style::default(),
+            presets: Vec::new(),
             custom_colors,
             monitor: String::new(),
             x: 0,
@@ -201,11 +209,42 @@ impl Config {
     }
     fn normalized(mut self) -> Self {
         self.style.normalize();
+        for preset in &mut self.presets {
+            preset.style.normalize();
+        }
         self.x = self.x.clamp(-MAX_OFFSET, MAX_OFFSET);
         self.y = self.y.clamp(-MAX_OFFSET, MAX_OFFSET);
         self.shortcut = self.shortcut.filter(|s| s.valid());
         self
     }
+    pub fn save_preset(&mut self, index: Option<usize>, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty()
+            || self
+                .presets
+                .iter()
+                .enumerate()
+                .any(|(i, p)| Some(i) != index && p.name.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        if let Some(index) = index {
+            let Some(p) = self.presets.get_mut(index) else {
+                return false;
+            };
+            p.name = name.to_owned();
+        } else {
+            self.presets.insert(
+                0,
+                Preset {
+                    name: name.to_owned(),
+                    style: self.style.clone(),
+                },
+            );
+        }
+        true
+    }
+
     pub fn save(&self) -> io::Result<()> {
         let path = Self::path();
         fs::create_dir_all(path.parent().unwrap())?;
@@ -241,6 +280,24 @@ mod tests {
         assert_eq!(cfg.style.cross.gap, 0);
         assert_eq!(cfg.style.border(), 0);
         assert!(!cfg.style.cross.dot);
+    }
+
+    #[test]
+    fn presets_are_independent_snapshots() {
+        let mut cfg = Config::default();
+        cfg.style.shape = Shape::Cross;
+        cfg.style.cross.dot_color = Some(0xff2356);
+        let style = cfg.style.clone();
+        assert!(cfg.save_preset(None, " 备用 "));
+        cfg.style.cross.gap = 20;
+        assert!(!cfg.save_preset(None, "备用"));
+        assert!(!cfg.save_preset(None, " "));
+        assert!(cfg.save_preset(Some(0), "测试"));
+        let copy: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let copy = copy.normalized();
+        assert_eq!(copy.presets[0].style, style);
+        assert_eq!(copy.presets[0].name, "测试");
+        assert_eq!(copy.style.cross.gap, 20);
     }
 
     #[test]
