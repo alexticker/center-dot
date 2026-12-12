@@ -534,15 +534,6 @@ impl Painter<'_> {
             Reset,
             true,
         );
-        self.label(
-            t(
-                "调整即时生效，设置自动保存",
-                "Changes are saved automatically",
-            ),
-            rect_f(LEFT, 496., 340., 32.),
-            12.,
-            self.pal.text_secondary,
-        );
     }
 
     fn text_box(
@@ -701,22 +692,17 @@ impl Painter<'_> {
             );
             self.slider(c, v, field, y);
         }
-        self.label(
-            if on_screen {
-                t(
-                    "滑条 ±256 px，输入 ±9999 px。正值向右或向下移动",
-                    "Slider ±256 px. Type up to ±9999 px. Positive moves right or down.",
-                )
-            } else {
+        if !on_screen {
+            self.label(
                 t(
                     "准星已移出目标显示器，可重新居中",
                     "Marker outside the selected display. Recenter to bring it back.",
-                )
-            },
-            rect_f(LEFT, 434., 422., 32.),
-            12.,
-            self.pal.text_secondary,
-        );
+                ),
+                rect_f(LEFT, 434., 422., 32.),
+                12.,
+                self.pal.text_secondary,
+            );
+        }
         self.button(
             rect_f(630., 434., 106., 32.),
             t("重新居中", "Recenter"),
@@ -773,27 +759,20 @@ impl Painter<'_> {
             Action::ResetKey,
             false,
         );
-        let hint = if v.key_ok {
-            t(
-                "可用 F1–F11，或 Ctrl / Alt 加字母或数字。按 Esc 取消。",
-                "Use F1–F11 or Ctrl / Alt with a letter or number. Esc cancels.",
-            )
+        let updates_y = if v.key_ok {
+            364.
         } else {
-            t(
-                "快捷键已被占用或不受支持，请重新设置",
-                "Shortcut unavailable. Choose another one.",
-            )
+            self.label(
+                t(
+                    "快捷键已被占用或不受支持，请重新设置",
+                    "Shortcut unavailable. Choose another one.",
+                ),
+                rect_f(LEFT, 358., WIDTH_CARD, 26.),
+                12.,
+                self.pal.accent,
+            );
+            388.
         };
-        self.label(
-            hint,
-            rect_f(LEFT, 358., WIDTH_CARD, 26.),
-            12.,
-            if v.key_ok {
-                self.pal.text_secondary
-            } else {
-                self.pal.accent
-            },
-        );
         self.button(
             rect_f(RIGHT - 105., 17., 105., 32.),
             t("退出应用", "Quit app"),
@@ -801,7 +780,7 @@ impl Painter<'_> {
             false,
         );
         self.settings_card(
-            388.,
+            updates_y,
             "\u{E72C}",
             t("启动时检查更新", "Check at launch"),
             Some(t(
@@ -811,15 +790,15 @@ impl Painter<'_> {
         );
         self.switch(
             c,
-            422.,
+            updates_y + 34.,
             RIGHT - 16.,
             Action::AutoCheck,
             c.auto_check_updates,
         );
-        self.update_card(c, v);
+        self.update_card(c, v, updates_y + 71.);
     }
 
-    fn update_card(&mut self, c: &Config, v: &View) {
+    fn update_card(&mut self, c: &Config, v: &View, y: f32) {
         use crate::update::{ARCH, Error, State, VERSION};
         let t = |a, b| c.tr(a, b);
         let status = match &v.update {
@@ -851,7 +830,6 @@ impl Painter<'_> {
             }
             .into(),
         };
-        let y = 459.;
         self.settings_card(
             y,
             "\u{E946}",
