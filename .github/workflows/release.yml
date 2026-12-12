@@ -69,4 +69,4 @@ jobs:
             "$hash  $([IO.Path]::GetFileName($file))"
           }
           $sums | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
-          gh release create $env:GITHUB_REF_NAME @files dist/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes
+          gh release create $env:GITHUB_REF_NAME @files dist/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --title $env:GITHUB_REF_NAME --notes-from-tag
