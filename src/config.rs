@@ -17,7 +17,45 @@ pub enum Shape {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct Cross {
+    pub arm: i32,
+    pub thickness: i32,
+    /// Total distance between opposite inner edges, before outlining.
+    pub gap: i32,
+    pub tee: bool,
+    pub dot: bool,
+    pub diameter: i32,
+    /// None follows the main color.
+    pub dot_color: Option<u32>,
+}
+
+impl Default for Cross {
+    fn default() -> Self {
+        Self {
+            arm: 6,
+            thickness: 2,
+            gap: 6,
+            tee: false,
+            dot: false,
+            diameter: 2,
+            dot_color: None,
+        }
+    }
+}
+
+fn missing_cross() -> Cross {
+    Cross {
+        arm: 0,
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Style {
+    #[serde(default = "missing_cross")]
+    pub cross: Cross,
+    pub outline_enabled: bool,
     pub shape: Shape,
     pub color: u32,
     pub outline_color: u32,
@@ -30,12 +68,47 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             shape: Shape::Dot,
+            cross: Cross::default(),
+            outline_enabled: true,
             color: 0x38ff64,
             outline_color: 0,
             size: 4,
             opacity: 100,
             outline: 1,
         }
+    }
+}
+
+impl Style {
+    pub fn border(&self) -> i32 {
+        if self.outline_enabled {
+            self.outline
+        } else {
+            0
+        }
+    }
+
+    fn normalize(&mut self) {
+        self.size = self.size.clamp(1, 20);
+        self.opacity = self.opacity.clamp(10, 100);
+        if self.outline <= 0 {
+            self.outline_enabled = false;
+        }
+        self.outline = self.outline.clamp(1, 3);
+        let cross = &mut self.cross;
+        if cross.arm == 0 {
+            *cross = Cross::default();
+            if self.shape == Shape::Cross {
+                // Earlier builds stored one tip-to-tip size for a solid plus.
+                cross.arm = (self.size + 1) / 2;
+                cross.thickness = (self.size as f32 * 0.15).round().clamp(1., 2.) as i32;
+                cross.gap = 0;
+            }
+        }
+        cross.arm = cross.arm.clamp(1, 24);
+        cross.thickness = cross.thickness.clamp(1, 8);
+        cross.gap = cross.gap.clamp(0, 32);
+        cross.diameter = cross.diameter.clamp(1, 12);
     }
 }
 
@@ -127,9 +200,7 @@ impl Config {
             .unwrap_or_default()
     }
     fn normalized(mut self) -> Self {
-        self.style.size = self.style.size.clamp(1, 20);
-        self.style.outline = self.style.outline.clamp(0, 3);
-        self.style.opacity = self.style.opacity.clamp(10, 100);
+        self.style.normalize();
         self.x = self.x.clamp(-MAX_OFFSET, MAX_OFFSET);
         self.y = self.y.clamp(-MAX_OFFSET, MAX_OFFSET);
         self.shortcut = self.shortcut.filter(|s| s.valid());
@@ -150,6 +221,28 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_launch_and_style_reset_use_the_same_green_dot() {
+        let style = Config::default().style;
+        assert_eq!(style, Style::default());
+        assert_eq!(style.shape, Shape::Dot);
+        assert_eq!((style.size, style.color, style.opacity), (4, 0x38ff64, 100));
+        assert_eq!((style.border(), style.outline_color), (1, 0));
+        let empty: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.normalized().style, style);
+    }
+
+    #[test]
+    fn migrate_solid_cross_and_disabled_outline() {
+        let cfg: Config =
+            serde_json::from_str(r#"{"style":{"shape":"Cross","size":12,"outline":0}}"#).unwrap();
+        let cfg = cfg.normalized();
+        assert_eq!(cfg.style.cross.arm, 6);
+        assert_eq!(cfg.style.cross.gap, 0);
+        assert_eq!(cfg.style.border(), 0);
+        assert!(!cfg.style.cross.dot);
+    }
+
     #[test]
     fn large_offsets_survive_reload() {
         let c = Config {
