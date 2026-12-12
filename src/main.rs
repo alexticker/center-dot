@@ -160,7 +160,7 @@ impl App {
     }
 
     fn scroll_to(&mut self, offset: f32) {
-        let bar = self.view.scrollbar(self.viewport().1);
+        let bar = self.view.scrollbar(&self.cfg, self.viewport().1);
         self.view.scroll = offset.clamp(0., bar.limit);
         self.user.hover = None;
         repaint(self.main);
@@ -175,7 +175,10 @@ impl App {
         let dpi = self.draw_dpi(h);
         if !is_menu {
             let height = r.bottom as f32 * 96. / dpi as f32;
-            self.view.scroll = self.view.scroll.min(self.view.scrollbar(height).limit);
+            self.view.scroll = self
+                .view
+                .scroll
+                .min(self.view.scrollbar(&self.cfg, height).limit);
         }
         let input = if is_menu {
             &mut self.popup
@@ -331,7 +334,14 @@ impl App {
                 }
             }
             Color(rgb) => self.cfg.style.color = rgb,
-            Picker(outline) => notify(self.main, PICK, outline as usize),
+            Picker(target) => notify(self.main, PICK, target as usize),
+            ToggleT => self.cfg.style.cross.tee = !self.cfg.style.cross.tee,
+            ToggleDot => self.cfg.style.cross.dot = !self.cfg.style.cross.dot,
+            ToggleOutline => self.cfg.style.outline_enabled = !self.cfg.style.outline_enabled,
+            LinkColor => {
+                let s = &mut self.cfg.style;
+                s.cross.dot_color = s.cross.dot_color.is_none().then_some(s.color);
+            }
             Step(f, d) => {
                 let (lo, hi) = f.slider_bounds();
                 f.set(&mut self.cfg, (f.get(&old) + d).clamp(lo, hi));
@@ -403,6 +413,10 @@ impl App {
             },
         }
         if self.cfg != old {
+            if matches!(a, ToggleDot | ToggleOutline | LinkColor) {
+                self.view
+                    .reveal_group(a, &self.cfg.style, self.viewport().1);
+            }
             self.changed();
         }
         repaint(self.main);
@@ -422,8 +436,12 @@ impl App {
         let y = (l.0 >> 16) as i16 as f32 / scale;
         if h == self.main {
             let (width, height) = self.viewport();
-            let bar = self.view.scrollbar(height);
-            if msg == WM_LBUTTONDOWN && x >= width - 18. && bar.limit > 0. {
+            let bar = self.view.scrollbar(&self.cfg, height);
+            if msg == WM_LBUTTONDOWN
+                && x >= width - 18.
+                && y >= self.view.clip_top(height)
+                && bar.limit > 0.
+            {
                 self.view.scroll_grab = Some(bar.grab(y));
                 unsafe {
                     SetCapture(h);
@@ -584,11 +602,12 @@ impl App {
                     .copied();
                 if !menu
                     && let Some(hit) = target
-                    && !matches!(hit.action, Action::Page(_))
+                    && !hit.action.fixed()
                 {
                     let height = self.viewport().1;
-                    if hit.area.top < 6. {
-                        self.scroll_to(self.view.scroll + hit.area.top - 6.);
+                    let top = self.view.clip_top(height) + 6.;
+                    if hit.area.top < top {
+                        self.scroll_to(self.view.scroll + hit.area.top - top);
                     } else if hit.area.bottom > height - 6. {
                         self.scroll_to(self.view.scroll + hit.area.bottom - height + 6.);
                     }
@@ -745,14 +764,15 @@ impl App {
     }
 }
 
-fn pick_color(owner: HWND, outline: bool) {
+fn pick_color(owner: HWND, target: ui::ColorTarget) {
+    use ui::ColorTarget::*;
     let Some((current, palette)) = APP.with_borrow(|app| {
         let app = app.as_ref().filter(|app| app.main == owner)?;
         let style = &app.cfg.style;
-        let current = if outline {
-            style.outline_color
-        } else {
-            style.color
+        let current = match target {
+            Main => style.color,
+            Outline => style.outline_color,
+            Center => style.cross.dot_color.unwrap_or(style.color),
         };
         Some((current, app.cfg.custom_colors))
     }) else {
@@ -764,13 +784,13 @@ fn pick_color(owner: HWND, outline: bool) {
     APP.with_borrow_mut(|state| {
         if let Some(app) = state {
             let style = &mut app.cfg.style;
-            let target = if outline {
-                &mut style.outline_color
-            } else {
-                &mut style.color
-            };
-            if *target != selected || app.cfg.custom_colors != palette {
-                *target = selected;
+            let old = style.clone();
+            match target {
+                Main => style.color = selected,
+                Outline => style.outline_color = selected,
+                Center => style.cross.dot_color = Some(selected),
+            }
+            if old != *style || app.cfg.custom_colors != palette {
                 app.cfg.custom_colors = palette;
                 app.changed();
             }
@@ -839,7 +859,15 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             PICK => {
                 // ChooseColorW pumps messages, so never hold the App borrow across it.
                 if IsWindowEnabled(h).as_bool() {
-                    pick_color(h, w.0 != 0);
+                    use ui::ColorTarget::*;
+                    pick_color(
+                        h,
+                        match w.0 {
+                            x if x == Outline as usize => Outline,
+                            x if x == Center as usize => Center,
+                            _ => Main,
+                        },
+                    );
                 }
                 return LRESULT(0);
             }

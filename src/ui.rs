@@ -26,6 +26,10 @@ pub enum Page {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    Arm,
+    Thickness,
+    Gap,
+    Diameter,
     Size,
     Opacity,
     Outline,
@@ -37,7 +41,11 @@ impl Field {
         match self {
             Self::Size => (1, 20),
             Self::Opacity => (10, 100),
-            Self::Outline => (0, 3),
+            Self::Outline => (1, 3),
+            Self::Arm => (1, 24),
+            Self::Thickness => (1, 8),
+            Self::Gap => (0, 32),
+            Self::Diameter => (1, 12),
             Self::X | Self::Y => (-MAX_OFFSET, MAX_OFFSET),
         }
     }
@@ -53,6 +61,10 @@ impl Field {
     }
     pub fn get(self, c: &Config) -> i32 {
         match self {
+            Self::Arm => c.style.cross.arm,
+            Self::Thickness => c.style.cross.thickness,
+            Self::Gap => c.style.cross.gap,
+            Self::Diameter => c.style.cross.diameter,
             Self::Size => c.style.size,
             Self::Opacity => c.style.opacity,
             Self::Outline => c.style.outline,
@@ -63,6 +75,10 @@ impl Field {
     pub fn set(self, c: &mut Config, value: i32) {
         let (min, max) = self.bounds();
         let field = match self {
+            Self::Arm => &mut c.style.cross.arm,
+            Self::Thickness => &mut c.style.cross.thickness,
+            Self::Gap => &mut c.style.cross.gap,
+            Self::Diameter => &mut c.style.cross.diameter,
             Self::Size => &mut c.style.size,
             Self::Opacity => &mut c.style.opacity,
             Self::Outline => &mut c.style.outline,
@@ -73,6 +89,13 @@ impl Field {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorTarget {
+    Main,
+    Outline,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Page(Page),
     Show,
@@ -80,7 +103,11 @@ pub enum Action {
     Background,
     Shape(Shape),
     Color(u32),
-    Picker(bool),
+    Picker(ColorTarget),
+    ToggleT,
+    ToggleDot,
+    ToggleOutline,
+    LinkColor,
     Slide(Field),
     Number(Field),
     Step(Field, i32),
@@ -119,6 +146,7 @@ impl Hit {
 
 #[derive(Default)]
 pub struct Input {
+    pub clip_top: f32,
     pub hits: Vec<Hit>,
     pub motion: Motion,
     pub hover: Option<Action>,
@@ -127,7 +155,10 @@ pub struct Input {
 }
 impl Input {
     pub fn at(&self, x: f32, y: f32) -> Option<Hit> {
-        self.hits.iter().copied().find(|h| hit_test(h.area, x, y))
+        self.hits
+            .iter()
+            .copied()
+            .find(|h| (y >= self.clip_top || h.action.fixed()) && hit_test(h.area, x, y))
     }
     pub fn advance(&mut self, delta: isize) {
         let n = self.hits.len();
@@ -143,10 +174,93 @@ impl Input {
         self.focus = Some(self.hits[i].action);
     }
 }
+impl Action {
+    pub fn fixed(self) -> bool {
+        matches!(
+            self,
+            Self::Page(_) | Self::Show | Self::Zoom | Self::Background
+        )
+    }
+}
+
+pub fn mark_growth(height: f32) -> f32 {
+    ((height - HEIGHT as f32) * 0.4).clamp(0., 210.)
+}
+
+const GROUP_GAP: f32 = 12.;
+const ROW: f32 = 56.;
+const DETAIL: f32 = 46.;
+
+#[derive(Clone, Copy)]
+struct MarkGroup {
+    top: f32,
+    children: usize,
+    pitch: f32,
+}
+
+impl MarkGroup {
+    fn bottom(self) -> f32 {
+        self.top + ROW + self.children as f32 * self.pitch
+    }
+
+    // Existing controls use the top of a 56 DIP row as their vertical origin.
+    fn row(self, index: usize) -> f32 {
+        debug_assert!(index <= self.children);
+        if index == 0 {
+            self.top
+        } else {
+            self.top + (ROW + self.pitch) / 2. + (index - 1) as f32 * self.pitch
+        }
+    }
+}
+
+struct MarkLayout {
+    appearance: MarkGroup,
+    geometry: Option<MarkGroup>,
+    center: Option<MarkGroup>,
+    outline: MarkGroup,
+    actions: f32,
+}
+
+impl MarkLayout {
+    fn new(s: &Style, height: f32) -> Self {
+        let mut top = 196. + mark_growth(height);
+        let mut group = |children, pitch| {
+            let g = MarkGroup {
+                top,
+                children,
+                pitch,
+            };
+            top = g.bottom() + GROUP_GAP;
+            g
+        };
+        let cross = s.shape == Shape::Cross;
+        let appearance = group(if cross { 2 } else { 3 }, ROW);
+        let geometry = cross.then(|| group(3, ROW));
+        let center = cross.then(|| {
+            let rows = if s.cross.dot {
+                2 + usize::from(s.cross.dot_color.is_some())
+            } else {
+                0
+            };
+            group(rows, DETAIL)
+        });
+        let outline = group(if s.outline_enabled { 2 } else { 0 }, DETAIL);
+        Self {
+            appearance,
+            geometry,
+            center,
+            outline,
+            actions: top,
+        }
+    }
+}
+
 // All scroll positions and input coordinates are in device-independent pixels.
 #[derive(Clone, Copy)]
 pub struct ScrollBar {
     pub limit: f32,
+    origin: f32,
     pub top: f32,
     length: f32,
     travel: f32,
@@ -160,6 +274,7 @@ impl ScrollBar {
         let travel = track - length;
         let top = 8. + travel * offset.clamp(0., limit) / limit.max(f32::EPSILON);
         Self {
+            origin: 8.,
             limit,
             top,
             length,
@@ -177,7 +292,7 @@ impl ScrollBar {
     }
 
     pub fn offset(self, y: f32, grab: f32) -> f32 {
-        ((y - grab - 8.) / self.travel.max(f32::EPSILON)).clamp(0., 1.) * self.limit
+        ((y - grab - self.origin) / self.travel.max(f32::EPSILON)).clamp(0., 1.) * self.limit
     }
 }
 
@@ -200,13 +315,45 @@ impl View {
     fn updates_y(&self) -> f32 {
         if self.key_ok { 364. } else { 388. }
     }
-    pub fn scrollbar(&self, height: f32) -> ScrollBar {
+    pub fn clip_top(&self, height: f32) -> f32 {
+        if self.page == Page::Mark {
+            192. + mark_growth(height)
+        } else {
+            0.
+        }
+    }
+    pub fn reveal_group(&mut self, action: Action, style: &Style, height: f32) {
+        let layout = MarkLayout::new(style, height);
+        let (top, bottom) = match action {
+            Action::ToggleOutline if style.outline_enabled => {
+                (layout.outline.top, layout.outline.bottom())
+            }
+            Action::ToggleDot | Action::LinkColor if style.cross.dot => {
+                let Some(center) = layout.center else { return };
+                if action == Action::LinkColor && style.cross.dot_color.is_some() {
+                    (center.row(2), center.bottom())
+                } else if action == Action::ToggleDot {
+                    (center.top, center.bottom())
+                } else {
+                    return;
+                }
+            }
+            _ => return,
+        };
+        let desired = (bottom + 4. - height).min(top - self.clip_top(height) - 4.);
+        self.scroll = self.scroll.max(desired);
+    }
+    pub fn scrollbar(&self, c: &Config, height: f32) -> ScrollBar {
         let content = match self.page {
-            Page::Mark => HEIGHT as f32,
+            Page::Mark => MarkLayout::new(&c.style, height).actions + 32. + 12.,
             Page::Display => 434. + 32. + 12.,
             Page::General => self.updates_y() + 71. + 68. + 12.,
         };
-        ScrollBar::new(height, content, self.scroll)
+        let clip = self.clip_top(height);
+        let mut bar = ScrollBar::new(height - clip, content - clip, self.scroll);
+        bar.origin += clip;
+        bar.top += clip;
+        bar
     }
     pub fn new(visible: bool) -> Self {
         Self {
@@ -390,7 +537,7 @@ impl Painter<'_> {
         let box_left = self.right() - 16. - BOX_WIDTH;
         // Leave 8 DIPs between the thumb at its maximum and the input.
         let end = box_left - 10. - 8.;
-        let x = if field == Field::Outline { 442. } else { 380. };
+        let x = 380.;
         let value = field.get(c);
         let (over, down) = self.hit(
             rect_f(x - 10., y + 9., end + 20. - x, 38.),
@@ -461,7 +608,7 @@ impl Painter<'_> {
     }
 
     fn preview(&mut self, c: &Config, v: &View, m: &Screen) {
-        let extra = self.preview_growth();
+        let extra = mark_growth(self.height);
         let cy = 124. + extra / 2.;
         let (bg, fg, muted, grid) = if v.light {
             (rgb(0xfafafa), rgb(0x222530), rgb(0x606773), rgb(0xd4d7dd))
@@ -500,14 +647,15 @@ impl Painter<'_> {
             12.,
             muted,
         );
+        let bitmap = m.bitmap(c);
         let zoom = if v.zoom {
-            (104. * self.scale / (c.style.size + 2 * c.style.outline) as f32)
+            ((104. + extra) * self.scale / bitmap.width.max(bitmap.height) as f32)
                 .floor()
-                .clamp(2., 8.)
+                .clamp(1., 8.)
         } else {
             1.
         };
-        self.mark_bitmap(&m.bitmap(c), cx, cy, zoom);
+        self.mark_bitmap(&bitmap, cx, cy, zoom);
         let res = format!("{} × {}", m.width(), m.height());
         self.label(
             &res,
@@ -550,15 +698,59 @@ impl Painter<'_> {
         }
     }
 
-    fn mark_page(&mut self, c: &Config, v: &View, m: &Screen) {
+    fn mark_group(&self, group: MarkGroup) {
+        let height = group.bottom() - group.top;
+        draw_fluent_card(
+            self.rt,
+            rect_f(LEFT, group.top, self.card_width(), height),
+            0.,
+            false,
+            self.pal,
+        );
+        for i in 0..group.children {
+            let y = group.top + ROW + i as f32 * group.pitch;
+            let inset = if group.pitch == DETAIL && i > 0 {
+                54.
+            } else {
+                16.
+            };
+            fill_rect(
+                self.rt,
+                rect_f(LEFT + inset, y - 0.5, self.card_width() - inset - 16., 1.),
+                self.pal.card_border,
+            );
+        }
+    }
+
+    fn mark_label(&self, y: f32, icon: &str, name: &str) {
+        if !icon.is_empty() {
+            draw_fluent_icon(
+                self.rt,
+                self.dw,
+                icon,
+                rect_f(LEFT + 16., y, 24., ROW),
+                18.,
+                self.pal.text_primary,
+            );
+        }
+        self.label(
+            name,
+            rect_f(LEFT + 54., y, 180., ROW),
+            14.,
+            self.pal.text_primary,
+        );
+    }
+
+    fn mark_page(&mut self, c: &Config, v: &View) {
         use Action::*;
         let t = |a, b| c.tr(a, b);
-        self.switch(c, 34., self.right() - 2., Show, v.visible);
-        self.preview(c, v, m);
-        let extra = self.preview_growth();
-        self.row(196. + extra, "\u{E9E9}", t("样式", "Style"));
+        let s = &c.style;
+        let layout = MarkLayout::new(s, self.height);
+        let appearance = layout.appearance;
+        self.mark_group(appearance);
+        self.mark_label(appearance.top, "\u{E9E9}", t("样式", "Style"));
         self.segmented(
-            196. + extra,
+            appearance.top,
             84.,
             &[
                 (t("圆点", "Dot"), Shape(crate::config::Shape::Dot)),
@@ -571,17 +763,18 @@ impl Painter<'_> {
             ],
             Shape(c.style.shape),
         );
-        self.row(255. + extra, "\u{E790}", t("颜色", "Color"));
+        let y = appearance.row(1);
+        self.mark_label(y, "\u{E790}", t("主色", "Color"));
         for (i, color) in COLORS.into_iter().enumerate() {
             let x = self.right() - 336. + i as f32 * 37.;
-            let (hover, _) = self.hit(rect_f(x - 17., 265. + extra, 34., 36.), Color(color));
-            let r = rect_f(x - 10., 273. + extra, 20., 20.);
+            let (hover, _) = self.hit(rect_f(x - 17., y + 10., 34., 36.), Color(color));
+            let r = rect_f(x - 10., y + 18., 20., 20.);
             fill_rounded_rect(self.rt, r, 10., rgb(color));
             stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_border);
             if c.style.color == color || hover > 0. {
                 stroke_rounded_rect(
                     self.rt,
-                    rect_f(x - 13.5, 269.5 + extra, 27., 27.),
+                    rect_f(x - 13.5, y + 14.5, 27., 27.),
                     13.5,
                     1.6,
                     if c.style.color == color {
@@ -593,32 +786,134 @@ impl Painter<'_> {
             }
         }
         self.button(
-            rect_f(self.right() - 86., 267. + extra, 70., 32.),
+            rect_f(self.right() - 86., y + 12., 70., 32.),
             t("自定义", "Custom"),
-            Picker(false),
+            Picker(ColorTarget::Main),
             !COLORS.contains(&c.style.color),
         );
-        self.row(314. + extra, "\u{E740}", t("尺寸", "Size"));
-        self.slider(c, v, Field::Size, 314. + extra);
-        self.row(373. + extra, "\u{E793}", t("不透明度", "Opacity"));
-        self.slider(c, v, Field::Opacity, 373. + extra);
-        self.row(432. + extra, "\u{EA3A}", t("描边", "Outline"));
-        self.button(
-            rect_f(370., 444. + extra, 44., 32.),
-            "",
-            Picker(true),
-            false,
+        let y = appearance.row(2);
+        self.mark_label(y, "\u{E793}", t("不透明度", "Opacity"));
+        self.slider(c, v, Field::Opacity, y);
+        if let Some(geometry) = layout.geometry {
+            self.mark_group(geometry);
+            let mut y = geometry.top;
+            for (field, icon, name) in [
+                (Field::Arm, "\u{E740}", t("单臂长度", "Arm length")),
+                (Field::Thickness, "", t("线宽", "Thickness")),
+                (Field::Gap, "\u{E8AB}", t("中心间隙", "Center gap")),
+            ] {
+                self.mark_label(y, icon, name);
+                if field == Field::Thickness {
+                    for (dy, h) in [(-6., 1.), (-2., 2.), (3., 3.)] {
+                        fill_rounded_rect(
+                            self.rt,
+                            rect_f(LEFT + 20., y + 28. + dy, 16., h),
+                            h / 2.,
+                            self.pal.text_primary,
+                        );
+                    }
+                }
+                self.slider(c, v, field, y);
+                y += ROW;
+            }
+            self.mark_label(y, "", t("T 形", "T shape"));
+            for (dx, dy, w, h) in [
+                (-8., -0.75, 6., 1.5),
+                (2., -0.75, 6., 1.5),
+                (-0.75, 2., 1.5, 6.),
+            ] {
+                fill_rounded_rect(
+                    self.rt,
+                    rect_f(LEFT + 28. + dx, y + 26. + dy, w, h),
+                    0.65,
+                    self.pal.text_primary,
+                );
+            }
+            self.switch(c, y + 28., self.right() - 16., ToggleT, s.cross.tee);
+        } else {
+            let y = appearance.row(3);
+            self.mark_label(y, "\u{E740}", t("尺寸", "Size"));
+            self.slider(c, v, Field::Size, y);
+        }
+
+        let right = self.right() - 16.;
+        if let Some(center) = layout.center {
+            self.mark_group(center);
+            self.mark_label(center.top, "\u{EA3B}", t("中心点", "Center dot"));
+            self.switch(c, center.top + 28., right, ToggleDot, s.cross.dot);
+            if s.cross.dot {
+                let y = center.row(1);
+                self.mark_label(y, "", t("直径", "Diameter"));
+                self.slider(c, v, Field::Diameter, y);
+                let y = center.row(2);
+                self.mark_label(y, "", t("跟随主色", "Match main color"));
+                self.switch(c, y + 28., right, LinkColor, s.cross.dot_color.is_none());
+                if let Some(color) = s.cross.dot_color {
+                    self.color_row(c, center.row(3), color, ColorTarget::Center);
+                }
+            }
+        }
+        let outline = layout.outline;
+        self.mark_group(outline);
+        self.mark_label(outline.top, "\u{EA3A}", t("描边", "Outline"));
+        self.switch(
+            c,
+            outline.top + 28.,
+            right,
+            ToggleOutline,
+            s.outline_enabled,
         );
-        let r = rect_f(382., 450. + extra, 20., 20.);
-        fill_rounded_rect(self.rt, r, 10., rgb(c.style.outline_color));
-        stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_strong_border);
-        self.slider(c, v, Field::Outline, 432. + extra);
+        if s.outline_enabled {
+            let y = outline.row(1);
+            self.mark_label(y, "", t("粗细", "Thickness"));
+            self.slider(c, v, Field::Outline, y);
+            self.color_row(c, outline.row(2), s.outline_color, ColorTarget::Outline);
+        }
+        let y = layout.actions;
         self.button(
-            rect_f(self.right() - 110., 496. + extra, 110., 32.),
+            rect_f(self.right() - 110., y, 110., 32.),
             t("恢复默认", "Reset style"),
             Reset,
-            true,
+            false,
         );
+    }
+
+    fn color_row(&mut self, c: &Config, y: f32, color: u32, target: ColorTarget) {
+        self.mark_label(y, "", c.tr("颜色", "Color"));
+        let cx = self.right() - 36.;
+        let action = Action::Picker(target);
+        let cy = y + 28.;
+        let (hover, down) = self.hit(rect_f(cx - 104., cy - 19., 124., 38.), action);
+        draw_text(
+            self.rt,
+            self.dw,
+            &format!("#{color:06X}"),
+            rect_f(cx - 104., cy - 14., 80., 28.),
+            13.,
+            WEIGHT_NORMAL,
+            self.pal.text_secondary,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
+        );
+        let circle = |r: f32| rect_f(cx - r, cy - r, r * 2., r * 2.);
+        let press = self.input.motion.sample(Track::Press(action), flag(down));
+        let radius = 10. + hover - 1.5 * press;
+        fill_rounded_rect(self.rt, circle(radius), radius, rgb(color));
+        stroke_rounded_rect(
+            self.rt,
+            circle(radius),
+            radius,
+            1.,
+            self.pal.control_strong_border,
+        );
+        let mut ring = self.pal.text_primary;
+        ring.a *= if self.input.focus == Some(action) {
+            1.
+        } else {
+            hover * 0.65
+        };
+        if ring.a > 0. {
+            stroke_rounded_rect(self.rt, circle(14.), 14., 1.5, ring);
+        }
     }
 
     fn text_box(
@@ -960,15 +1255,16 @@ impl Painter<'_> {
         }
     }
     fn focus(&self) {
-        if matches!(self.input.focus, Some(Action::Number(_))) {
+        if matches!(
+            self.input.focus,
+            Some(Action::Number(_) | Action::Picker(ColorTarget::Center | ColorTarget::Outline))
+        ) {
             return;
         }
-        if let Some(h) = self
-            .input
-            .hits
-            .iter()
-            .find(|h| Some(h.action) == self.input.focus)
-        {
+        if let Some(h) = self.input.hits.iter().find(|h| {
+            Some(h.action) == self.input.focus
+                && (h.action.fixed() || h.area.top >= self.input.clip_top)
+        }) {
             stroke_rounded_rect(self.rt, h.area, 4., 1.5, self.pal.text_primary);
         }
     }
@@ -1102,8 +1398,11 @@ impl Painter<'_> {
                 self.pal.text_secondary,
             );
         }
-        let bar = v.scrollbar(self.height);
-        let slide = slide - v.scroll.min(bar.limit);
+        let bar = v.scrollbar(c, self.height);
+        let scroll = v.scroll.min(bar.limit);
+        let pinned = v.page == Page::Mark;
+        self.input.clip_top = v.clip_top(self.height);
+        let slide = if pinned { slide } else { slide - scroll };
         let start = self.input.hits.len();
         use windows_numerics::Matrix3x2;
         let layer = if opacity < 1. {
@@ -1136,7 +1435,31 @@ impl Painter<'_> {
             ALIGN_LEFT,
         );
         match v.page {
-            Page::Mark => self.mark_page(c, v, selected(screens, c)),
+            Page::Mark => {
+                self.switch(c, 34., self.right() - 2., Action::Show, v.visible);
+                self.preview(c, v, selected(screens, c));
+                let first = self.input.hits.len();
+                let clip = rect_f(
+                    LEFT - 4.,
+                    self.input.clip_top,
+                    self.card_width() + 8.,
+                    self.height - self.input.clip_top,
+                );
+                unsafe {
+                    self.rt
+                        .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                    self.rt
+                        .SetTransform(&Matrix3x2::translation(0., slide - scroll));
+                }
+                self.mark_page(c, v);
+                unsafe {
+                    self.rt.PopAxisAlignedClip();
+                }
+                for h in &mut self.input.hits[first..] {
+                    h.area.top -= scroll;
+                    h.area.bottom -= scroll;
+                }
+            }
             Page::Display => self.display(c, v, screens),
             Page::General => self.general(c, v),
         }
@@ -1208,6 +1531,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mark_sections_follow_visibility_and_keep_the_footer_reachable() {
+        for height in [340., 540., 770., 1300.] {
+            for shape in [Shape::Dot, Shape::Ring, Shape::Cross, Shape::Bullseye] {
+                for enabled in [false, true] {
+                    let mut s = Style {
+                        shape,
+                        outline_enabled: enabled,
+                        ..Default::default()
+                    };
+                    s.cross.dot = enabled;
+                    let layout = MarkLayout::new(&s, height);
+                    assert_eq!(layout.geometry.is_some(), shape == Shape::Cross);
+                    assert_eq!(layout.center.is_some(), shape == Shape::Cross);
+                    assert_eq!(layout.outline.children, if enabled { 2 } else { 0 });
+                    assert_eq!(layout.actions, layout.outline.bottom() + GROUP_GAP);
+                    if let Some(center) = layout.center {
+                        assert_eq!(center.children, if enabled { 2 } else { 0 });
+                        assert_eq!(center.bottom() + GROUP_GAP, layout.outline.top);
+                        s.cross.dot_color = Some(0x112233);
+                        let independent = MarkLayout::new(&s, height);
+                        assert_eq!(
+                            independent.actions - layout.actions,
+                            if enabled { DETAIL } else { 0. }
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_preview_blocks_scrolled_controls() {
+        let input = Input {
+            clip_top: 192.,
+            hits: vec![
+                Hit {
+                    area: rect_f(240., 150., 34., 36.),
+                    action: Action::Color(0xff0000),
+                },
+                Hit {
+                    area: rect_f(660., 146., 48., 30.),
+                    action: Action::Zoom,
+                },
+                Hit {
+                    area: rect_f(380., 180., 200., 38.),
+                    action: Action::Slide(Field::Gap),
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(input.at(250., 165.).is_none());
+        assert!(input.at(390., 185.).is_none());
+        assert_eq!(
+            input.at(390., 200.).unwrap().action,
+            Action::Slide(Field::Gap)
+        );
+        assert_eq!(input.at(680., 165.).unwrap().action, Action::Zoom);
+    }
+
+    #[test]
     fn scroll_drag_preserves_grip_and_stops_at_both_ends() {
         let bar = ScrollBar::new(340., 540., 90.);
         let grab = bar.grab(bar.top + 35.);
@@ -1232,6 +1615,10 @@ mod tests {
     #[test]
     fn sliders_accept_both_ends_and_clamp_dragging() {
         for field in [
+            Field::Arm,
+            Field::Gap,
+            Field::Thickness,
+            Field::Diameter,
             Field::Size,
             Field::Opacity,
             Field::Outline,
