@@ -5,6 +5,7 @@ use center_dot::{config, mark};
 mod desktop;
 mod draw;
 mod icon;
+mod popup;
 
 mod theme;
 mod ui;
@@ -45,6 +46,7 @@ struct App {
     dot: HWND,
     user: Input,
     popup: Input,
+    slide: Option<popup::Slide>,
     view: View,
     cfg: Config,
     screens: Vec<Screen>,
@@ -246,29 +248,6 @@ impl App {
         }
         self.overlay();
     }
-    fn show_menu(&mut self, mut pt: POINT) {
-        if pt.x == -1 && pt.y == -1 {
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-            }
-        }
-        let (work, dpi) = workarea(pt);
-        let w = MENU_W * dpi as i32 / 96;
-        let h = MENU_H * dpi as i32 / 96;
-        let x = (pt.x - w / 2).min(work.right - w - 5).max(work.left + 5);
-        let y = if pt.y - h - 6 >= work.top {
-            pt.y - h - 6
-        } else {
-            pt.y + 6
-        };
-        self.popup = Input::default();
-        unsafe {
-            let _ = SetWindowPos(self.menu, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
-            let _ = SetForegroundWindow(self.menu);
-        }
-        repaint(self.menu);
-    }
-
     fn action(&mut self, a: Action) {
         use Action::*;
         hide(self.menu);
@@ -484,7 +463,10 @@ impl App {
         match msg {
             desktop::TRAY => match l.0 as u16 as u32 {
                 NIN_SELECT | KEY_SELECT => self.action(Action::Open),
-                WM_CONTEXTMENU => self.show_menu(point(w.0 as isize)),
+                WM_CONTEXTMENU => {
+                    self.popup = Input::default();
+                    self.slide = popup::show(self.menu, point(w.0 as isize), self.palette.is_dark);
+                }
                 _ => {}
             },
             OPEN => self.action(Action::Open),
@@ -502,6 +484,9 @@ impl App {
                 self.tray(false);
             }
             WM_HOTKEY if w.0 == 1 => self.action(Action::Show),
+            WM_TIMER if h == self.menu && w.0 == popup::ANIMATION_TIMER => {
+                popup::tick(h, &mut self.slide)
+            }
             WM_TIMER if w.0 == SAVE_TIMER => self.save(),
             WM_TIMER if w.0 == SHELL_TIMER => self.tray(true),
             WM_CLOSE => {
@@ -603,6 +588,11 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 return LRESULT(0);
             }
             WM_DPICHANGED => {
+                // Popup bounds have already been scaled for the target monitor.
+                if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 {
+                    repaint(h);
+                    return LRESULT(0);
+                }
                 let r = *(l.0 as *const RECT);
                 let _ = SetWindowPos(
                     h,
@@ -717,7 +707,7 @@ fn create_app() -> Result<App> {
             None,
         )?;
         let menu = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             CLASS,
             w!("CenterDot.Menu"),
             WS_POPUP,
@@ -751,6 +741,7 @@ fn create_app() -> Result<App> {
             dot,
             user: Input::default(),
             popup: Input::default(),
+            slide: None,
             view: View::new(cfg.show_at_launch),
             screens: monitors(),
             palette: theme::current_palette(cfg.theme),

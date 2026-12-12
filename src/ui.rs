@@ -757,6 +757,12 @@ impl Painter<'_> {
     }
     pub fn menu(&mut self, c: &Config, v: &View) {
         self.input.hits.clear();
+        let tint = if self.pal.is_dark {
+            rgba(44, 44, 44, 0.44)
+        } else {
+            rgba(253, 253, 253, 0.62)
+        };
+        fill_rect(self.rt, rect_f(0., 0., MENU_W as f32, MENU_H as f32), tint);
         let show = if v.visible {
             c.tr("隐藏准星", "Hide crosshair")
         } else {
