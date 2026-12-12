@@ -14,8 +14,7 @@ use windows_core::{
 };
 
 pub const CHANGED: u32 = WM_APP + 7;
-pub const X: i32 = 224;
-pub const Y: i32 = 84;
+pub const MIN_CLIENT_HEIGHT: f32 = 492.;
 pub const WIDTH: i32 = 312;
 pub const HEIGHT: i32 = 364;
 
@@ -137,6 +136,7 @@ impl Drop for Host {
 }
 
 pub struct Island {
+    parent: HWND,
     picker: Picker,
     token: i64,
     native: Native,
@@ -224,6 +224,7 @@ impl Host {
             let mut token = 0;
             (picker.vtable().add_changed)(picker.as_raw(), changed.as_raw(), &mut token).ok()?;
             let island = Island {
+                parent: self.parent,
                 picker,
                 token,
                 native: self.native.clone(),
@@ -236,13 +237,14 @@ impl Host {
 }
 impl Island {
     pub fn position(&self, dpi: u32) -> Result<()> {
+        let client = crate::client(self.parent);
         let px = |v: i32| (v * dpi as i32 + 48) / 96;
         unsafe {
             SetWindowPos(
                 self.child,
                 Some(HWND_TOP),
-                px(X),
-                px(Y),
+                (client.right - px(WIDTH)) / 2,
+                (client.bottom - px(HEIGHT)) / 2 - px(4),
                 px(WIDTH),
                 px(HEIGHT),
                 SWP_SHOWWINDOW | SWP_NOACTIVATE,

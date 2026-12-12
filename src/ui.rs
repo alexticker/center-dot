@@ -14,6 +14,8 @@ use windows::Win32::Graphics::{
 
 pub const WIDTH: i32 = 760;
 pub const HEIGHT: i32 = 540;
+pub const MIN_WIDTH: i32 = 680;
+pub const MIN_HEIGHT: i32 = 340;
 pub const MENU_W: i32 = 206;
 pub const MENU_H: i32 = 126;
 pub const COLORS: [u32; 7] = [
@@ -150,7 +152,47 @@ impl Input {
         self.focus = Some(self.hits[i].action);
     }
 }
+// All scroll positions and input coordinates are in device-independent pixels.
+#[derive(Clone, Copy)]
+pub struct ScrollBar {
+    pub limit: f32,
+    pub top: f32,
+    length: f32,
+    travel: f32,
+}
+
+impl ScrollBar {
+    fn new(height: f32, content: f32, offset: f32) -> Self {
+        let limit = (content - height).max(0.);
+        let track = (height - 16.).max(0.);
+        let length = track * (height / content).min(1.);
+        let travel = track - length;
+        let top = 8. + travel * offset.clamp(0., limit) / limit.max(f32::EPSILON);
+        Self {
+            limit,
+            top,
+            length,
+            travel,
+        }
+    }
+
+    pub fn grab(self, y: f32) -> f32 {
+        let dy = y - self.top;
+        if (0. ..=self.length).contains(&dy) {
+            dy
+        } else {
+            self.length / 2.
+        }
+    }
+
+    pub fn offset(self, y: f32, grab: f32) -> f32 {
+        ((y - grab - 8.) / self.travel.max(f32::EPSILON)).clamp(0., 1.) * self.limit
+    }
+}
+
 pub struct View {
+    pub scroll: f32,
+    pub scroll_grab: Option<f32>,
     pub page: Page,
     pub picker: Option<crate::color::Picker>,
     pub visible: bool,
@@ -165,8 +207,21 @@ pub struct View {
     pub overlay_ok: bool,
 }
 impl View {
+    fn updates_y(&self) -> f32 {
+        if self.key_ok { 364. } else { 388. }
+    }
+    pub fn scrollbar(&self, height: f32) -> ScrollBar {
+        let content = match self.page {
+            Page::Mark => HEIGHT as f32,
+            Page::Display => 434. + 32. + 12.,
+            Page::General => self.updates_y() + 71. + 68. + 12.,
+        };
+        ScrollBar::new(height, content, self.scroll)
+    }
     pub fn new(visible: bool) -> Self {
         Self {
+            scroll: 0.,
+            scroll_grab: None,
             page: Page::Mark,
             picker: None,
             visible,
@@ -189,10 +244,11 @@ pub struct Painter<'a> {
     pub pal: &'a ThemePalette,
     pub input: &'a mut Input,
     pub scale: f32,
+    pub width: f32,
+    pub height: f32,
 }
 const LEFT: f32 = 192.;
-const RIGHT: f32 = 736.;
-const WIDTH_CARD: f32 = RIGHT - LEFT;
+
 type Color = D2D1_COLOR_F;
 fn rgb(c: u32) -> Color {
     rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 1.)
@@ -202,6 +258,12 @@ fn flag(b: bool) -> f32 {
 }
 
 impl Painter<'_> {
+    fn right(&self) -> f32 {
+        self.width - 24.
+    }
+    fn card_width(&self) -> f32 {
+        self.right() - LEFT
+    }
     fn label(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
         draw_text(
             self.rt,
@@ -244,7 +306,13 @@ impl Painter<'_> {
     }
     fn settings_card(&self, y: f32, icon: &str, name: &str, description: Option<&str>) {
         let h = if description.is_some() { 68. } else { 56. };
-        draw_fluent_card(self.rt, rect_f(LEFT, y, WIDTH_CARD, h), 0., false, self.pal);
+        draw_fluent_card(
+            self.rt,
+            rect_f(LEFT, y, self.card_width(), h),
+            0.,
+            false,
+            self.pal,
+        );
         draw_fluent_icon(
             self.rt,
             self.dw,
@@ -286,7 +354,8 @@ impl Painter<'_> {
         );
     }
     fn segmented(&mut self, y: f32, w: f32, items: &[(&str, Action)], active: Action) {
-        let x = RIGHT - 19. - items.len() as f32 * w;
+        let w = w.min((self.right() - 19. - 312.) / items.len() as f32);
+        let x = self.right() - 19. - items.len() as f32 * w;
         let outer = rect_f(x - 3., y + 12., w * items.len() as f32 + 6., 32.);
         fill_rounded_rect(self.rt, outer, 4., self.pal.control_recessed);
         stroke_rounded_rect(self.rt, outer, 4., 1., self.pal.control_border);
@@ -329,9 +398,9 @@ impl Painter<'_> {
     }
     fn slider(&mut self, c: &Config, v: &View, field: Field, y: f32) {
         const BOX_WIDTH: f32 = 72.;
-        const BOX_LEFT: f32 = RIGHT - 16. - BOX_WIDTH;
+        let box_left = self.right() - 16. - BOX_WIDTH;
         // Leave 8 DIPs between the thumb at its maximum and the input.
-        let end = BOX_LEFT - 10. - 8.;
+        let end = box_left - 10. - 8.;
         let x = if field == Field::Outline { 442. } else { 380. };
         let value = field.get(c);
         let (over, down) = self.hit(
@@ -355,7 +424,7 @@ impl Painter<'_> {
             .filter(|(f, _)| *f == field)
             .map(|(_, e)| e);
         self.text_box(
-            rect_f(BOX_LEFT, y + 12., BOX_WIDTH, 32.),
+            rect_f(box_left, y + 12., BOX_WIDTH, 32.),
             Action::Number(field),
             &value.to_string(),
             edit,
@@ -398,26 +467,36 @@ impl Painter<'_> {
         }
     }
 
+    fn preview_growth(&self) -> f32 {
+        (self.height - HEIGHT as f32).clamp(0., 320.)
+    }
+
     fn preview(&mut self, c: &Config, v: &View, m: &Screen) {
+        let extra = self.preview_growth();
+        let cy = 124. + extra / 2.;
         let (bg, fg, muted, grid) = if v.light {
             (rgb(0xfafafa), rgb(0x222530), rgb(0x606773), rgb(0xd4d7dd))
         } else {
             (rgb(0x1b2029), rgb(0xf9fafb), rgb(0xb2bdcd), rgb(0x383f4c))
         };
-        let area = rect_f(LEFT, 62., WIDTH_CARD, 124.);
+        let area = rect_f(LEFT, 62., self.card_width(), 124. + extra);
         fill_rounded_rect(self.rt, area, 7., bg);
         stroke_rounded_rect(self.rt, area, 7., 1., self.pal.card_border);
-        let cx = LEFT + WIDTH_CARD / 2.;
-        for ix in -16i32..=16 {
-            for iy in -3i32..=3 {
-                if ix.abs() <= 3 && iy.abs() <= 3 || (ix.abs() >= 10 && iy.abs() >= 2) {
+        let cx = LEFT + self.card_width() / 2.;
+        let columns = ((self.card_width() / 2. - 12.) / 16.) as i32;
+        let rows = ((cy - 74.) / 16.) as i32;
+        for ix in -columns..=columns {
+            for iy in -rows..=rows {
+                if ix.abs() <= 3 && iy.abs() <= 3
+                    || (ix.abs() > columns - 7 && iy.abs() >= rows - 1)
+                {
                     continue;
                 }
                 fill_rounded_rect(
                     self.rt,
                     rect_f(
                         cx + ix as f32 * 16. - 0.8,
-                        124. + iy as f32 * 16. - 0.8,
+                        cy + iy as f32 * 16. - 0.8,
                         1.6,
                         1.6,
                     ),
@@ -439,12 +518,23 @@ impl Painter<'_> {
         } else {
             1.
         };
-        self.mark_bitmap(&m.bitmap(c), cx, 124., zoom);
+        self.mark_bitmap(&m.bitmap(c), cx, cy, zoom);
         let res = format!("{} × {}", m.width(), m.height());
-        self.label(&res, rect_f(LEFT + 16., 151., 138., 26.), 12., muted);
+        self.label(
+            &res,
+            rect_f(LEFT + 16., 151. + extra, 138., 26.),
+            12.,
+            muted,
+        );
         for (action, r) in [
-            (Action::Background, rect_f(RIGHT - 46., 75., 34., 30.)),
-            (Action::Zoom, rect_f(RIGHT - 60., 146., 48., 30.)),
+            (
+                Action::Background,
+                rect_f(self.right() - 46., 75., 34., 30.),
+            ),
+            (
+                Action::Zoom,
+                rect_f(self.right() - 60., 146. + extra, 48., 30.),
+            ),
         ] {
             let (over, _) = self.hit(r, action);
             fill_rounded_rect(
@@ -474,11 +564,12 @@ impl Painter<'_> {
     fn mark_page(&mut self, c: &Config, v: &View, m: &Screen) {
         use Action::*;
         let t = |a, b| c.tr(a, b);
-        self.switch(c, 34., RIGHT - 2., Show, v.visible);
+        self.switch(c, 34., self.right() - 2., Show, v.visible);
         self.preview(c, v, m);
-        self.row(196., "\u{E9E9}", t("样式", "Style"));
+        let extra = self.preview_growth();
+        self.row(196. + extra, "\u{E9E9}", t("样式", "Style"));
         self.segmented(
-            196.,
+            196. + extra,
             84.,
             &[
                 (t("圆点", "Dot"), Shape(crate::config::Shape::Dot)),
@@ -491,17 +582,17 @@ impl Painter<'_> {
             ],
             Shape(c.style.shape),
         );
-        self.row(255., "\u{E790}", t("颜色", "Color"));
+        self.row(255. + extra, "\u{E790}", t("颜色", "Color"));
         for (i, color) in COLORS.into_iter().enumerate() {
-            let x = 400. + i as f32 * 37.;
-            let (hover, _) = self.hit(rect_f(x - 17., 265., 34., 36.), Color(color));
-            let r = rect_f(x - 10., 273., 20., 20.);
+            let x = self.right() - 336. + i as f32 * 37.;
+            let (hover, _) = self.hit(rect_f(x - 17., 265. + extra, 34., 36.), Color(color));
+            let r = rect_f(x - 10., 273. + extra, 20., 20.);
             fill_rounded_rect(self.rt, r, 10., rgb(color));
             stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_border);
             if c.style.color == color || hover > 0. {
                 stroke_rounded_rect(
                     self.rt,
-                    rect_f(x - 13.5, 269.5, 27., 27.),
+                    rect_f(x - 13.5, 269.5 + extra, 27., 27.),
                     13.5,
                     1.6,
                     if c.style.color == color {
@@ -513,23 +604,28 @@ impl Painter<'_> {
             }
         }
         self.button(
-            rect_f(650., 267., 70., 32.),
+            rect_f(self.right() - 86., 267. + extra, 70., 32.),
             t("自定义", "Custom"),
             Picker(false),
             !COLORS.contains(&c.style.color),
         );
-        self.row(314., "\u{E740}", t("尺寸", "Size"));
-        self.slider(c, v, Field::Size, 314.);
-        self.row(373., "\u{E793}", t("不透明度", "Opacity"));
-        self.slider(c, v, Field::Opacity, 373.);
-        self.row(432., "\u{EA3A}", t("描边", "Outline"));
-        self.button(rect_f(370., 444., 44., 32.), "", Picker(true), false);
-        let r = rect_f(382., 450., 20., 20.);
+        self.row(314. + extra, "\u{E740}", t("尺寸", "Size"));
+        self.slider(c, v, Field::Size, 314. + extra);
+        self.row(373. + extra, "\u{E793}", t("不透明度", "Opacity"));
+        self.slider(c, v, Field::Opacity, 373. + extra);
+        self.row(432. + extra, "\u{EA3A}", t("描边", "Outline"));
+        self.button(
+            rect_f(370., 444. + extra, 44., 32.),
+            "",
+            Picker(true),
+            false,
+        );
+        let r = rect_f(382., 450. + extra, 20., 20.);
         fill_rounded_rect(self.rt, r, 10., rgb(c.style.outline_color));
         stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_strong_border);
-        self.slider(c, v, Field::Outline, 432.);
+        self.slider(c, v, Field::Outline, 432. + extra);
         self.button(
-            rect_f(RIGHT - 110., 496., 110., 32.),
+            rect_f(self.right() - 110., 496. + extra, 110., 32.),
             t("恢复默认", "Reset style"),
             Reset,
             true,
@@ -639,26 +735,38 @@ impl Painter<'_> {
             current.width(),
             current.height()
         );
-        let right = if screens.len() > 1 { 674. } else { 720. };
+        let right = self.right() - if screens.len() > 1 { 62. } else { 16. };
         draw_text(
             self.rt,
             self.dw,
             &info,
-            rect_f(460., 70., right - 460., 56.),
+            rect_f(right - 210., 70., 210., 56.),
             13.,
             WEIGHT_MEDIUM,
             self.pal.text_primary,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
         );
         if screens.len() > 1 {
-            self.button(rect_f(423., 82., 34., 32.), "‹", Action::Monitor(-1), false);
-            self.button(rect_f(686., 82., 34., 32.), "›", Action::Monitor(1), false);
+            self.button(
+                rect_f(self.right() - 313., 82., 34., 32.),
+                "‹",
+                Action::Monitor(-1),
+                false,
+            );
+            self.button(
+                rect_f(self.right() - 50., 82., 34., 32.),
+                "›",
+                Action::Monitor(1),
+                false,
+            );
         }
-        let base = rect_f(LEFT, 135., WIDTH_CARD, 154.);
+        let extra = self.preview_growth();
+        let base = rect_f(LEFT, 135., self.card_width(), 154. + extra);
         fill_rounded_rect(self.rt, base, 6., rgb(0x1b2029));
-        let cx = LEFT + WIDTH_CARD / 2.;
-        let cy = 212.;
-        let w = (112. * current.width() as f32 / current.height().max(1) as f32).min(360.);
+        let cx = LEFT + self.card_width() / 2.;
+        let cy = 212. + extra / 2.;
+        let w = ((112. + extra) * current.width() as f32 / current.height().max(1) as f32)
+            .min((360. + 2. * extra).min(self.card_width() - 48.));
         let h = w * current.height() as f32 / current.width().max(1) as f32;
         let bounds = rect_f(cx - w / 2., cy - h / 2., w, h);
         stroke_rounded_rect(self.rt, bounds, 4., 1.5, rgb(0x8e99a9));
@@ -678,8 +786,8 @@ impl Painter<'_> {
             stroke_rounded_rect(self.rt, dot, 4., 1., rgb(0xeef0f3));
         }
         for (y, name, field) in [
-            (306., t("水平偏移", "Horizontal offset"), Field::X),
-            (365., t("垂直偏移", "Vertical offset"), Field::Y),
+            (306. + extra, t("水平偏移", "Horizontal offset"), Field::X),
+            (365. + extra, t("垂直偏移", "Vertical offset"), Field::Y),
         ] {
             self.row(
                 y,
@@ -698,13 +806,13 @@ impl Painter<'_> {
                     "准星已移出目标显示器，可重新居中",
                     "Marker outside the selected display. Recenter to bring it back.",
                 ),
-                rect_f(LEFT, 434., 422., 32.),
+                rect_f(LEFT, 434. + extra, self.card_width() - 122., 32.),
                 12.,
                 self.pal.text_secondary,
             );
         }
         self.button(
-            rect_f(630., 434., 106., 32.),
+            rect_f(self.right() - 106., 434. + extra, 106., 32.),
             t("重新居中", "Recenter"),
             Action::Center,
             true,
@@ -713,9 +821,15 @@ impl Painter<'_> {
     fn general(&mut self, c: &Config, v: &View) {
         let t = |a, b| c.tr(a, b);
         self.row(60., "\u{E945}", t("开机自动启动", "Launch at sign-in"));
-        self.switch(c, 88., RIGHT - 16., Action::Launch, v.launch);
+        self.switch(c, 88., self.right() - 16., Action::Launch, v.launch);
         self.row(119., "\u{E890}", t("启动时显示准星", "Show on startup"));
-        self.switch(c, 147., RIGHT - 16., Action::StartShown, c.show_at_launch);
+        self.switch(
+            c,
+            147.,
+            self.right() - 16.,
+            Action::StartShown,
+            c.show_at_launch,
+        );
         self.row(181., "\u{E790}", t("应用主题", "Appearance"));
         let modes = [
             (t("跟随系统", "System"), Action::Theme(ThemeMode::System)),
@@ -741,40 +855,39 @@ impl Painter<'_> {
                 .map(Shortcut::label)
                 .unwrap_or_else(|| t("设置快捷键", "Set shortcut").to_string())
         };
+        let record_x = (self.right() - 352.).max(354.);
         self.button(
-            rect_f(384., 314., 164., 32.),
+            rect_f(record_x, 314., self.right() - 188. - record_x, 32.),
             &key,
             Action::Record,
             v.recording,
         );
         self.button(
-            rect_f(556., 314., 58., 32.),
+            rect_f(self.right() - 180., 314., 58., 32.),
             t("清除", "Clear"),
             Action::ClearKey,
             false,
         );
         self.button(
-            rect_f(622., 314., 98., 32.),
+            rect_f(self.right() - 114., 314., 98., 32.),
             t("恢复默认", "Reset"),
             Action::ResetKey,
             false,
         );
-        let updates_y = if v.key_ok {
-            364.
-        } else {
+        let updates_y = v.updates_y();
+        if !v.key_ok {
             self.label(
                 t(
                     "快捷键已被占用或不受支持，请重新设置",
                     "Shortcut unavailable. Choose another one.",
                 ),
-                rect_f(LEFT, 358., WIDTH_CARD, 26.),
+                rect_f(LEFT, 358., self.card_width(), 26.),
                 12.,
                 self.pal.accent,
             );
-            388.
-        };
+        }
         self.button(
-            rect_f(RIGHT - 105., 17., 105., 32.),
+            rect_f(self.right() - 105., 17., 105., 32.),
             t("退出应用", "Quit app"),
             Action::Exit,
             false,
@@ -791,7 +904,7 @@ impl Painter<'_> {
         self.switch(
             c,
             updates_y + 34.,
-            RIGHT - 16.,
+            self.right() - 16.,
             Action::AutoCheck,
             c.auto_check_updates,
         );
@@ -837,7 +950,7 @@ impl Painter<'_> {
             Some(&status),
         );
         let width = if c.english { 128. } else { 96. };
-        let r = rect_f(RIGHT - 16. - width, y + 18., width, 32.);
+        let r = rect_f(self.right() - 16. - width, y + 18., width, 32.);
         match &v.update {
             State::Available(_) => self.button(
                 r,
@@ -991,21 +1104,23 @@ impl Painter<'_> {
         } else {
             self.pal.text_muted
         };
-        fill_rounded_rect(self.rt, rect_f(24., 481., 8., 8.), 4., color);
+        fill_rounded_rect(self.rt, rect_f(24., self.height - 59., 8., 8.), 4., color);
         self.label(
             status,
-            rect_f(40., 470., 142., 30.),
+            rect_f(40., self.height - 70., 142., 30.),
             13.,
             self.pal.text_primary,
         );
         if let Some(key) = c.shortcut {
             self.label(
                 &key.label(),
-                rect_f(24., 496., 156., 25.),
+                rect_f(24., self.height - 44., 156., 25.),
                 12.,
                 self.pal.text_secondary,
             );
         }
+        let bar = v.scrollbar(self.height);
+        let slide = slide - v.scroll.min(bar.limit);
         let start = self.input.hits.len();
         use windows_numerics::Matrix3x2;
         let layer = if opacity < 1. {
@@ -1015,7 +1130,7 @@ impl Painter<'_> {
         };
         if let Some(layer) = &layer {
             let params = D2D1_LAYER_PARAMETERS {
-                contentBounds: rect_f(LEFT - 4., 0., WIDTH_CARD + 8., HEIGHT as f32),
+                contentBounds: rect_f(LEFT - 4., 0., self.card_width() + 8., self.height),
                 maskTransform: Matrix3x2::identity(),
                 opacity,
                 ..Default::default()
@@ -1051,6 +1166,15 @@ impl Painter<'_> {
         for hit in &mut self.input.hits[start..] {
             hit.area.top += slide;
             hit.area.bottom += slide;
+        }
+        if bar.limit > 0. {
+            let width = if v.scroll_grab.is_some() { 6. } else { 4. };
+            fill_rounded_rect(
+                self.rt,
+                rect_f(self.width - 9. - width / 2., bar.top, width, bar.length),
+                width / 2.,
+                self.pal.text_muted,
+            );
         }
         if let Some(p) = &v.picker {
             self.picker(c, p);
@@ -1102,6 +1226,28 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_drag_preserves_grip_and_stops_at_both_ends() {
+        let bar = ScrollBar::new(340., 540., 90.);
+        let grab = bar.grab(bar.top + 35.);
+        assert!((bar.offset(bar.top + 35., grab) - 90.).abs() < 0.001);
+        assert_eq!(bar.offset(-100., grab), 0.);
+        assert_eq!(bar.offset(500., grab), 200.);
+        assert_eq!(bar.grab(0.), bar.length / 2.);
+    }
+
+    #[test]
+    fn taller_window_clamps_scroll_and_hides_thumb_when_content_fits() {
+        let bar = ScrollBar::new(500., 540., 200.);
+        assert_eq!(bar.limit, 40.);
+        assert!((bar.top + bar.length - 492.).abs() < 0.001);
+        for height in [540., 700.] {
+            let bar = ScrollBar::new(height, 540., 200.);
+            assert_eq!(bar.limit, 0.);
+            assert_eq!(bar.offset(100., 0.), 0.);
+        }
+    }
 
     #[test]
     fn sliders_accept_both_ends_and_clamp_dragging() {

@@ -110,6 +110,26 @@ fn client(hwnd: HWND) -> RECT {
     r
 }
 
+fn settings_style() -> WINDOW_STYLE {
+    WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN
+}
+
+fn settings_bounds(width: i32, height: i32, dpi: u32) -> Result<POINT> {
+    let px = |v: i32| (v * dpi as i32 + 48) / 96;
+    let mut r = RECT {
+        right: px(width),
+        bottom: px(height),
+        ..Default::default()
+    };
+    unsafe {
+        AdjustWindowRectExForDpi(&mut r, settings_style(), false, WS_EX_APPWINDOW, dpi)?;
+    }
+    Ok(POINT {
+        x: r.right - r.left,
+        y: r.bottom - r.top,
+    })
+}
+
 impl App {
     fn input(&mut self, h: HWND) -> &mut Input {
         if h == self.menu {
@@ -120,15 +140,48 @@ impl App {
     }
     fn draw_dpi(&self, h: HWND) -> u32 {
         let r = client(h);
-        let (w, height) = if h == self.menu {
-            (MENU_W, MENU_H)
-        } else {
-            (WIDTH, HEIGHT)
-        };
-        dip(h)
-            .min(((r.right * 96 + w / 2) / w).max(1) as u32)
-            .min(((r.bottom * 96 + height / 2) / height).max(1) as u32)
+        if h == self.menu {
+            return dip(h)
+                .min(((r.right * 96 + MENU_W / 2) / MENU_W).max(1) as u32)
+                .min(((r.bottom * 96 + MENU_H / 2) / MENU_H).max(1) as u32);
+        }
+        // Only scale down on displays too narrow for the minimum layout.
+        dip(h).min(((r.right * 96 + ui::MIN_WIDTH / 2) / ui::MIN_WIDTH).max(1) as u32)
     }
+
+    fn viewport(&self) -> (f32, f32) {
+        let r = client(self.main);
+        let scale = self.draw_dpi(self.main) as f32 / 96.;
+        (r.right as f32 / scale, r.bottom as f32 / scale)
+    }
+
+    fn resize(&mut self) {
+        let dpi = self.draw_dpi(self.main);
+        let (_, height) = self.viewport();
+        if let Some(p) = &mut self.view.picker
+            && let Some(island) = &p.island
+            && (height < island::MIN_CLIENT_HEIGHT
+                || dpi != dip(self.main)
+                || island.position(dpi).is_err())
+        {
+            p.sync_native();
+            p.island = None;
+            self.user.focus = Some(Action::Hex);
+            unsafe {
+                let _ = SetFocus(Some(self.main));
+            }
+        }
+        self.user.hover = None;
+        repaint(self.main);
+    }
+
+    fn scroll_to(&mut self, offset: f32) {
+        let bar = self.view.scrollbar(self.viewport().1);
+        self.view.scroll = offset.clamp(0., bar.limit);
+        self.user.hover = None;
+        repaint(self.main);
+    }
+
     fn paint(&mut self, h: HWND, dc: HDC) {
         let r = client(h);
         if r.right < 1 || r.bottom < 1 {
@@ -136,6 +189,10 @@ impl App {
         }
         let is_menu = h == self.menu;
         let dpi = self.draw_dpi(h);
+        if !is_menu {
+            let height = r.bottom as f32 * 96. / dpi as f32;
+            self.view.scroll = self.view.scroll.min(self.view.scrollbar(height).limit);
+        }
         let input = if is_menu {
             &mut self.popup
         } else {
@@ -143,12 +200,14 @@ impl App {
         };
         let p = &self.palette;
         self.canvas
-            .render(dc, r.right, r.bottom, dpi, |rt, dw, _, _, _| {
+            .render(dc, r.right, r.bottom, dpi, |rt, dw, _, width, height| {
                 let mut painter = Painter {
                     rt,
                     dw,
                     pal: p,
                     input,
+                    width,
+                    height,
                     scale: dpi as f32 / 96.,
                 };
                 if is_menu {
@@ -275,6 +334,7 @@ impl App {
             }
             Page(page) => {
                 self.view.page = page;
+                self.view.scroll = 0.;
                 self.user.focus = None;
                 self.user.hover = None;
             }
@@ -294,7 +354,7 @@ impl App {
             Picker(border) => {
                 let mut picker = color::Picker::new(&self.cfg.style, border);
                 let dpi = self.draw_dpi(self.main);
-                if dpi == dip(self.main) {
+                if dpi == dip(self.main) && self.viewport().1 >= island::MIN_CLIENT_HEIGHT {
                     if self.xaml.is_none() {
                         self.xaml = island::Host::new(self.main).ok();
                     }
@@ -435,6 +495,26 @@ impl App {
         let scale = self.draw_dpi(h) as f32 / 96.;
         let x = l.0 as i16 as f32 / scale;
         let y = (l.0 >> 16) as i16 as f32 / scale;
+        if h == self.main && self.view.picker.is_none() {
+            let (width, height) = self.viewport();
+            let bar = self.view.scrollbar(height);
+            if msg == WM_LBUTTONDOWN && x >= width - 18. && bar.limit > 0. {
+                self.view.scroll_grab = Some(bar.grab(y));
+                unsafe {
+                    SetCapture(h);
+                }
+            }
+            if let Some(grab) = self.view.scroll_grab {
+                self.scroll_to(bar.offset(y, grab));
+                if msg == WM_LBUTTONUP {
+                    self.view.scroll_grab = None;
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
+                return;
+            }
+        }
         let input = self.input(h);
         let hit = input.at(x, y);
         let over = hit.map(|h| h.action);
@@ -623,9 +703,36 @@ impl App {
             }
             9 => {
                 input.advance(if pressed(VK_SHIFT) { -1 } else { 1 });
-                if let Some(a @ (Action::Number(_) | Action::Hex)) = input.focus {
+                let focus = input.focus;
+                let target = input
+                    .hits
+                    .iter()
+                    .find(|hit| Some(hit.action) == focus)
+                    .copied();
+                if !menu
+                    && self.view.picker.is_none()
+                    && let Some(hit) = target
+                    && !matches!(hit.action, Action::Page(_))
+                {
+                    let height = self.viewport().1;
+                    if hit.area.top < 6. {
+                        self.scroll_to(self.view.scroll + hit.area.top - 6.);
+                    } else if hit.area.bottom > height - 6. {
+                        self.scroll_to(self.view.scroll + hit.area.bottom - height + 6.);
+                    }
+                }
+                if let Some(a @ (Action::Number(_) | Action::Hex)) = focus {
                     self.action(a);
                 }
+            }
+            33..=36 if !menu => {
+                let step = self.viewport().1 - 48.;
+                self.scroll_to(match key {
+                    33 => self.view.scroll - step,
+                    34 => self.view.scroll + step,
+                    35 => f32::INFINITY,
+                    _ => 0.,
+                });
             }
             38 | 40 if menu => input.advance(if key == 38 { -1 } else { 1 }),
             13 | 32 => {
@@ -686,13 +793,19 @@ impl App {
                 _ => {}
             },
             OPEN => self.action(Action::Open),
+            WM_SIZE if h == self.main && w.0 != SIZE_MINIMIZED as usize => self.resize(),
+            WM_MOUSEWHEEL
+                if h == self.main
+                    && self.view.picker.is_none()
+                    && self.user.down.is_none()
+                    && self.view.scroll_grab.is_none() =>
+            {
+                let delta = (w.0 >> 16) as i16 as f32;
+                self.scroll_to(self.view.scroll - delta * 48. / WHEEL_DELTA as f32);
+            }
             RELOAD => {
-                let dpi = self.draw_dpi(self.main);
-                if let Some(p) = &mut self.view.picker
-                    && let Some(island) = &p.island
-                    && (dpi != dip(self.main) || island.position(dpi).is_err())
-                {
-                    p.island = None;
+                if !unsafe { IsIconic(self.main).as_bool() } {
+                    self.resize();
                 }
                 self.screens = monitors();
                 self.refresh_icon();
@@ -747,6 +860,9 @@ impl App {
                 repaint(h);
             }
             WM_CAPTURECHANGED => {
+                if h == self.main {
+                    self.view.scroll_grab = None;
+                }
                 self.input(h).down = None;
                 repaint(h);
             }
@@ -774,6 +890,25 @@ impl App {
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_GETMINMAXINFO
+                if GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize == 0 =>
+            {
+                let result = DefWindowProcW(h, msg, w, l);
+                if let Ok(mut size) = settings_bounds(ui::MIN_WIDTH, ui::MIN_HEIGHT, dip(h)) {
+                    let mut info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info)
+                        .as_bool()
+                    {
+                        size.x = size.x.min(info.rcWork.right - info.rcWork.left);
+                        size.y = size.y.min(info.rcWork.bottom - info.rcWork.top);
+                    }
+                    (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = size;
+                }
+                return result;
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
@@ -870,21 +1005,13 @@ fn create_app() -> Result<App> {
         if RegisterClassW(&class) == 0 || RegisterClassW(&dot_class) == 0 {
             return Err(windows_core::Error::from_thread());
         }
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let style = settings_style();
         let (work, dpi) = workarea(POINT::default());
         let sw = work.right - work.left;
         let sh = work.bottom - work.top;
-        let scale = (dpi as f32 / 96.)
-            .min((sw - 24) as f32 / WIDTH as f32)
-            .min((sh - 62) as f32 / HEIGHT as f32);
-        let mut r = RECT {
-            right: (WIDTH as f32 * scale).round() as i32,
-            bottom: (HEIGHT as f32 * scale).round() as i32,
-            ..Default::default()
-        };
-        AdjustWindowRectExForDpi(&mut r, style, false, WS_EX_APPWINDOW, dpi)?;
-        let width = r.right - r.left;
-        let height = (r.bottom - r.top).min(sh);
+        let size = settings_bounds(WIDTH, HEIGHT, dpi)?;
+        let width = size.x.min(sw);
+        let height = size.y.min(sh);
         // Keep the desktop center clear of the editor when the work area permits it.
         let x = if width + 18 < sw / 2 {
             (sw / 2 - width) / 2
