@@ -9,6 +9,7 @@ mod popup;
 
 mod theme;
 mod ui;
+mod update;
 
 use config::{Config, Shortcut};
 use desktop::{Screen, monitors, selected, workarea};
@@ -48,6 +49,7 @@ struct App {
     popup: Input,
     slide: Option<popup::Slide>,
     view: View,
+    updates: update::Updates,
     cfg: Config,
     screens: Vec<Screen>,
     palette: theme::ThemePalette,
@@ -303,6 +305,14 @@ impl App {
                     notify(self.main, STARTUP_ERROR, 0);
                 }
             }
+            AutoCheck => self.cfg.auto_check_updates = !self.cfg.auto_check_updates,
+            CheckUpdate | InstallUpdate => {
+                if (a == InstallUpdate) != matches!(self.view.update, update::State::Available(_)) {
+                    return;
+                }
+                self.save();
+                self.updates.start(self.main, &mut self.view.update, false);
+            }
             StartShown => self.cfg.show_at_launch = !self.cfg.show_at_launch,
             Theme(mode) => {
                 self.cfg.theme = mode;
@@ -461,6 +471,14 @@ impl App {
             return true;
         }
         match msg {
+            update::MESSAGE if h == self.main => {
+                if self.updates.receive(&mut self.view.update) {
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                }
+                repaint(h);
+            }
             desktop::TRAY => match l.0 as u16 as u32 {
                 NIN_SELECT | KEY_SELECT => self.action(Action::Open),
                 WM_CONTEXTMENU => {
@@ -743,6 +761,7 @@ fn create_app() -> Result<App> {
             popup: Input::default(),
             slide: None,
             view: View::new(cfg.show_at_launch),
+            updates: update::Updates::default(),
             screens: monitors(),
             palette: theme::current_palette(cfg.theme),
             cfg,
@@ -762,21 +781,39 @@ fn create_app() -> Result<App> {
 
 fn run() -> Result<()> {
     unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\CenterDot.SingleInstance"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(CLASS, w!("CenterDot")) {
-                notify(h, OPEN, 0);
+        let previous = std::env::args_os()
+            .nth(1)
+            .filter(|s| s == "--updated")
+            .and_then(|_| std::env::args_os().nth(2)?.to_str()?.parse::<u32>().ok());
+        let mut retries = if previous.is_some() { 50 } else { 0 };
+        let mutex = loop {
+            let handle = CreateMutexW(None, false, w!(r"Local\CenterDot.SingleInstance"))?;
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break handle;
             }
-            let _ = CloseHandle(mutex);
-            return Ok(());
+            let _ = CloseHandle(handle);
+            if retries == 0 {
+                if let Ok(h) = FindWindowW(CLASS, w!("CenterDot")) {
+                    notify(h, OPEN, 0);
+                }
+                return Ok(());
+            }
+            retries -= 1;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        if let Some(pid) = previous {
+            update::clean_previous(pid);
         }
         let first = !Config::path().exists();
         let mut app = create_app()?;
         let main = app.main;
-        let open = first || !app.view.key_ok || !app.view.overlay_ok;
+        let open = first || previous.is_some() || !app.view.key_ok || !app.view.overlay_ok;
         if first {
             app.dirty = true;
             app.save();
+        }
+        if app.cfg.auto_check_updates {
+            app.updates.start(main, &mut app.view.update, true);
         }
         APP.with_borrow_mut(|state| *state = Some(app));
         if open {

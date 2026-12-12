@@ -78,6 +78,9 @@ pub enum Action {
     Center,
     Launch,
     StartShown,
+    AutoCheck,
+    CheckUpdate,
+    InstallUpdate,
     Theme(ThemeMode),
     English(bool),
     Record,
@@ -136,6 +139,7 @@ pub struct View {
     pub recording: bool,
     pub key_ok: bool,
     pub saved: bool,
+    pub update: crate::update::State,
     pub overlay_ok: bool,
 }
 impl View {
@@ -149,6 +153,7 @@ impl View {
             recording: false,
             key_ok: true,
             saved: true,
+            update: Default::default(),
             overlay_ok: true,
         }
     }
@@ -582,16 +587,16 @@ impl Painter<'_> {
         self.switch(c, 95., RIGHT - 16., Action::Launch, v.launch);
         self.row(124., "\u{E890}", t("启动时显示准星", "Show on startup"));
         self.switch(c, 149., RIGHT - 16., Action::StartShown, c.show_at_launch);
-        self.row(194., "\u{E790}", t("应用主题", "Appearance"));
+        self.row(186., "\u{E790}", t("应用主题", "Appearance"));
         let modes = [
             (t("跟随系统", "System"), Action::Theme(ThemeMode::System)),
             (t("浅色", "Light"), Action::Theme(ThemeMode::Light)),
             (t("深色", "Dark"), Action::Theme(ThemeMode::Dark)),
         ];
-        self.segmented(194., 85., &modes, Action::Theme(c.theme));
-        self.row(248., "\u{E774}", t("语言", "Language"));
+        self.segmented(186., 85., &modes, Action::Theme(c.theme));
+        self.row(240., "\u{E774}", t("语言", "Language"));
         self.segmented(
-            248.,
+            240.,
             102.,
             &[
                 ("简体中文", Action::English(false)),
@@ -599,7 +604,7 @@ impl Painter<'_> {
             ],
             Action::English(c.english),
         );
-        self.row(318., "\u{E765}", t("显示 / 隐藏准星", "Toggle overlay"));
+        self.row(302., "\u{E765}", t("显示 / 隐藏准星", "Toggle overlay"));
         let key = if v.recording {
             t("请按快捷键…", "Press keys…").to_string()
         } else {
@@ -608,43 +613,135 @@ impl Painter<'_> {
                 .unwrap_or_else(|| t("设置快捷键", "Set shortcut").to_string())
         };
         self.button(
-            rect_f(465., 327., 178., 32.),
+            rect_f(465., 311., 178., 32.),
             &key,
             Action::Record,
             v.recording,
         );
         self.button(
-            rect_f(650., 327., 70., 32.),
+            rect_f(650., 311., 70., 32.),
             t("清除", "Clear"),
             Action::ClearKey,
             false,
         );
-        self.label(
+        let hint = if v.key_ok {
             t(
                 "可用 F1–F11，或 Ctrl / Alt 加字母或数字。按 Esc 取消。",
                 "Use F1–F11 or Ctrl / Alt with a letter or number. Esc cancels.",
-            ),
-            rect_f(LEFT, 375., WIDTH_CARD, 26.),
+            )
+        } else {
+            t(
+                "快捷键已被占用或不受支持，请重新设置",
+                "Shortcut unavailable. Choose another one.",
+            )
+        };
+        self.label(
+            hint,
+            rect_f(LEFT, 355., WIDTH_CARD, 26.),
             12.,
-            self.pal.text_secondary,
+            if v.key_ok {
+                self.pal.text_secondary
+            } else {
+                self.pal.accent
+            },
         );
-        if !v.key_ok {
-            self.label(
-                t(
-                    "快捷键已被占用或不受支持，请重新设置",
-                    "Shortcut unavailable. Choose another one.",
-                ),
-                rect_f(LEFT, 405., WIDTH_CARD, 28.),
-                13.,
-                self.pal.accent,
-            );
-        }
         self.button(
-            rect_f(RIGHT - 115., 485., 115., 32.),
+            rect_f(RIGHT - 105., 17., 105., 32.),
             t("退出应用", "Quit app"),
             Action::Exit,
             false,
         );
+        self.row(391., "\u{E72C}", t("启动时检查更新", "Check at launch"));
+        self.switch(
+            c,
+            416.,
+            RIGHT - 16.,
+            Action::AutoCheck,
+            c.auto_check_updates,
+        );
+        self.update_card(c, v);
+    }
+
+    fn update_card(&mut self, c: &Config, v: &View) {
+        use crate::update::{ARCH, Error, State, VERSION};
+        let t = |a, b| c.tr(a, b);
+        let status = match &v.update {
+            State::Idle => t("从 GitHub 获取正式版本", "Stable releases on GitHub").into(),
+            State::Unpublished => t("暂无正式版本", "No stable releases yet").into(),
+            State::Checking => t("正在检查更新…", "Checking for updates…").into(),
+            State::Current => t("已是最新版本", "You're up to date").into(),
+            State::Available(pkg) => format!("{} {}", t("发现新版本", "Update available"), pkg.tag),
+            State::Downloading(percent) => format!("{} {percent}%", t("正在下载", "Downloading")),
+            State::Failed(e) => match e {
+                Error::Network => t("网络连接失败，请重试", "Connection failed. Try again."),
+                Error::RateLimit => t(
+                    "GitHub 请求过多，请稍后重试",
+                    "GitHub rate limit reached. Try later.",
+                ),
+                Error::NoAsset | Error::Missing => t(
+                    "缺少适用于此系统的安装文件",
+                    "No compatible download found.",
+                ),
+                Error::Invalid => t("版本信息无效", "Invalid release data."),
+                Error::Checksum => t(
+                    "无法验证文件，已停止更新",
+                    "Verification failed. Update stopped.",
+                ),
+                Error::Install => t(
+                    "更新失败，请检查目录写入权限",
+                    "Update failed. Check folder permissions.",
+                ),
+            }
+            .into(),
+        };
+        draw_fluent_card(
+            self.rt,
+            rect_f(LEFT, 445., WIDTH_CARD, 74.),
+            0.,
+            false,
+            self.pal,
+        );
+        draw_fluent_icon(
+            self.rt,
+            self.dw,
+            "\u{E946}",
+            rect_f(LEFT + 14., 445., 22., 74.),
+            16.,
+            self.pal.text_primary,
+        );
+        self.label(
+            &format!("CenterDot  {VERSION}  ·  {ARCH}"),
+            rect_f(LEFT + 48., 456., 320., 26.),
+            14.,
+            self.pal.text_primary,
+        );
+        self.label(
+            &status,
+            rect_f(LEFT + 48., 482., 320., 24.),
+            12.,
+            self.pal.text_secondary,
+        );
+        let r = rect_f(571., 466., 149., 32.);
+        match &v.update {
+            State::Available(_) => self.button(
+                r,
+                t("更新并重启", "Update & restart"),
+                Action::InstallUpdate,
+                true,
+            ),
+            State::Checking | State::Downloading(_) => self.centered(
+                t("请稍候…", "Please wait…"),
+                r,
+                13.,
+                self.pal.text_secondary,
+            ),
+            _ => self.button(
+                r,
+                t("检查更新", "Check for updates"),
+                Action::CheckUpdate,
+                true,
+            ),
+        }
     }
     fn focus(&self) {
         if let Some(h) = self
@@ -714,6 +811,9 @@ impl Painter<'_> {
                 );
             }
             self.label(title, rect_f(55., y, 108., 38.), 14., self.pal.text_primary);
+            if page == Page::General && matches!(v.update, crate::update::State::Available(_)) {
+                fill_rounded_rect(self.rt, rect_f(146., y + 15., 8., 8.), 4., self.pal.accent);
+            }
         }
         let status = if !v.saved {
             t("保存失败", "Save failed")

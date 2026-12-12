@@ -80,6 +80,7 @@ pub struct Config {
     pub y: i32,
     pub theme: ThemeMode,
     pub show_at_launch: bool,
+    pub auto_check_updates: bool,
     pub shortcut: Option<Shortcut>,
     pub english: bool,
 }
@@ -93,6 +94,7 @@ impl Default for Config {
             y: 0,
             theme: ThemeMode::System,
             show_at_launch: true,
+            auto_check_updates: true,
             shortcut: Some(Shortcut::default()),
             english: false,
         }
