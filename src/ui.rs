@@ -898,6 +898,46 @@ impl Painter<'_> {
             stroke_rounded_rect(self.rt, h.area, 4., 1.5, self.pal.text_primary);
         }
     }
+    fn nav_crosshair(&self, area: D2D_RECT_F) {
+        // The open ring needs a little more reach than the denser 16 DIP font icons.
+        let cx = (area.left + area.right) / 2.;
+        let cy = (area.top + area.bottom) / 2.;
+        let ink = self.pal.text_primary;
+        let radius = 5.05;
+        let stroke = 1.25;
+        let dot = 1.65;
+        let reach = 8.5;
+        let cap = stroke / 2.;
+        let inner = radius - cap;
+        let length = reach - inner;
+        stroke_rounded_rect(
+            self.rt,
+            rect_f(cx - radius, cy - radius, radius * 2., radius * 2.),
+            radius,
+            stroke,
+            ink,
+        );
+        fill_rounded_rect(
+            self.rt,
+            rect_f(cx - dot, cy - dot, dot * 2., dot * 2.),
+            dot,
+            ink,
+        );
+        for start in [-reach, inner] {
+            fill_rounded_rect(
+                self.rt,
+                rect_f(cx + start, cy - cap, length, stroke),
+                cap,
+                ink,
+            );
+            fill_rounded_rect(
+                self.rt,
+                rect_f(cx - cap, cy + start, stroke, length),
+                cap,
+                ink,
+            );
+        }
+    }
     pub fn settings(&mut self, c: &Config, v: &View, screens: &[Screen]) {
         self.input.hits.clear();
         let t = |a, b| c.tr(a, b);
@@ -918,34 +958,11 @@ impl Painter<'_> {
                 ink.a *= hover;
                 fill_rounded_rect(self.rt, r, 5., ink);
             }
+            let icon = rect_f(23., y, 22., 38.);
             if page == Page::Mark {
-                let ink = self.pal.text_primary;
-                let cy = y + 19.;
-                stroke_rounded_rect(self.rt, rect_f(29.4, cy - 4.6, 9.2, 9.2), 4.6, 1.125, ink);
-                fill_rounded_rect(self.rt, rect_f(32.5, cy - 1.5, 3., 3.), 1.5, ink);
-                for d in [-5.875, 5.875] {
-                    fill_rounded_rect(
-                        self.rt,
-                        rect_f(34. + d - 1.8375, cy - 0.56, 3.675, 1.12),
-                        0.56,
-                        ink,
-                    );
-                    fill_rounded_rect(
-                        self.rt,
-                        rect_f(33.44, cy + d - 1.8375, 1.12, 3.675),
-                        0.56,
-                        ink,
-                    );
-                }
+                self.nav_crosshair(icon);
             } else {
-                draw_fluent_icon(
-                    self.rt,
-                    self.dw,
-                    glyph,
-                    rect_f(23., y, 22., 38.),
-                    16.,
-                    self.pal.text_primary,
-                );
+                draw_fluent_icon(self.rt, self.dw, glyph, icon, 16., self.pal.text_primary);
             }
             draw_text(
                 self.rt,
