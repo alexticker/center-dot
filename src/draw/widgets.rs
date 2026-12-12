@@ -136,13 +136,13 @@ pub fn draw_fluent_button(
 pub fn draw_fluent_slider(
     rt: &ID2D1DCRenderTarget,
     track_rect: D2D_RECT_F,
-    value_0_100: u32,
+    fraction: f32,
     hovered: f32,
     dragging: f32,
     pal: &ThemePalette,
     fill_color_override: Option<D2D1_COLOR_F>,
 ) {
-    let frac = (value_0_100.min(100) as f32) / 100.0;
+    let frac = fraction.clamp(0., 1.);
     let cy = (track_rect.top + track_rect.bottom) * 0.5;
     let track_h = 4.0f32;
     let left = track_rect.left;

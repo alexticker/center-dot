@@ -315,7 +315,7 @@ impl Painter<'_> {
         draw_fluent_slider(
             self.rt,
             rect_f(x, y + 15., end - x, 20.),
-            (((value - lo) * 100 + (hi - lo) / 2) / (hi - lo)) as u32,
+            (value - lo) as f32 / (hi - lo) as f32,
             over,
             self.input
                 .motion
