@@ -21,7 +21,12 @@ impl Painter<'_> {
         self.input.hits.clear();
         let t = |zh, en| c.tr(zh, en);
         let pal = self.pal;
-        let panel = rect_f(180., 53., 400., 434.);
+        let native = p.island.is_some();
+        let panel = if native {
+            rect_f(204., 34., 352., 472.)
+        } else {
+            rect_f(180., 53., 400., 434.)
+        };
         fill_rect(
             self.rt,
             rect_f(0., 0., WIDTH as f32, HEIGHT as f32),
@@ -31,7 +36,12 @@ impl Painter<'_> {
             let d = i as f32;
             fill_rounded_rect(
                 self.rt,
-                rect_f(180. - d, 58. - d, 400. + 2. * d, 434. + 2. * d),
+                rect_f(
+                    panel.left - d,
+                    panel.top + 5. - d,
+                    panel.right - panel.left + 2. * d,
+                    panel.bottom - panel.top + 2. * d,
+                ),
                 9. + d,
                 rgba(0, 0, 0, 0.015),
             );
@@ -55,12 +65,31 @@ impl Painter<'_> {
             } else {
                 t("准星颜色", "Crosshair color")
             },
-            rect_f(204., 69., 352., 34.),
+            if native {
+                rect_f(224., 42., 312., 34.)
+            } else {
+                rect_f(204., 69., 352., 34.)
+            },
             20.,
             WEIGHT_SEMIBOLD,
             pal.text_primary,
             ALIGN_LEFT,
         );
+        if native {
+            self.button(
+                rect_f(224., 460., 152., 32.),
+                t("确定", "OK"),
+                Action::Accept,
+                true,
+            );
+            self.button(
+                rect_f(384., 460., 152., 32.),
+                t("取消", "Cancel"),
+                Action::Cancel,
+                false,
+            );
+            return;
+        }
         let plane = rect_f(204., 119., 352., 176.);
         let hue = rect_f(204., 315., 352., 18.);
         for (r, action, h) in [

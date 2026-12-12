@@ -3,6 +3,7 @@ use crate::{config::Style, edit::Edit, mark::Bitmap};
 pub struct Picker {
     pub outline: bool,
     pub original: u32,
+    pub island: Option<crate::island::Island>,
     pub hex: Edit,
     pub hue: f32,
     pub saturation: f32,
@@ -20,6 +21,7 @@ impl Picker {
         Self {
             outline,
             original,
+            island: None,
             hex: Edit::new(format!("{original:06X}")),
             hue,
             saturation,
@@ -27,6 +29,14 @@ impl Picker {
         }
     }
 
+    pub fn sync_native(&mut self) {
+        if let Some(island) = &self.island
+            && let Ok(color) = island.read()
+        {
+            (self.hue, self.saturation, self.value) = hsv(color);
+            self.hex = Edit::new(format!("{color:06X}"));
+        }
+    }
     pub fn valid(&self) -> bool {
         self.hex.text.len() == 6
     }

@@ -7,6 +7,7 @@ mod desktop;
 mod draw;
 mod edit;
 mod icon;
+mod island;
 mod motion;
 mod popup;
 
@@ -49,6 +50,7 @@ struct App {
     popup: Input,
     slide: Option<popup::Slide>,
     view: View,
+    xaml: Option<island::Host>,
     updates: update::Updates,
     cfg: Config,
     screens: Vec<Screen>,
@@ -290,8 +292,20 @@ impl App {
             }
             Color(rgb) => self.cfg.style.color = rgb,
             Picker(border) => {
-                self.view.picker = Some(color::Picker::new(&self.cfg.style, border));
-                self.user.focus = Some(Hex);
+                let mut picker = color::Picker::new(&self.cfg.style, border);
+                let dpi = self.draw_dpi(self.main);
+                if dpi == dip(self.main) {
+                    if self.xaml.is_none() {
+                        self.xaml = island::Host::new(self.main).ok();
+                    }
+                    if let Some(host) = &mut self.xaml {
+                        picker.island = host
+                            .open(dpi, self.palette.is_dark, self.cfg.english, picker.original)
+                            .ok();
+                    }
+                }
+                self.user.focus = picker.island.is_none().then_some(Hex);
+                self.view.picker = Some(picker);
                 self.user.hits.clear();
                 self.user.hover = None;
             }
@@ -306,8 +320,14 @@ impl App {
                 if a == Accept && self.view.picker.as_ref().is_some_and(|p| !p.valid()) {
                     return;
                 }
-                if let Some(p) = self.view.picker.take() {
+                if let Some(mut p) = self.view.picker.take() {
+                    if p.island.is_some() {
+                        unsafe {
+                            let _ = SetFocus(Some(self.main));
+                        }
+                    }
                     if a == Accept {
+                        p.sync_native();
                         p.apply(&mut self.cfg.style);
                     }
                     self.user.focus = None;
@@ -641,6 +661,14 @@ impl App {
             return true;
         }
         match msg {
+            island::CHANGED if h == self.main => {
+                if let Some(p) = &mut self.view.picker
+                    && p.island.is_some()
+                {
+                    p.sync_native();
+                    self.overlay();
+                }
+            }
             update::MESSAGE if h == self.main => {
                 if self.updates.receive(&mut self.view.update) {
                     unsafe {
@@ -659,6 +687,13 @@ impl App {
             },
             OPEN => self.action(Action::Open),
             RELOAD => {
+                let dpi = self.draw_dpi(self.main);
+                if let Some(p) = &mut self.view.picker
+                    && let Some(island) = &p.island
+                    && (dpi != dip(self.main) || island.position(dpi).is_err())
+                {
+                    p.island = None;
+                }
                 self.screens = monitors();
                 self.refresh_icon();
                 self.overlay();
@@ -835,7 +870,7 @@ fn create_app() -> Result<App> {
         if RegisterClassW(&class) == 0 || RegisterClassW(&dot_class) == 0 {
             return Err(windows_core::Error::from_thread());
         }
-        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let (work, dpi) = workarea(POINT::default());
         let sw = work.right - work.left;
         let sh = work.bottom - work.top;
@@ -908,6 +943,7 @@ fn create_app() -> Result<App> {
             popup: Input::default(),
             slide: None,
             view: View::new(cfg.show_at_launch),
+            xaml: None,
             updates: update::Updates::default(),
             screens: monitors(),
             palette: theme::current_palette(cfg.theme),
@@ -951,6 +987,7 @@ fn run() -> Result<()> {
         if let Some(pid) = previous {
             update::clean_previous(pid);
         }
+        let _apartment = island::Apartment::init().ok();
         let first = !Config::path().exists();
         let mut app = create_app()?;
         let main = app.main;
@@ -968,10 +1005,34 @@ fn run() -> Result<()> {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let translator = APP.with_borrow(|state| {
+                state
+                    .as_ref()?
+                    .view
+                    .picker
+                    .as_ref()?
+                    .island
+                    .as_ref()
+                    .map(island::Island::translator)
+            });
+            if let Some(translate) = translator {
+                if msg.message == WM_KEYDOWN
+                    && matches!(msg.wParam.0, 13 | 27)
+                    && IsChild(main, msg.hwnd).as_bool()
+                {
+                    let _ = PostMessageW(Some(main), WM_KEYDOWN, msg.wParam, msg.lParam);
+                    continue;
+                }
+                if translate(&msg) {
+                    continue;
+                }
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if let Some(mut app) = APP.with_borrow_mut(Option::take) {
+            app.view.picker = None;
+            app.xaml = None;
             app.save();
             desktop::remove_tray(main);
             let _ = UnregisterHotKey(Some(main), 1);
