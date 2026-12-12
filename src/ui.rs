@@ -903,10 +903,10 @@ impl Painter<'_> {
         let cx = (area.left + area.right) / 2.;
         let cy = (area.top + area.bottom) / 2.;
         let ink = self.pal.text_primary;
-        let radius = 5.05;
-        let stroke = 1.25;
-        let dot = 1.65;
-        let reach = 8.5;
+        let radius = 6.30;
+        let stroke = 1.35;
+        let dot = 1.98;
+        let reach = 9.46;
         let cap = stroke / 2.;
         let inner = radius - cap;
         let length = reach - inner;
