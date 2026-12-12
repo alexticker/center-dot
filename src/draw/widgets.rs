@@ -49,10 +49,15 @@ pub fn draw_fluent_button(
         } else {
             lerp_color(pal.accent, pal.accent_hover, hover_t)
         }
-    } else if pressed {
-        pal.control_recessed
     } else {
-        lerp_color(pal.control_bg, pal.control_hover, hover_t)
+        D2D1_COLOR_F {
+            a: if pressed {
+                0.25
+            } else {
+                lerp(0.12, 0.19, hover_t)
+            },
+            ..pal.accent
+        }
     };
     let fg = if accent {
         if pressed {
@@ -69,7 +74,16 @@ pub fn draw_fluent_button(
     };
     fill_rounded_rect(rt, rect, 4.0, bg);
     if !accent {
-        stroke_rounded_rect(rt, rect, 4.0, 1.0, pal.control_border);
+        stroke_rounded_rect(
+            rt,
+            rect,
+            4.0,
+            1.0,
+            D2D1_COLOR_F {
+                a: 0.24,
+                ..pal.accent
+            },
+        );
         if !pressed {
             let edge_y = if pal.is_dark {
                 rect.top + 0.5

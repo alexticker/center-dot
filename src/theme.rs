@@ -15,9 +15,7 @@ pub struct ThemePalette {
     pub card_bg_hover: D2D1_COLOR_F,
     /// `CardStrokeColorDefault`
     pub card_border: D2D1_COLOR_F,
-    /// `ControlFillColorDefault` / `ControlFillColorSecondary`
-    pub control_bg: D2D1_COLOR_F,
-    pub control_hover: D2D1_COLOR_F,
+
     /// Recessed track background for segmented selectors & steppers
     pub control_recessed: D2D1_COLOR_F,
     /// `ControlStrokeColorDefault`
@@ -147,8 +145,7 @@ pub fn current_palette(mode: ThemeMode) -> ThemePalette {
             card_bg: rgba(255, 255, 255, 0.051),
             card_bg_hover: rgba(255, 255, 255, 0.082),
             card_border: rgba(0, 0, 0, 0.18),
-            control_bg: rgba(255, 255, 255, 0.060),
-            control_hover: rgba(255, 255, 255, 0.084),
+
             control_recessed: rgba(0, 0, 0, 0.20),
             control_border: rgba(255, 255, 255, 0.070),
             control_elevation_edge: rgba(255, 255, 255, 0.095),
@@ -178,8 +175,7 @@ pub fn current_palette(mode: ThemeMode) -> ThemePalette {
             card_bg: rgba(255, 255, 255, 0.70),
             card_bg_hover: rgba(249, 249, 249, 0.55),
             card_border: rgba(0, 0, 0, 0.058),
-            control_bg: rgba(255, 255, 255, 0.70),
-            control_hover: rgba(249, 249, 249, 0.85),
+
             control_recessed: rgba(0, 0, 0, 0.036),
             control_border: rgba(0, 0, 0, 0.058),
             control_elevation_edge: rgba(0, 0, 0, 0.16),

@@ -396,8 +396,8 @@ impl Painter<'_> {
                 r,
                 5.,
                 Color {
-                    a: 0.08 + over * 0.08,
-                    ..fg
+                    a: 0.19 + over * 0.16,
+                    ..lerp_color(fg, self.pal.accent, 0.55)
                 },
             );
             if action == Action::Zoom {
@@ -476,7 +476,7 @@ impl Painter<'_> {
             rect_f(RIGHT - 110., 490., 110., 32.),
             t("恢复默认", "Reset style"),
             Reset,
-            false,
+            true,
         );
         self.label(
             t(
@@ -573,7 +573,7 @@ impl Painter<'_> {
             rect_f(630., 426., 106., 32.),
             t("重新居中", "Recenter"),
             Action::Center,
-            false,
+            true,
         );
     }
     fn general(&mut self, c: &Config, v: &View) {
