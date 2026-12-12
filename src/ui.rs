@@ -1,0 +1,838 @@
+use crate::{
+    config::*,
+    desktop::{Screen, selected},
+    draw::*,
+    mark::Bitmap,
+    theme::{ThemePalette, rgba},
+};
+use windows::Win32::Graphics::{
+    Direct2D::{Common::*, *},
+    DirectWrite::*,
+};
+
+pub const WIDTH: i32 = 760;
+pub const HEIGHT: i32 = 540;
+pub const MENU_W: i32 = 206;
+pub const MENU_H: i32 = 126;
+pub const COLORS: [u32; 7] = [
+    0x38ff64, 0x00e5ff, 0xff4555, 0xffcf30, 0xf562fa, 0xffffff, 0x101010,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Mark,
+    Display,
+    General,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Size,
+    Opacity,
+    Outline,
+    X,
+    Y,
+}
+impl Field {
+    pub fn bounds(self) -> (i32, i32) {
+        match self {
+            Self::Size => (1, 20),
+            Self::Opacity => (10, 100),
+            Self::Outline => (0, 3),
+            _ => (-100, 100),
+        }
+    }
+    pub fn get(self, c: &Config) -> i32 {
+        match self {
+            Self::Size => c.style.size,
+            Self::Opacity => c.style.opacity,
+            Self::Outline => c.style.outline,
+            Self::X => c.x,
+            Self::Y => c.y,
+        }
+    }
+    pub fn set(self, c: &mut Config, value: i32) {
+        let (min, max) = self.bounds();
+        let field = match self {
+            Self::Size => &mut c.style.size,
+            Self::Opacity => &mut c.style.opacity,
+            Self::Outline => &mut c.style.outline,
+            Self::X => &mut c.x,
+            Self::Y => &mut c.y,
+        };
+        *field = value.clamp(min, max);
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Page(Page),
+    Show,
+    Zoom,
+    Background,
+    Shape(Shape),
+    Color(u32),
+    Picker(bool),
+    Slide(Field),
+    Step(Field, i32),
+    Reset,
+    Monitor(i32),
+    Center,
+    Launch,
+    StartShown,
+    Theme(ThemeMode),
+    English(bool),
+    Record,
+    ClearKey,
+    Open,
+    Exit,
+}
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub area: D2D_RECT_F,
+    pub action: Action,
+}
+impl Hit {
+    pub fn value(self, x: f32) -> i32 {
+        if let Action::Slide(field) = self.action {
+            let (a, b) = field.bounds();
+            let fraction = (x - self.area.left - 10.) / (self.area.right - self.area.left - 20.);
+            a + (fraction.clamp(0., 1.) * (b - a) as f32).round() as i32
+        } else {
+            0
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Input {
+    pub hits: Vec<Hit>,
+    pub hover: Option<Action>,
+    pub down: Option<Hit>,
+    pub focus: Option<Action>,
+}
+impl Input {
+    pub fn at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.hits.iter().copied().find(|h| hit_test(h.area, x, y))
+    }
+    pub fn advance(&mut self, delta: isize) {
+        let n = self.hits.len();
+        if n == 0 {
+            return;
+        }
+        let i = self
+            .hits
+            .iter()
+            .position(|h| Some(h.action) == self.focus)
+            .map(|i| (i as isize + delta).rem_euclid(n as isize) as usize)
+            .unwrap_or(if delta > 0 { 0 } else { n - 1 });
+        self.focus = Some(self.hits[i].action);
+    }
+}
+pub struct View {
+    pub page: Page,
+    pub visible: bool,
+    pub zoom: bool,
+    pub light: bool,
+    pub launch: bool,
+    pub recording: bool,
+    pub key_ok: bool,
+    pub saved: bool,
+    pub overlay_ok: bool,
+}
+impl View {
+    pub fn new(visible: bool) -> Self {
+        Self {
+            page: Page::Mark,
+            visible,
+            zoom: true,
+            light: false,
+            launch: crate::autostart::is_enabled(),
+            recording: false,
+            key_ok: true,
+            saved: true,
+            overlay_ok: true,
+        }
+    }
+}
+
+pub struct Painter<'a> {
+    pub rt: &'a ID2D1DCRenderTarget,
+    pub dw: &'a IDWriteFactory,
+    pub pal: &'a ThemePalette,
+    pub input: &'a mut Input,
+    pub scale: f32,
+}
+const LEFT: f32 = 192.;
+const RIGHT: f32 = 736.;
+const WIDTH_CARD: f32 = RIGHT - LEFT;
+type Color = D2D1_COLOR_F;
+fn rgb(c: u32) -> Color {
+    rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 1.)
+}
+fn flag(b: bool) -> f32 {
+    if b { 1. } else { 0. }
+}
+
+impl Painter<'_> {
+    fn label(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
+        draw_text(
+            self.rt,
+            self.dw,
+            text,
+            area,
+            size,
+            WEIGHT_NORMAL,
+            color,
+            ALIGN_LEFT,
+        );
+    }
+    fn centered(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
+        draw_text(
+            self.rt,
+            self.dw,
+            text,
+            area,
+            size,
+            WEIGHT_MEDIUM,
+            color,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    }
+    fn hit(&mut self, area: D2D_RECT_F, a: Action) -> (f32, bool) {
+        self.input.hits.push(Hit { area, action: a });
+        (
+            flag(self.input.hover == Some(a)),
+            self.input.down.is_some_and(|h| h.action == a),
+        )
+    }
+    fn button(&mut self, r: D2D_RECT_F, label: &str, a: Action, accent: bool) {
+        let (over, down) = self.hit(r, a);
+        draw_fluent_button(self.rt, self.dw, r, label, accent, over, down, self.pal);
+    }
+    fn row(&self, y: f32, icon: &str, name: &str) {
+        draw_fluent_card(
+            self.rt,
+            rect_f(LEFT, y, WIDTH_CARD, 50.),
+            0.,
+            false,
+            self.pal,
+        );
+        draw_fluent_icon(
+            self.rt,
+            self.dw,
+            icon,
+            rect_f(LEFT + 14., y, 22., 50.),
+            16.,
+            self.pal.text_primary,
+        );
+        self.label(
+            name,
+            rect_f(LEFT + 48., y, 180., 50.),
+            14.,
+            self.pal.text_primary,
+        );
+    }
+    fn switch(&mut self, c: &Config, y: f32, right: f32, a: Action, state: bool) {
+        let (over, down) = self.hit(rect_f(right - 82., y - 19., 86., 38.), a);
+        let label = if state {
+            c.tr("开", "On")
+        } else {
+            c.tr("关", "Off")
+        };
+        draw_fluent_toggle_animated(
+            self.rt,
+            self.dw,
+            rect_f(right - 40., y - 10., 40., 20.),
+            label,
+            flag(state),
+            over,
+            flag(down),
+            self.pal,
+        );
+    }
+    fn segmented(&mut self, y: f32, w: f32, items: &[(&str, Action)], active: Action) {
+        let x = RIGHT - 16. - items.len() as f32 * w;
+        fill_rounded_rect(
+            self.rt,
+            rect_f(x - 2., y + 7., w * items.len() as f32 + 4., 36.),
+            5.,
+            self.pal.control_recessed,
+        );
+        for (i, &(label, action)) in items.iter().enumerate() {
+            let r = rect_f(x + i as f32 * w, y + 9., w, 32.);
+            let (over, down) = self.hit(r, action);
+            let color = if active == action {
+                fill_rounded_rect(self.rt, r, 4., self.pal.accent);
+                self.pal.accent_text
+            } else {
+                if over > 0. || down {
+                    fill_rounded_rect(self.rt, r, 4., self.pal.subtle_hover);
+                }
+                self.pal.text_primary
+            };
+            self.centered(label, r, 13., color);
+        }
+    }
+    fn slider(&mut self, c: &Config, field: Field, y: f32) {
+        let x = if field == Field::Outline { 442. } else { 380. };
+        let value = field.get(c);
+        let (lo, hi) = field.bounds();
+        let offset = matches!(field, Field::X | Field::Y);
+        let end = if offset { 544. } else { 634. };
+        let (over, down) = self.hit(
+            rect_f(x - 10., y + 6., end + 20. - x, 38.),
+            Action::Slide(field),
+        );
+        draw_fluent_slider(
+            self.rt,
+            rect_f(x, y + 15., end - x, 20.),
+            (((value - lo) * 100 + (hi - lo) / 2) / (hi - lo)) as u32,
+            over > 0.,
+            down,
+            self.pal,
+            None,
+        );
+        let label = if field == Field::Opacity {
+            format!("{value}%")
+        } else {
+            format!("{value} px")
+        };
+        self.centered(
+            &label,
+            rect_f(if offset { 611. } else { 654. }, y + 10., 66., 30.),
+            13.,
+            self.pal.text_primary,
+        );
+    }
+
+    fn mark_bitmap(&self, b: &Bitmap, cx: f32, cy: f32, zoom: f32) {
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.,
+            dpiY: 96.,
+        };
+        unsafe {
+            if let Ok(src) = self.rt.CreateBitmap(
+                D2D_SIZE_U {
+                    width: b.width as u32,
+                    height: b.height as u32,
+                },
+                Some(b.pixels.as_ptr().cast()),
+                4 * b.width as u32,
+                &props,
+            ) {
+                let w = b.width as f32 * zoom;
+                let h = b.height as f32 * zoom;
+                let r = rect_f(
+                    (cx * self.scale - w / 2.).round() / self.scale,
+                    (cy * self.scale - h / 2.).round() / self.scale,
+                    w / self.scale,
+                    h / self.scale,
+                );
+                self.rt.DrawBitmap(
+                    &src,
+                    Some(&r),
+                    1.,
+                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                );
+            }
+        }
+    }
+
+    fn preview(&mut self, c: &Config, v: &View, m: &Screen) {
+        let (bg, fg, muted, grid) = if v.light {
+            (rgb(0xfafafa), rgb(0x222530), rgb(0x606773), rgb(0xd4d7dd))
+        } else {
+            (rgb(0x1b2029), rgb(0xf9fafb), rgb(0xb2bdcd), rgb(0x383f4c))
+        };
+        let area = rect_f(LEFT, 65., WIDTH_CARD, 135.);
+        fill_rounded_rect(self.rt, area, 7., bg);
+        stroke_rounded_rect(self.rt, area, 7., 1., self.pal.card_border);
+        let cx = LEFT + WIDTH_CARD / 2.;
+        for ix in -16i32..=16 {
+            for iy in -3i32..=3 {
+                if ix.abs() <= 3 && iy.abs() <= 3 || (ix.abs() >= 10 && iy.abs() >= 2) {
+                    continue;
+                }
+                fill_rounded_rect(
+                    self.rt,
+                    rect_f(
+                        cx + ix as f32 * 16. - 0.8,
+                        132. + iy as f32 * 16. - 0.8,
+                        1.6,
+                        1.6,
+                    ),
+                    0.8,
+                    grid,
+                );
+            }
+        }
+        self.label(
+            c.tr("实时预览", "Live preview"),
+            rect_f(LEFT + 16., 73., 120., 26.),
+            12.,
+            muted,
+        );
+        let zoom = if v.zoom {
+            (104. * self.scale / (c.style.size + 2 * c.style.outline) as f32)
+                .floor()
+                .clamp(2., 8.)
+        } else {
+            1.
+        };
+        self.mark_bitmap(&m.bitmap(c), cx, 132., zoom);
+        let res = format!("{} × {}", m.width(), m.height());
+        self.label(&res, rect_f(LEFT + 16., 165., 138., 26.), 12., muted);
+        for (action, r) in [
+            (Action::Background, rect_f(RIGHT - 46., 75., 34., 30.)),
+            (Action::Zoom, rect_f(RIGHT - 60., 158., 48., 30.)),
+        ] {
+            let (over, _) = self.hit(r, action);
+            fill_rounded_rect(
+                self.rt,
+                r,
+                5.,
+                Color {
+                    a: 0.08 + over * 0.08,
+                    ..fg
+                },
+            );
+            if action == Action::Zoom {
+                self.centered(&format!("{zoom}×"), r, 13., fg);
+            } else {
+                draw_fluent_icon(
+                    self.rt,
+                    self.dw,
+                    if v.light { "\u{E708}" } else { "\u{E706}" },
+                    r,
+                    16.,
+                    fg,
+                );
+            }
+        }
+    }
+
+    fn mark_page(&mut self, c: &Config, v: &View, m: &Screen) {
+        use Action::*;
+        let t = |a, b| c.tr(a, b);
+        self.switch(c, 34., RIGHT - 2., Show, v.visible);
+        self.preview(c, v, m);
+        self.row(212., "\u{E9E9}", t("样式", "Style"));
+        self.segmented(
+            212.,
+            84.,
+            &[
+                (t("圆点", "Dot"), Shape(crate::config::Shape::Dot)),
+                (t("空心圆", "Ring"), Shape(crate::config::Shape::Ring)),
+                (t("十字", "Cross"), Shape(crate::config::Shape::Cross)),
+                (
+                    t("圆环加点", "Ring + dot"),
+                    Shape(crate::config::Shape::Bullseye),
+                ),
+            ],
+            Shape(c.style.shape),
+        );
+        self.row(266., "\u{E790}", t("颜色", "Color"));
+        for (i, color) in COLORS.into_iter().enumerate() {
+            let x = 400. + i as f32 * 37.;
+            let (hover, _) = self.hit(rect_f(x - 17., 273., 34., 36.), Color(color));
+            let r = rect_f(x - 10., 281., 20., 20.);
+            fill_rounded_rect(self.rt, r, 10., rgb(color));
+            stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_border);
+            if c.style.color == color || hover > 0. {
+                stroke_rounded_rect(
+                    self.rt,
+                    rect_f(x - 13.5, 277.5, 27., 27.),
+                    13.5,
+                    1.6,
+                    if c.style.color == color {
+                        self.pal.text_primary
+                    } else {
+                        self.pal.text_muted
+                    },
+                );
+            }
+        }
+        self.button(
+            rect_f(650., 275., 70., 32.),
+            t("自定义", "Custom"),
+            Picker(false),
+            !COLORS.contains(&c.style.color),
+        );
+        self.row(320., "\u{E740}", t("尺寸", "Size"));
+        self.slider(c, Field::Size, 320.);
+        self.row(374., "\u{E793}", t("不透明度", "Opacity"));
+        self.slider(c, Field::Opacity, 374.);
+        self.row(428., "\u{EA3A}", t("描边", "Outline"));
+        self.button(rect_f(370., 437., 44., 32.), "", Picker(true), false);
+        let r = rect_f(382., 443., 20., 20.);
+        fill_rounded_rect(self.rt, r, 10., rgb(c.style.outline_color));
+        stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_strong_border);
+        self.slider(c, Field::Outline, 428.);
+        self.button(
+            rect_f(RIGHT - 110., 490., 110., 32.),
+            t("恢复默认", "Reset style"),
+            Reset,
+            false,
+        );
+        self.label(
+            t(
+                "调整即时生效，设置自动保存",
+                "Changes are saved automatically",
+            ),
+            rect_f(LEFT, 490., 340., 32.),
+            12.,
+            self.pal.text_secondary,
+        );
+    }
+
+    fn display(&mut self, c: &Config, screens: &[Screen]) {
+        let t = |a, b| c.tr(a, b);
+        let current = selected(screens, c);
+        self.row(70., "\u{E7F4}", t("目标显示器", "Target display"));
+        let i = screens
+            .iter()
+            .position(|m| m.name == current.name)
+            .unwrap_or(0)
+            + 1;
+        let info = format!(
+            "{} {i}  ·  {} × {}",
+            if current.primary {
+                t("主屏", "Primary")
+            } else {
+                t("屏幕", "Display")
+            },
+            current.width(),
+            current.height()
+        );
+        self.centered(
+            &info,
+            rect_f(460., 70., 218., 50.),
+            13.,
+            self.pal.text_primary,
+        );
+        if screens.len() > 1 {
+            self.button(rect_f(423., 79., 34., 32.), "‹", Action::Monitor(-1), false);
+            self.button(rect_f(683., 79., 34., 32.), "›", Action::Monitor(1), false);
+        }
+        let base = rect_f(LEFT, 135., WIDTH_CARD, 154.);
+        fill_rounded_rect(self.rt, base, 6., rgb(0x1b2029));
+        let cx = LEFT + WIDTH_CARD / 2.;
+        let cy = 212.;
+        let w = (112. * current.width() as f32 / current.height().max(1) as f32).min(360.);
+        let h = w * current.height() as f32 / current.width().max(1) as f32;
+        let bounds = rect_f(cx - w / 2., cy - h / 2., w, h);
+        stroke_rounded_rect(self.rt, bounds, 4., 1.5, rgb(0x8e99a9));
+        fill_rect(self.rt, rect_f(cx - w / 2., cy - 0.5, w, 1.), rgb(0x475164));
+        fill_rect(self.rt, rect_f(cx - 0.5, cy - h / 2., 1., h), rgb(0x475164));
+        let scale = w / current.width().max(1) as f32;
+        let dot = rect_f(
+            cx + scale * c.x as f32 - 4.,
+            cy + scale * c.y as f32 - 4.,
+            8.,
+            8.,
+        );
+        fill_rounded_rect(self.rt, dot, 4., rgb(c.style.color));
+        stroke_rounded_rect(self.rt, dot, 4., 1., rgb(0xeef0f3));
+        for (y, name, field) in [
+            (306., t("水平偏移", "Horizontal offset"), Field::X),
+            (360., t("垂直偏移", "Vertical offset"), Field::Y),
+        ] {
+            self.row(
+                y,
+                if field == Field::X {
+                    "\u{E8AB}"
+                } else {
+                    "\u{E8CB}"
+                },
+                name,
+            );
+            self.slider(c, field, y);
+            for (x, step, label) in [(568., -1, "−"), (684., 1, "+")] {
+                self.button(
+                    rect_f(x, y + 9., 36., 32.),
+                    label,
+                    Action::Step(field, step),
+                    false,
+                );
+            }
+        }
+        self.label(
+            t(
+                "以物理像素为单位，正值向右或向下移动",
+                "Physical pixels. Positive values move right or down.",
+            ),
+            rect_f(LEFT, 426., 422., 32.),
+            12.,
+            self.pal.text_secondary,
+        );
+        self.button(
+            rect_f(630., 426., 106., 32.),
+            t("重新居中", "Recenter"),
+            Action::Center,
+            false,
+        );
+    }
+    fn general(&mut self, c: &Config, v: &View) {
+        let t = |a, b| c.tr(a, b);
+        self.row(70., "\u{E945}", t("开机自动启动", "Launch at sign-in"));
+        self.switch(c, 95., RIGHT - 16., Action::Launch, v.launch);
+        self.row(124., "\u{E890}", t("启动时显示准星", "Show on startup"));
+        self.switch(c, 149., RIGHT - 16., Action::StartShown, c.show_at_launch);
+        self.row(194., "\u{E790}", t("应用主题", "Appearance"));
+        let modes = [
+            (t("跟随系统", "System"), Action::Theme(ThemeMode::System)),
+            (t("浅色", "Light"), Action::Theme(ThemeMode::Light)),
+            (t("深色", "Dark"), Action::Theme(ThemeMode::Dark)),
+        ];
+        self.segmented(194., 85., &modes, Action::Theme(c.theme));
+        self.row(248., "\u{E774}", t("语言", "Language"));
+        self.segmented(
+            248.,
+            102.,
+            &[
+                ("简体中文", Action::English(false)),
+                ("English", Action::English(true)),
+            ],
+            Action::English(c.english),
+        );
+        self.row(318., "\u{E765}", t("显示 / 隐藏准星", "Toggle overlay"));
+        let key = if v.recording {
+            t("请按快捷键…", "Press keys…").to_string()
+        } else {
+            c.shortcut
+                .map(Shortcut::label)
+                .unwrap_or_else(|| t("设置快捷键", "Set shortcut").to_string())
+        };
+        self.button(
+            rect_f(465., 327., 178., 32.),
+            &key,
+            Action::Record,
+            v.recording,
+        );
+        self.button(
+            rect_f(650., 327., 70., 32.),
+            t("清除", "Clear"),
+            Action::ClearKey,
+            false,
+        );
+        self.label(
+            t(
+                "可用 F1–F11，或 Ctrl / Alt 加字母或数字。按 Esc 取消。",
+                "Use F1–F11 or Ctrl / Alt with a letter or number. Esc cancels.",
+            ),
+            rect_f(LEFT, 375., WIDTH_CARD, 26.),
+            12.,
+            self.pal.text_secondary,
+        );
+        if !v.key_ok {
+            self.label(
+                t(
+                    "快捷键已被占用或不受支持，请重新设置",
+                    "Shortcut unavailable. Choose another one.",
+                ),
+                rect_f(LEFT, 405., WIDTH_CARD, 28.),
+                13.,
+                self.pal.accent,
+            );
+        }
+        self.button(
+            rect_f(RIGHT - 115., 485., 115., 32.),
+            t("退出应用", "Quit app"),
+            Action::Exit,
+            false,
+        );
+    }
+    fn focus(&self) {
+        if let Some(h) = self
+            .input
+            .hits
+            .iter()
+            .find(|h| Some(h.action) == self.input.focus)
+        {
+            stroke_rounded_rect(self.rt, h.area, 4., 1.5, self.pal.text_primary);
+        }
+    }
+    pub fn settings(&mut self, c: &Config, v: &View, screens: &[Screen]) {
+        self.input.hits.clear();
+        let t = |a, b| c.tr(a, b);
+        let nav = [
+            (Page::Mark, "", t("准星", "Crosshair")),
+            (Page::Display, "\u{E7F4}", t("显示器", "Display")),
+            (Page::General, "\u{E713}", t("常规", "General")),
+        ];
+        for (i, (page, glyph, title)) in nav.into_iter().enumerate() {
+            let y = 17. + i as f32 * 42.;
+            let r = rect_f(10., y, 158., 38.);
+            let (hover, _) = self.hit(r, Action::Page(page));
+            if v.page == page {
+                fill_rounded_rect(self.rt, r, 5., self.pal.nav_selected_bg);
+                fill_rounded_rect(self.rt, rect_f(11., y + 11., 3., 16.), 1.5, self.pal.accent);
+                draw_text(
+                    self.rt,
+                    self.dw,
+                    title,
+                    rect_f(LEFT, 8., 300., 50.),
+                    27.,
+                    WEIGHT_SEMIBOLD,
+                    self.pal.text_primary,
+                    ALIGN_LEFT,
+                );
+            } else if hover > 0. {
+                fill_rounded_rect(self.rt, r, 5., self.pal.subtle_hover);
+            }
+            if page == Page::Mark {
+                let ink = self.pal.text_primary;
+                let cy = y + 19.;
+                stroke_rounded_rect(
+                    self.rt,
+                    rect_f(28.55, cy - 5.45, 10.9, 10.9),
+                    5.45,
+                    1.125,
+                    ink,
+                );
+                fill_rounded_rect(self.rt, rect_f(32.3, cy - 1.7, 3.4, 3.4), 1.7, ink);
+                for d in [-6.35, 6.35] {
+                    fill_rounded_rect(
+                        self.rt,
+                        rect_f(34. + d - 1.35, cy - 0.56, 2.7, 1.12),
+                        0.56,
+                        ink,
+                    );
+                    fill_rounded_rect(self.rt, rect_f(33.44, cy + d - 1.35, 1.12, 2.7), 0.56, ink);
+                }
+            } else {
+                draw_fluent_icon(
+                    self.rt,
+                    self.dw,
+                    glyph,
+                    rect_f(23., y, 22., 38.),
+                    16.,
+                    self.pal.text_primary,
+                );
+            }
+            self.label(title, rect_f(55., y, 108., 38.), 14., self.pal.text_primary);
+        }
+        let status = if !v.saved {
+            t("保存失败", "Save failed")
+        } else if !v.overlay_ok {
+            t("显示失败", "Display error")
+        } else if !v.key_ok {
+            t("快捷键不可用", "Key unavailable")
+        } else if v.visible {
+            t("准星已显示", "Visible")
+        } else {
+            t("准星已隐藏", "Hidden")
+        };
+        let color = if !v.saved || !v.key_ok || !v.overlay_ok {
+            rgb(0xf49b35)
+        } else if v.visible {
+            self.pal.accent
+        } else {
+            self.pal.text_muted
+        };
+        fill_rounded_rect(self.rt, rect_f(24., 481., 8., 8.), 4., color);
+        self.label(
+            status,
+            rect_f(40., 470., 142., 30.),
+            13.,
+            self.pal.text_primary,
+        );
+        if let Some(key) = c.shortcut {
+            self.label(
+                &key.label(),
+                rect_f(24., 496., 156., 25.),
+                12.,
+                self.pal.text_secondary,
+            );
+        }
+        match v.page {
+            Page::Mark => self.mark_page(c, v, selected(screens, c)),
+            Page::Display => self.display(c, screens),
+            Page::General => self.general(c, v),
+        }
+        self.focus();
+    }
+    pub fn menu(&mut self, c: &Config, v: &View) {
+        self.input.hits.clear();
+        let show = if v.visible {
+            c.tr("隐藏准星", "Hide crosshair")
+        } else {
+            c.tr("显示准星", "Show crosshair")
+        };
+        for (i, (glyph, label, a)) in [
+            ("\u{E890}", show, Action::Show),
+            ("\u{E713}", c.tr("设置", "Settings"), Action::Open),
+            ("\u{E7E8}", c.tr("退出", "Quit"), Action::Exit),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 5. + 38. * i as f32 + if i == 2 { 3. } else { 0. };
+            let r = rect_f(5., y, 196., 37.);
+            let (over, down) = self.hit(r, a);
+            if over > 0. || down {
+                fill_rounded_rect(self.rt, r, 4., self.pal.subtle_hover);
+            }
+            draw_fluent_icon(
+                self.rt,
+                self.dw,
+                glyph,
+                rect_f(14., y, 24., 37.),
+                15.,
+                self.pal.text_primary,
+            );
+            self.label(label, rect_f(48., y, 145., 37.), 14., self.pal.text_primary);
+        }
+        fill_rect(self.rt, rect_f(8., 81., 190., 1.), self.pal.control_border);
+        self.focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sliders_accept_both_ends_and_clamp_dragging() {
+        for field in [
+            Field::Size,
+            Field::Opacity,
+            Field::Outline,
+            Field::X,
+            Field::Y,
+        ] {
+            let hit = Hit {
+                area: rect_f(10., 10., 220., 38.),
+                action: Action::Slide(field),
+            };
+            let (lo, hi) = field.bounds();
+            for (x, want) in [(-100., lo), (20., lo), (220., hi), (500., hi)] {
+                assert_eq!(hit.value(x), want);
+            }
+            let mut c = Config::default();
+            field.set(&mut c, hi + 1);
+            assert_eq!(field.get(&c), hi);
+            field.set(&mut c, lo - 1);
+            assert_eq!(field.get(&c), lo);
+        }
+    }
+
+    #[test]
+    fn menu_focus_wraps_in_both_directions() {
+        let mut input = Input::default();
+        for action in [Action::Show, Action::Open, Action::Exit] {
+            input.hits.push(Hit {
+                area: rect_f(0., 0., 1., 1.),
+                action,
+            });
+        }
+        input.advance(-1);
+        assert_eq!(input.focus, Some(Action::Exit));
+        input.advance(1);
+        assert_eq!(input.focus, Some(Action::Show));
+    }
+}
