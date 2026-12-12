@@ -1,0 +1,84 @@
+<p align="center">
+  <img src="assets/center-dot.svg" width="96" height="96" alt="CenterDot" />
+</p>
+
+<h1 align="center">CenterDot</h1>
+
+<p align="center">
+  在 Windows 11 显示器中心放置一个可调节、鼠标可穿透的标记。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/alexticker/center-dot/releases/latest">下载</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#主要功能">主要功能</a> ·
+  <a href="#从源码构建">从源码构建</a>
+</p>
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/crosshair-zh.png" alt="准星与实时预览" /><br />
+      <sub>准星与实时预览</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/custom-zh.png" alt="自定义颜色" /><br />
+      <sub>自定义颜色</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/monitor-zh.png" alt="显示器与像素偏移" /><br />
+      <sub>显示器与像素偏移</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/prefs-zh.png" alt="快捷键与更新" /><br />
+      <sub>快捷键与更新</sub>
+    </td>
+  </tr>
+</table>
+
+## 主要功能
+
+- **自定义准星**。可选圆点、空心圆、十字和圆环加点。尺寸可调 1–20 px，不透明度 10%–100%，描边 0–3 px。预览区可切换深浅背景、实际尺寸和 8 倍放大。
+- **实时选色**。准星和描边都支持拖动选色，也可粘贴六位 HEX 色值。按 Esc 放弃预览，恢复原色。
+- **像素定位**。选择目标显示器，拖动滑条或输入正负整数，分别调整水平和垂直偏移。每个方向最多偏移 100 个物理像素，正值向右或向下移动。单击「重新居中」将两项归零。
+- **全局快捷键**。按 **Ctrl + Alt + F8** 显示或隐藏准星。在「常规」中可重新录制、清除或恢复默认快捷键。
+- **Windows 11 集成**。设置窗口采用云母背景，支持系统主题色、深浅主题和开机自启。界面动画跟随 Windows 动画效果设置。
+- **应用内更新**。支持启动时或手动检查 GitHub 正式版本。选择「更新并重启」后，程序会先校验文件大小和 SHA-256，再替换可执行文件。
+
+## 下载
+
+下载 [x64 版（Intel 或 AMD）](https://github.com/alexticker/center-dot/releases/latest/download/center-dot-x64.exe) 或 [ARM64 版（Windows on Arm）](https://github.com/alexticker/center-dot/releases/latest/download/center-dot-arm64.exe)，双击即可运行。[发布页](https://github.com/alexticker/center-dot/releases/latest) 提供 SHA-256 校验值。
+
+首次运行会打开设置窗口。关闭窗口后，程序会留在托盘。单击托盘图标可重新打开设置，右键单击可切换准星显隐或退出。
+
+CenterDot 使用独立的透明置顶窗口，不读取游戏数据、不注入进程。适用于桌面、窗口化和无边框全屏，独占全屏可能遮挡准星。使用前请确认游戏或平台允许第三方悬浮窗。
+
+## 从源码构建
+
+在 Windows 上准备 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。
+
+```powershell
+cargo build --release --locked
+cargo test --release --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+构建产物为 `target\release\center-dot.exe`。[发布流程](.github/workflows/release.yml) 会测试两种架构，并使用版本标签的附注作为发布说明。
+
+## 配置
+
+设置自动保存到 `%APPDATA%\CenterDot\config.json`。当前显隐状态与「启动时显示准星」分别控制。
+
+## 许可证
+
+[MIT](LICENSE)
