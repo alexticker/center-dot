@@ -79,7 +79,7 @@ pub enum Action {
     Accept,
     Cancel,
     Slide(Field),
-    Offset(Field),
+    Number(Field),
     Step(Field, i32),
     Reset,
     Monitor(i32),
@@ -148,7 +148,7 @@ pub struct View {
     pub light: bool,
     pub launch: bool,
     pub recording: bool,
-    pub offset: Option<(Field, crate::edit::Edit)>,
+    pub number: Option<(Field, crate::edit::Edit)>,
     pub key_ok: bool,
     pub saved: bool,
     pub update: crate::update::State,
@@ -164,7 +164,7 @@ impl View {
             light: false,
             launch: crate::autostart::is_enabled(),
             recording: false,
-            offset: None,
+            number: None,
             key_ok: true,
             saved: true,
             update: Default::default(),
@@ -302,12 +302,14 @@ impl Painter<'_> {
             self.centered(label, r, 13., color);
         }
     }
-    fn slider(&mut self, c: &Config, field: Field, y: f32) {
+    fn slider(&mut self, c: &Config, v: &View, field: Field, y: f32) {
+        const BOX_WIDTH: f32 = 72.;
+        const BOX_LEFT: f32 = RIGHT - 16. - BOX_WIDTH;
+        // Leave 8 DIPs between the thumb at its maximum and the input.
+        let end = BOX_LEFT - 10. - 8.;
         let x = if field == Field::Outline { 442. } else { 380. };
         let value = field.get(c);
         let (lo, hi) = field.bounds();
-        let offset = matches!(field, Field::X | Field::Y);
-        let end = if offset { 586. } else { 634. };
         let (over, down) = self.hit(
             rect_f(x - 10., y + 6., end + 20. - x, 38.),
             Action::Slide(field),
@@ -323,19 +325,17 @@ impl Painter<'_> {
             self.pal,
             None,
         );
-        if offset {
-            return;
-        }
-        let label = if field == Field::Opacity {
-            format!("{value}%")
-        } else {
-            format!("{value} px")
-        };
-        self.centered(
-            &label,
-            rect_f(654., y + 10., 66., 30.),
-            13.,
-            self.pal.text_primary,
+        let edit = v
+            .number
+            .as_ref()
+            .filter(|(f, _)| *f == field)
+            .map(|(_, e)| e);
+        self.text_box(
+            rect_f(BOX_LEFT, y + 9., BOX_WIDTH, 32.),
+            Action::Number(field),
+            &value.to_string(),
+            edit,
+            if field == Field::Opacity { "%" } else { "px" },
         );
     }
 
@@ -495,15 +495,15 @@ impl Painter<'_> {
             !COLORS.contains(&c.style.color),
         );
         self.row(320., "\u{E740}", t("尺寸", "Size"));
-        self.slider(c, Field::Size, 320.);
+        self.slider(c, v, Field::Size, 320.);
         self.row(374., "\u{E793}", t("不透明度", "Opacity"));
-        self.slider(c, Field::Opacity, 374.);
+        self.slider(c, v, Field::Opacity, 374.);
         self.row(428., "\u{EA3A}", t("描边", "Outline"));
         self.button(rect_f(370., 437., 44., 32.), "", Picker(true), false);
         let r = rect_f(382., 443., 20., 20.);
         fill_rounded_rect(self.rt, r, 10., rgb(c.style.outline_color));
         stroke_rounded_rect(self.rt, r, 10., 1., self.pal.control_strong_border);
-        self.slider(c, Field::Outline, 428.);
+        self.slider(c, v, Field::Outline, 428.);
         self.button(
             rect_f(RIGHT - 110., 490., 110., 32.),
             t("恢复默认", "Reset style"),
@@ -559,11 +559,12 @@ impl Painter<'_> {
             },
         );
         let text = edit.map_or(value, |e| &e.text);
-        let width = text.len() as f32 * 9.;
+        let advance = if unit.is_empty() { 9. } else { 8.25 };
+        let width = text.len() as f32 * advance;
         let start = if unit.is_empty() {
             (r.left + r.right - width) / 2.
         } else {
-            r.right - 36. - width
+            r.right - 30. - width
         };
         let selected = edit.is_some_and(|e| e.selected);
         if let Some(e) = edit {
@@ -577,7 +578,7 @@ impl Painter<'_> {
             } else {
                 fill_rect(
                     self.rt,
-                    rect_f(start + e.caret as f32 * 9., r.top + 7., 1., 18.),
+                    rect_f(start + e.caret as f32 * advance, r.top + 7., 1., 18.),
                     p.text_primary,
                 );
             }
@@ -585,7 +586,7 @@ impl Painter<'_> {
         for (i, ch) in text.chars().enumerate() {
             self.centered(
                 &ch.to_string(),
-                rect_f(start + i as f32 * 9. - 2., r.top, 13., 32.),
+                rect_f(start + (i as f32 + 0.5) * advance - 6.5, r.top, 13., 32.),
                 14.,
                 if selected {
                     p.accent_text
@@ -597,7 +598,7 @@ impl Painter<'_> {
         if !unit.is_empty() {
             self.label(
                 unit,
-                rect_f(r.right - 28., r.top, 24., 32.),
+                rect_f(r.right - 25., r.top, 22., 32.),
                 13.,
                 p.text_secondary,
             );
@@ -670,19 +671,7 @@ impl Painter<'_> {
                 },
                 name,
             );
-            self.slider(c, field, y);
-            let edit = v
-                .offset
-                .as_ref()
-                .filter(|(f, _)| *f == field)
-                .map(|(_, e)| e);
-            self.text_box(
-                rect_f(616., y + 9., 104., 32.),
-                Action::Offset(field),
-                &field.get(c).to_string(),
-                edit,
-                "px",
-            );
+            self.slider(c, v, field, y);
         }
         self.label(
             t(
@@ -869,7 +858,7 @@ impl Painter<'_> {
         }
     }
     fn focus(&self) {
-        if matches!(self.input.focus, Some(Action::Offset(_) | Action::Hex)) {
+        if matches!(self.input.focus, Some(Action::Number(_) | Action::Hex)) {
             return;
         }
         if let Some(h) = self

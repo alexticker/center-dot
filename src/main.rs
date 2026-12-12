@@ -318,9 +318,9 @@ impl App {
             }
             Step(f, d) => f.set(&mut self.cfg, f.get(&old) + d),
             Slide(_) => {}
-            Offset(f) => {
+            Number(f) => {
                 self.user.focus = Some(a);
-                self.view.offset = Some((f, edit::Edit::new(f.get(&self.cfg).to_string())));
+                self.view.number = Some((f, edit::Edit::new(f.get(&self.cfg).to_string())));
             }
             Reset => self.cfg.style = Default::default(),
             Monitor(delta) => {
@@ -436,7 +436,7 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 if h == self.main {
-                    self.finish_offset(true);
+                    self.finish_number(true);
                 }
                 let input = self.input(h);
                 input.focus = None;
@@ -470,8 +470,8 @@ impl App {
         }
     }
 
-    fn finish_offset(&mut self, apply: bool) {
-        if let Some((f, e)) = self.view.offset.take()
+    fn finish_number(&mut self, apply: bool) {
+        if let Some((f, e)) = self.view.number.take()
             && apply
             && let Ok(n) = e.text.parse::<i32>()
             && n != f.get(&self.cfg)
@@ -487,8 +487,8 @@ impl App {
             p.insert(text);
             self.overlay();
         }
-        if let Some((_, e)) = &mut self.view.offset {
-            e.offset(text);
+        if let Some((field, e)) = &mut self.view.number {
+            e.number(text, field.bounds().0 < 0);
         }
         repaint(self.main);
     }
@@ -536,12 +536,12 @@ impl App {
         true
     }
     fn edit_key(&mut self, key: u32) -> bool {
-        let Some((f, e)) = &mut self.view.offset else {
+        let Some((f, e)) = &mut self.view.number else {
             return false;
         };
         match key {
             9 | 13 | 27 => {
-                self.finish_offset(key != 27);
+                self.finish_number(key != 27);
                 if key == 9 {
                     return false;
                 }
@@ -600,7 +600,7 @@ impl App {
             }
             9 => {
                 input.advance(if pressed(VK_SHIFT) { -1 } else { 1 });
-                if let Some(a @ (Action::Offset(_) | Action::Hex)) = input.focus {
+                if let Some(a @ (Action::Number(_) | Action::Hex)) = input.focus {
                     self.action(a);
                 }
             }
@@ -676,7 +676,7 @@ impl App {
             WM_TIMER if w.0 == SHELL_TIMER => self.tray(true),
             WM_CLOSE => {
                 if h == self.main {
-                    self.finish_offset(true);
+                    self.finish_number(true);
                     if self.view.picker.is_some() {
                         self.action(Action::Cancel);
                     }
@@ -695,8 +695,8 @@ impl App {
                 } else if self.view.recording {
                     self.sync_key();
                 }
-                if h == self.main && self.view.offset.is_some() {
-                    self.finish_offset(true);
+                if h == self.main && self.view.number.is_some() {
+                    self.finish_number(true);
                     self.user.focus = None;
                     repaint(h);
                 }
@@ -713,7 +713,7 @@ impl App {
                 repaint(h);
             }
             WM_CHAR
-                if h == self.main && (self.view.offset.is_some() || self.view.picker.is_some()) =>
+                if h == self.main && (self.view.number.is_some() || self.view.picker.is_some()) =>
             {
                 if let Some(ch) = char::from_u32(w.0 as u32)
                     && !ch.is_control()

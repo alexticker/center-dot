@@ -34,9 +34,13 @@ impl Edit {
         }
     }
 
-    pub fn offset(&mut self, text: &str) {
+    pub fn number(&mut self, text: &str, signed: bool) {
         self.insert(text, |value| {
-            let digits = value.strip_prefix(['-', '+']).unwrap_or(value);
+            let digits = if signed {
+                value.strip_prefix(['-', '+']).unwrap_or(value)
+            } else {
+                value
+            };
             digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())
         });
     }
@@ -110,22 +114,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unsigned_fields_reject_signs_and_units() {
+        let mut e = Edit::new("4".into());
+        for s in ["-1", "+1", "2.5", "100%", "12 px"] {
+            e.number(s, false);
+            assert_eq!(e.text, "4");
+            assert!(e.selected);
+        }
+        e.number("100", false);
+        assert_eq!(e.text, "100");
+        e.selected = true;
+        e.number("0", false);
+        assert_eq!(e.text, "0");
+    }
+
+    #[test]
     fn edit_signed_pixels() {
         let mut e = Edit::new("50".into());
-        e.offset("-");
-        e.offset("1");
-        e.offset("-3");
-        e.offset("a");
+        e.number("-", true);
+        e.number("1", true);
+        e.number("-3", true);
+        e.number("a", true);
         assert_eq!(e.text, "-1");
         e.key(37);
-        e.offset("2");
+        e.number("2", true);
         assert_eq!(e.text, "-21");
         e.key(8);
         e.key(46);
         assert_eq!(e.text, "-");
         e.selected = true;
-        e.offset("+100");
-        e.offset("0");
+        e.number("+100", true);
+        e.number("0", true);
         assert_eq!(e.text, "+100");
     }
 }
