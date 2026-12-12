@@ -1,0 +1,128 @@
+use super::*;
+use crate::color::{Picker, gradient};
+
+impl Painter<'_> {
+    fn indicator(&self, x: f32, y: f32) {
+        for (r, ink) in [
+            (8., rgba(0, 0, 0, 0.55)),
+            (7., rgb(0xffffff)),
+            (5.5, rgba(0, 0, 0, 0.35)),
+        ] {
+            stroke_rounded_rect(
+                self.rt,
+                rect_f(x - r, y - r, r * 2., r * 2.),
+                r,
+                if r == 7. { 2. } else { 1. },
+                ink,
+            );
+        }
+    }
+    pub(super) fn picker(&mut self, c: &Config, p: &Picker) {
+        self.input.hits.clear();
+        let t = |zh, en| c.tr(zh, en);
+        let pal = self.pal;
+        let panel = rect_f(180., 53., 400., 434.);
+        fill_rect(
+            self.rt,
+            rect_f(0., 0., WIDTH as f32, HEIGHT as f32),
+            rgba(0, 0, 0, 0.36),
+        );
+        for i in 1..=12 {
+            let d = i as f32;
+            fill_rounded_rect(
+                self.rt,
+                rect_f(180. - d, 58. - d, 400. + 2. * d, 434. + 2. * d),
+                9. + d,
+                rgba(0, 0, 0, 0.015),
+            );
+        }
+        fill_rounded_rect(
+            self.rt,
+            panel,
+            9.,
+            if pal.is_dark {
+                rgb(0x2b2b2b)
+            } else {
+                rgb(0xfafafa)
+            },
+        );
+        stroke_rounded_rect(self.rt, panel, 9., 1., pal.card_border);
+        draw_text(
+            self.rt,
+            self.dw,
+            if p.outline {
+                t("描边颜色", "Outline color")
+            } else {
+                t("准星颜色", "Crosshair color")
+            },
+            rect_f(204., 69., 352., 34.),
+            20.,
+            WEIGHT_SEMIBOLD,
+            pal.text_primary,
+            ALIGN_LEFT,
+        );
+        let plane = rect_f(204., 119., 352., 176.);
+        let hue = rect_f(204., 315., 352., 18.);
+        for (r, action, h) in [
+            (plane, Action::Spectrum, Some(p.hue)),
+            (hue, Action::Hue, None),
+        ] {
+            self.hit(r, action);
+            self.bitmap(&gradient(h), r, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            stroke_rounded_rect(self.rt, r, 1., 1., pal.control_border);
+        }
+        self.indicator(
+            plane.left + p.saturation * 352.,
+            plane.bottom - p.value * 176.,
+        );
+        self.indicator(hue.left + p.hue * 352., 324.);
+        for (x, color) in [(204., p.original), (272., p.color())] {
+            let r = rect_f(x, 357., 48., 32.);
+            fill_rounded_rect(self.rt, r, 4., rgb(color));
+            stroke_rounded_rect(self.rt, r, 4., 1., pal.control_border);
+        }
+        draw_fluent_icon(
+            self.rt,
+            self.dw,
+            "\u{E72A}",
+            rect_f(252., 357., 20., 32.),
+            11.,
+            pal.text_secondary,
+        );
+        self.label("HEX", rect_f(394., 357., 40., 32.), 13., pal.text_secondary);
+        let edit = (self.input.focus == Some(Action::Hex)).then_some(&p.hex);
+        self.text_box(
+            rect_f(436., 357., 120., 32.),
+            Action::Hex,
+            &p.hex.text,
+            edit,
+            "",
+        );
+        if !p.valid() {
+            self.label(
+                t("请输入 6 位十六进制色值", "Enter 6 hexadecimal digits"),
+                rect_f(390., 390., 178., 20.),
+                11.,
+                if pal.is_dark {
+                    rgb(0xff99a4)
+                } else {
+                    rgb(0xb10e1c)
+                },
+            );
+        }
+        fill_rect(self.rt, rect_f(180., 410., 400., 1.), pal.card_border);
+        let ok = rect_f(204., 432., 172., 32.);
+        if p.valid() {
+            self.button(ok, t("确定", "OK"), Action::Accept, true);
+        } else {
+            fill_rounded_rect(self.rt, ok, 4., pal.control_recessed);
+            self.centered(t("确定", "OK"), ok, 13., pal.text_muted);
+        }
+        self.button(
+            rect_f(384., 432., 172., 32.),
+            t("取消", "Cancel"),
+            Action::Cancel,
+            false,
+        );
+    }
+}

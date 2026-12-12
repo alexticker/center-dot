@@ -2,6 +2,7 @@
 
 mod autostart;
 use center_dot::{config, mark};
+mod color;
 mod desktop;
 mod draw;
 mod edit;
@@ -22,10 +23,7 @@ use windows::Win32::{
     Graphics::Gdi::*,
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
     UI::{
-        Controls::{Dialogs::*, WM_MOUSELEAVE},
-        HiDpi::*,
-        Input::KeyboardAndMouse::*,
-        Shell::NIN_SELECT,
+        Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, Shell::NIN_SELECT,
         WindowsAndMessaging::*,
     },
 };
@@ -33,7 +31,6 @@ use windows_core::{HSTRING, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("CenterDot.Settings");
 const OPEN: u32 = WM_APP + 2;
-const PICK: u32 = WM_APP + 3;
 const RELOAD: u32 = WM_APP + 4;
 const STARTUP_ERROR: u32 = WM_APP + 5;
 const SAVE_TIMER: usize = 1;
@@ -209,10 +206,14 @@ impl App {
         }
     }
     fn overlay(&mut self) {
+        let mut preview = self.cfg.clone();
+        if let Some(p) = &self.view.picker {
+            p.apply(&mut preview.style);
+        }
         self.view.overlay_ok = desktop::overlay(
             self.dot,
             selected(&self.screens, &self.cfg),
-            &self.cfg,
+            &preview,
             self.view.visible,
         )
         .is_ok();
@@ -282,7 +283,33 @@ impl App {
                 }
             }
             Color(rgb) => self.cfg.style.color = rgb,
-            Picker(border) => notify(self.main, PICK, border as usize),
+            Picker(border) => {
+                self.view.picker = Some(color::Picker::new(&self.cfg.style, border));
+                self.user.focus = Some(Hex);
+                self.user.hits.clear();
+                self.user.hover = None;
+            }
+            Hue | Spectrum => {}
+            Hex => {
+                if let Some(p) = &mut self.view.picker {
+                    p.hex.selected = true;
+                    self.user.focus = Some(Hex);
+                }
+            }
+            Accept | Cancel => {
+                if a == Accept && self.view.picker.as_ref().is_some_and(|p| !p.valid()) {
+                    return;
+                }
+                if let Some(p) = self.view.picker.take() {
+                    if a == Accept {
+                        p.apply(&mut self.cfg.style);
+                    }
+                    self.user.focus = None;
+                    self.user.hover = None;
+                    self.user.hits.clear();
+                    self.overlay();
+                }
+            }
             Step(f, d) => f.set(&mut self.cfg, f.get(&old) + d),
             Slide(_) => {}
             Offset(f) => {
@@ -355,7 +382,18 @@ impl App {
         }
         repaint(self.main);
     }
-    fn adjust(&mut self, hit: ui::Hit, x: f32) {
+    fn adjust(&mut self, hit: ui::Hit, x: f32, y: f32) {
+        if let Some(p) = &mut self.view.picker {
+            let r = hit.area;
+            let u = (x - r.left) / (r.right - r.left);
+            match hit.action {
+                Action::Spectrum => p.select(p.hue, u, (r.bottom - y) / (r.bottom - r.top)),
+                Action::Hue => p.select(u, p.saturation, p.value),
+                _ => return,
+            }
+            self.overlay();
+            return;
+        }
         if let Action::Slide(f) = hit.action {
             let value = hit.value(x);
             if value != f.get(&self.cfg) {
@@ -387,7 +425,7 @@ impl App {
                     let _ = TrackMouseEvent(&mut t);
                 }
                 if let Some(held) = input.down {
-                    self.adjust(held, x);
+                    self.adjust(held, x, y);
                 }
             }
             WM_LBUTTONDOWN => {
@@ -401,7 +439,7 @@ impl App {
                     unsafe {
                         SetCapture(h);
                     }
-                    self.adjust(hit, x);
+                    self.adjust(hit, x, y);
                 }
                 repaint(h);
             }
@@ -411,8 +449,11 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 if let Some(held) = held {
-                    if matches!(held.action, Action::Slide(_)) {
-                        self.adjust(held, x);
+                    if matches!(
+                        held.action,
+                        Action::Slide(_) | Action::Spectrum | Action::Hue
+                    ) {
+                        self.adjust(held, x, y);
                     } else if Some(held.action) == over {
                         self.action(held.action);
                     }
@@ -434,10 +475,59 @@ impl App {
         }
     }
     fn type_text(&mut self, text: &str) {
+        if let Some(p) = &mut self.view.picker
+            && self.user.focus == Some(Action::Hex)
+        {
+            p.insert(text);
+            self.overlay();
+        }
         if let Some((_, e)) = &mut self.view.offset {
             e.offset(text);
         }
         repaint(self.main);
+    }
+    fn picker_key(&mut self, key: u32) -> bool {
+        use Action::*;
+        let Some(p) = &mut self.view.picker else {
+            return false;
+        };
+        let focus = self.user.focus;
+        match key {
+            27 => self.action(Cancel),
+            9 => return false,
+            13 => self.action(if focus == Some(Cancel) {
+                Cancel
+            } else {
+                Accept
+            }),
+            32 if matches!(focus, Some(Accept | Cancel)) => return false,
+            65 if focus == Some(Hex) && pressed(VK_CONTROL) => p.hex.selected = true,
+            86 if focus == Some(Hex) && pressed(VK_CONTROL) => {
+                if let Some(s) = edit::paste() {
+                    self.type_text(s.trim());
+                }
+            }
+            _ if focus == Some(Hex) => {
+                if p.hex.key(key) {
+                    p.read_hex();
+                    self.overlay();
+                }
+            }
+            37..=40 => {
+                let d = if matches!(key, 37 | 40) { -1. } else { 1. };
+                match focus {
+                    Some(Hue) => p.select(p.hue + d / 360., p.saturation, p.value),
+                    Some(Spectrum) if key == 37 || key == 39 => {
+                        p.select(p.hue, p.saturation + d / 100., p.value)
+                    }
+                    Some(Spectrum) => p.select(p.hue, p.saturation, p.value + d / 100.),
+                    _ => return true,
+                }
+                self.overlay();
+            }
+            _ => {}
+        }
+        true
     }
     fn edit_key(&mut self, key: u32) -> bool {
         let Some((f, e)) = &mut self.view.offset else {
@@ -473,7 +563,7 @@ impl App {
         true
     }
     fn key(&mut self, h: HWND, key: u32) -> bool {
-        if h == self.main && self.edit_key(key) {
+        if h == self.main && (self.picker_key(key) || self.edit_key(key)) {
             repaint(h);
             return true;
         }
@@ -504,7 +594,7 @@ impl App {
             }
             9 => {
                 input.advance(if pressed(VK_SHIFT) { -1 } else { 1 });
-                if let Some(a @ Action::Offset(_)) = input.focus {
+                if let Some(a @ (Action::Offset(_) | Action::Hex)) = input.focus {
                     self.action(a);
                 }
             }
@@ -581,6 +671,9 @@ impl App {
             WM_CLOSE => {
                 if h == self.main {
                     self.finish_offset(true);
+                    if self.view.picker.is_some() {
+                        self.action(Action::Cancel);
+                    }
                 }
                 hide(h);
                 self.canvas.release_bitmap();
@@ -613,7 +706,9 @@ impl App {
                 self.input(h).down = None;
                 repaint(h);
             }
-            WM_CHAR if h == self.main && self.view.offset.is_some() => {
+            WM_CHAR
+                if h == self.main && (self.view.offset.is_some() || self.view.picker.is_some()) =>
+            {
                 if let Some(ch) = char::from_u32(w.0 as u32)
                     && !ch.is_control()
                 {
@@ -629,46 +724,6 @@ impl App {
             _ => return false,
         }
         true
-    }
-}
-
-// Allow the standard color dialog to run its own message loop without borrowing App.
-fn pick_color(h: HWND, border: bool) {
-    let old = APP.with_borrow(|a| {
-        a.as_ref().map(|a| {
-            if border {
-                a.cfg.style.outline_color
-            } else {
-                a.cfg.style.color
-            }
-        })
-    });
-    let Some(old) = old else { return };
-    let swap = |c: u32| (c & 0xff) << 16 | (c & 0xff00) | (c >> 16) & 0xff;
-    let mut custom = [COLORREF(0xffffff); 16];
-    for (entry, c) in custom.iter_mut().zip(ui::COLORS) {
-        *entry = COLORREF(swap(c));
-    }
-    let mut dialog = CHOOSECOLORW {
-        lStructSize: size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: h,
-        Flags: CC_FULLOPEN | CC_RGBINIT,
-        rgbResult: COLORREF(swap(old)),
-        lpCustColors: custom.as_mut_ptr(),
-        ..Default::default()
-    };
-    if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-        APP.with_borrow_mut(|a| {
-            if let Some(app) = a {
-                let color = swap(dialog.rgbResult.0);
-                if border {
-                    app.cfg.style.outline_color = color;
-                } else {
-                    app.cfg.style.color = color;
-                }
-                app.changed();
-            }
-        });
     }
 }
 
@@ -709,10 +764,6 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 );
                 repaint(h);
                 notify(h, RELOAD, 0);
-                return LRESULT(0);
-            }
-            PICK => {
-                pick_color(h, w.0 != 0);
                 return LRESULT(0);
             }
             STARTUP_ERROR => {

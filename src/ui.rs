@@ -1,3 +1,4 @@
+mod picker;
 use crate::{
     config::*,
     desktop::{Screen, selected},
@@ -71,6 +72,11 @@ pub enum Action {
     Shape(Shape),
     Color(u32),
     Picker(bool),
+    Hue,
+    Spectrum,
+    Hex,
+    Accept,
+    Cancel,
     Slide(Field),
     Offset(Field),
     Step(Field, i32),
@@ -134,6 +140,7 @@ impl Input {
 }
 pub struct View {
     pub page: Page,
+    pub picker: Option<crate::color::Picker>,
     pub visible: bool,
     pub zoom: bool,
     pub light: bool,
@@ -149,6 +156,7 @@ impl View {
     pub fn new(visible: bool) -> Self {
         Self {
             page: Page::Mark,
+            picker: None,
             visible,
             zoom: true,
             light: false,
@@ -317,6 +325,17 @@ impl Painter<'_> {
     }
 
     fn mark_bitmap(&self, b: &Bitmap, cx: f32, cy: f32, zoom: f32) {
+        let w = b.width as f32 * zoom;
+        let h = b.height as f32 * zoom;
+        let r = rect_f(
+            (cx * self.scale - w / 2.).round() / self.scale,
+            (cy * self.scale - h / 2.).round() / self.scale,
+            w / self.scale,
+            h / self.scale,
+        );
+        self.bitmap(b, r, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
+    fn bitmap(&self, b: &Bitmap, r: D2D_RECT_F, mode: D2D1_BITMAP_INTERPOLATION_MODE) {
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -335,21 +354,7 @@ impl Painter<'_> {
                 4 * b.width as u32,
                 &props,
             ) {
-                let w = b.width as f32 * zoom;
-                let h = b.height as f32 * zoom;
-                let r = rect_f(
-                    (cx * self.scale - w / 2.).round() / self.scale,
-                    (cy * self.scale - h / 2.).round() / self.scale,
-                    w / self.scale,
-                    h / self.scale,
-                );
-                self.rt.DrawBitmap(
-                    &src,
-                    Some(&r),
-                    1.,
-                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                    None,
-                );
+                self.rt.DrawBitmap(&src, Some(&r), 1., mode, None);
             }
         }
     }
@@ -849,7 +854,7 @@ impl Painter<'_> {
         }
     }
     fn focus(&self) {
-        if matches!(self.input.focus, Some(Action::Offset(_))) {
+        if matches!(self.input.focus, Some(Action::Offset(_) | Action::Hex)) {
             return;
         }
         if let Some(h) = self
@@ -960,6 +965,9 @@ impl Painter<'_> {
             Page::Mark => self.mark_page(c, v, selected(screens, c)),
             Page::Display => self.display(c, v, screens),
             Page::General => self.general(c, v),
+        }
+        if let Some(p) = &v.picker {
+            self.picker(c, p);
         }
         self.focus();
     }
