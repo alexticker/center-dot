@@ -41,7 +41,8 @@ impl Edit {
             } else {
                 value
             };
-            digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())
+            digits.len() <= (if signed { 4 } else { 3 })
+                && digits.bytes().all(|b| b.is_ascii_digit())
         });
     }
 
@@ -143,8 +144,8 @@ mod tests {
         e.key(46);
         assert_eq!(e.text, "-");
         e.selected = true;
-        e.number("+100", true);
+        e.number("+9999", true);
         e.number("0", true);
-        assert_eq!(e.text, "+100");
+        assert_eq!(e.text, "+9999");
     }
 }

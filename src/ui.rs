@@ -40,8 +40,18 @@ impl Field {
             Self::Size => (1, 20),
             Self::Opacity => (10, 100),
             Self::Outline => (0, 3),
-            _ => (-100, 100),
+            Self::X | Self::Y => (-MAX_OFFSET, MAX_OFFSET),
         }
+    }
+    pub fn slider_bounds(self) -> (i32, i32) {
+        match self {
+            Self::X | Self::Y => (-256, 256),
+            _ => self.bounds(),
+        }
+    }
+    fn fraction(self, value: i32) -> f32 {
+        let (lo, hi) = self.slider_bounds();
+        (value.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32
     }
     pub fn get(self, c: &Config) -> i32 {
         match self {
@@ -105,7 +115,7 @@ pub struct Hit {
 impl Hit {
     pub fn value(self, x: f32) -> i32 {
         if let Action::Slide(field) = self.action {
-            let (a, b) = field.bounds();
+            let (a, b) = field.slider_bounds();
             let fraction = (x - self.area.left - 10.) / (self.area.right - self.area.left - 20.);
             a + (fraction.clamp(0., 1.) * (b - a) as f32).round() as i32
         } else {
@@ -309,7 +319,6 @@ impl Painter<'_> {
         let end = BOX_LEFT - 10. - 8.;
         let x = if field == Field::Outline { 442. } else { 380. };
         let value = field.get(c);
-        let (lo, hi) = field.bounds();
         let (over, down) = self.hit(
             rect_f(x - 10., y + 6., end + 20. - x, 38.),
             Action::Slide(field),
@@ -317,7 +326,7 @@ impl Painter<'_> {
         draw_fluent_slider(
             self.rt,
             rect_f(x, y + 15., end - x, 20.),
-            (value - lo) as f32 / (hi - lo) as f32,
+            field.fraction(value),
             over,
             self.input
                 .motion
@@ -559,12 +568,12 @@ impl Painter<'_> {
             },
         );
         let text = edit.map_or(value, |e| &e.text);
-        let advance = if unit.is_empty() { 9. } else { 8.25 };
+        let advance = if unit.is_empty() { 9. } else { 8. };
         let width = text.len() as f32 * advance;
         let start = if unit.is_empty() {
             (r.left + r.right - width) / 2.
         } else {
-            r.right - 30. - width
+            r.right - 28. - width
         };
         let selected = edit.is_some_and(|e| e.selected);
         if let Some(e) = edit {
@@ -598,7 +607,7 @@ impl Painter<'_> {
         if !unit.is_empty() {
             self.label(
                 unit,
-                rect_f(r.right - 25., r.top, 22., 32.),
+                rect_f(r.right - 24., r.top, 22., 32.),
                 13.,
                 p.text_secondary,
             );
@@ -656,8 +665,10 @@ impl Painter<'_> {
             8.,
             8.,
         );
-        fill_rounded_rect(self.rt, dot, 4., rgb(c.style.color));
-        stroke_rounded_rect(self.rt, dot, 4., 1., rgb(0xeef0f3));
+        if c.x.abs() * 2 < current.width() && c.y.abs() * 2 < current.height() {
+            fill_rounded_rect(self.rt, dot, 4., rgb(c.style.color));
+            stroke_rounded_rect(self.rt, dot, 4., 1., rgb(0xeef0f3));
+        }
         for (y, name, field) in [
             (306., t("水平偏移", "Horizontal offset"), Field::X),
             (360., t("垂直偏移", "Vertical offset"), Field::Y),
@@ -1080,10 +1091,13 @@ mod tests {
                 area: rect_f(10., 10., 220., 38.),
                 action: Action::Slide(field),
             };
-            let (lo, hi) = field.bounds();
+            let (lo, hi) = field.slider_bounds();
             for (x, want) in [(-100., lo), (20., lo), (220., hi), (500., hi)] {
                 assert_eq!(hit.value(x), want);
             }
+            let (lo, hi) = field.bounds();
+            assert_eq!(field.fraction(lo), 0.);
+            assert_eq!(field.fraction(hi), 1.);
             let mut c = Config::default();
             field.set(&mut c, hi + 1);
             assert_eq!(field.get(&c), hi);
@@ -1092,6 +1106,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn offset_slider_pins_to_the_ends_without_truncating_input() {
+        for field in [Field::X, Field::Y] {
+            let mut cfg = Config::default();
+            assert_eq!(field.slider_bounds(), (-256, 256));
+            for (value, t) in [
+                (-9999, 0.),
+                (-512, 0.),
+                (-128, 0.25),
+                (0, 0.5),
+                (128, 0.75),
+                (9999, 1.),
+            ] {
+                field.set(&mut cfg, value);
+                assert_eq!(field.fraction(field.get(&cfg)), t);
+                assert_eq!(field.get(&cfg), value);
+            }
+        }
+    }
     #[test]
     fn menu_focus_wraps_in_both_directions() {
         let mut input = Input::default();

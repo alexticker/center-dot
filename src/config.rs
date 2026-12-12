@@ -101,6 +101,8 @@ impl Default for Config {
     }
 }
 
+pub const MAX_OFFSET: i32 = 9999;
+
 impl Config {
     pub fn path() -> PathBuf {
         std::env::var_os("APPDATA")
@@ -120,8 +122,8 @@ impl Config {
         self.style.size = self.style.size.clamp(1, 20);
         self.style.outline = self.style.outline.clamp(0, 3);
         self.style.opacity = self.style.opacity.clamp(10, 100);
-        self.x = self.x.clamp(-100, 100);
-        self.y = self.y.clamp(-100, 100);
+        self.x = self.x.clamp(-MAX_OFFSET, MAX_OFFSET);
+        self.y = self.y.clamp(-MAX_OFFSET, MAX_OFFSET);
         self.shortcut = self.shortcut.filter(|s| s.valid());
         self
     }
@@ -140,6 +142,23 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_offsets_survive_reload() {
+        let c = Config {
+            x: -9999,
+            y: 4800,
+            ..Default::default()
+        };
+        let loaded: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert_eq!(loaded.normalized(), c);
+        let limited = Config {
+            x: i32::MIN,
+            y: i32::MAX,
+            ..c
+        }
+        .normalized();
+        assert_eq!((limited.x, limited.y), (-9999, 9999));
+    }
     #[test]
     fn settings_roundtrip() {
         let mut cfg = Config::default();

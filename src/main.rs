@@ -316,7 +316,10 @@ impl App {
                     self.overlay();
                 }
             }
-            Step(f, d) => f.set(&mut self.cfg, f.get(&old) + d),
+            Step(f, d) => {
+                let (lo, hi) = f.slider_bounds();
+                f.set(&mut self.cfg, (f.get(&old) + d).clamp(lo, hi));
+            }
             Slide(_) => {}
             Number(f) => {
                 self.user.focus = Some(a);
