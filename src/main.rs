@@ -4,6 +4,7 @@ mod autostart;
 use center_dot::{config, mark};
 mod desktop;
 mod draw;
+mod edit;
 mod icon;
 mod popup;
 
@@ -284,6 +285,10 @@ impl App {
             Picker(border) => notify(self.main, PICK, border as usize),
             Step(f, d) => f.set(&mut self.cfg, f.get(&old) + d),
             Slide(_) => {}
+            Offset(f) => {
+                self.user.focus = Some(a);
+                self.view.offset = Some((f, edit::Edit::new(f.get(&self.cfg).to_string())));
+            }
             Reset => self.cfg.style = Default::default(),
             Monitor(delta) => {
                 let index = self
@@ -386,6 +391,10 @@ impl App {
                 }
             }
             WM_LBUTTONDOWN => {
+                if h == self.main {
+                    self.finish_offset(true);
+                }
+                let input = self.input(h);
                 input.focus = None;
                 input.down = hit;
                 if let Some(hit) = hit {
@@ -414,7 +423,60 @@ impl App {
         }
     }
 
+    fn finish_offset(&mut self, apply: bool) {
+        if let Some((f, e)) = self.view.offset.take()
+            && apply
+            && let Ok(n) = e.text.parse::<i32>()
+            && n != f.get(&self.cfg)
+        {
+            f.set(&mut self.cfg, n);
+            self.changed();
+        }
+    }
+    fn type_text(&mut self, text: &str) {
+        if let Some((_, e)) = &mut self.view.offset {
+            e.offset(text);
+        }
+        repaint(self.main);
+    }
+    fn edit_key(&mut self, key: u32) -> bool {
+        let Some((f, e)) = &mut self.view.offset else {
+            return false;
+        };
+        match key {
+            9 | 13 | 27 => {
+                self.finish_offset(key != 27);
+                if key == 9 {
+                    return false;
+                }
+                self.user.focus = None;
+            }
+            38 | 40 => {
+                let (lo, hi) = f.bounds();
+                let value = e.text.parse().unwrap_or_else(|_| f.get(&self.cfg));
+                *e = edit::Edit::new(
+                    (value + if key == 38 { 1 } else { -1 })
+                        .clamp(lo, hi)
+                        .to_string(),
+                );
+            }
+            65 if pressed(VK_CONTROL) => e.selected = true,
+            86 if pressed(VK_CONTROL) => {
+                if let Some(s) = edit::paste() {
+                    self.type_text(s.trim());
+                }
+            }
+            _ => {
+                e.key(key);
+            }
+        }
+        true
+    }
     fn key(&mut self, h: HWND, key: u32) -> bool {
+        if h == self.main && self.edit_key(key) {
+            repaint(h);
+            return true;
+        }
         if self.view.recording && h == self.main {
             match key {
                 0x1b => self.sync_key(),
@@ -440,7 +502,12 @@ impl App {
                 hide(h);
                 self.save();
             }
-            9 => input.advance(if pressed(VK_SHIFT) { -1 } else { 1 }),
+            9 => {
+                input.advance(if pressed(VK_SHIFT) { -1 } else { 1 });
+                if let Some(a @ Action::Offset(_)) = input.focus {
+                    self.action(a);
+                }
+            }
             38 | 40 if menu => input.advance(if key == 38 { -1 } else { 1 }),
             13 | 32 => {
                 if let Some(a) = input.focus {
@@ -512,6 +579,9 @@ impl App {
             WM_TIMER if w.0 == SAVE_TIMER => self.save(),
             WM_TIMER if w.0 == SHELL_TIMER => self.tray(true),
             WM_CLOSE => {
+                if h == self.main {
+                    self.finish_offset(true);
+                }
                 hide(h);
                 self.canvas.release_bitmap();
                 self.save();
@@ -526,6 +596,11 @@ impl App {
                 } else if self.view.recording {
                     self.sync_key();
                 }
+                if h == self.main && self.view.offset.is_some() {
+                    self.finish_offset(true);
+                    self.user.focus = None;
+                    repaint(h);
+                }
                 self.input(h).down = None;
                 return false;
             }
@@ -537,6 +612,13 @@ impl App {
             WM_CAPTURECHANGED => {
                 self.input(h).down = None;
                 repaint(h);
+            }
+            WM_CHAR if h == self.main && self.view.offset.is_some() => {
+                if let Some(ch) = char::from_u32(w.0 as u32)
+                    && !ch.is_control()
+                {
+                    self.type_text(&ch.to_string());
+                }
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 if msg == WM_SYSKEYDOWN && (!self.view.recording || w.0 == 0x73) {

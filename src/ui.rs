@@ -72,6 +72,7 @@ pub enum Action {
     Color(u32),
     Picker(bool),
     Slide(Field),
+    Offset(Field),
     Step(Field, i32),
     Reset,
     Monitor(i32),
@@ -138,6 +139,7 @@ pub struct View {
     pub light: bool,
     pub launch: bool,
     pub recording: bool,
+    pub offset: Option<(Field, crate::edit::Edit)>,
     pub key_ok: bool,
     pub saved: bool,
     pub update: crate::update::State,
@@ -152,6 +154,7 @@ impl View {
             light: false,
             launch: crate::autostart::is_enabled(),
             recording: false,
+            offset: None,
             key_ok: true,
             saved: true,
             update: Default::default(),
@@ -283,7 +286,7 @@ impl Painter<'_> {
         let value = field.get(c);
         let (lo, hi) = field.bounds();
         let offset = matches!(field, Field::X | Field::Y);
-        let end = if offset { 544. } else { 634. };
+        let end = if offset { 586. } else { 634. };
         let (over, down) = self.hit(
             rect_f(x - 10., y + 6., end + 20. - x, 38.),
             Action::Slide(field),
@@ -297,6 +300,9 @@ impl Painter<'_> {
             self.pal,
             None,
         );
+        if offset {
+            return;
+        }
         let label = if field == Field::Opacity {
             format!("{value}%")
         } else {
@@ -304,7 +310,7 @@ impl Painter<'_> {
         };
         self.centered(
             &label,
-            rect_f(if offset { 611. } else { 654. }, y + 10., 66., 30.),
+            rect_f(654., y + 10., 66., 30.),
             13.,
             self.pal.text_primary,
         );
@@ -495,7 +501,90 @@ impl Painter<'_> {
         );
     }
 
-    fn display(&mut self, c: &Config, screens: &[Screen]) {
+    fn text_box(
+        &mut self,
+        r: D2D_RECT_F,
+        a: Action,
+        value: &str,
+        edit: Option<&crate::edit::Edit>,
+        unit: &str,
+    ) {
+        let (over, _) = self.hit(r, a);
+        let p = self.pal;
+        let surface = if p.is_dark {
+            rgb(0x202020)
+        } else {
+            rgb(0xffffff)
+        };
+        fill_rounded_rect(
+            self.rt,
+            r,
+            4.,
+            if edit.is_some() {
+                surface
+            } else {
+                lerp_color(p.card_bg, p.card_bg_hover, over)
+            },
+        );
+        stroke_rounded_rect(self.rt, r, 4., 1., p.control_border);
+        let line = if edit.is_some() { 2. } else { 1. };
+        fill_rounded_rect(
+            self.rt,
+            rect_f(r.left + 2., r.bottom - line, r.right - r.left - 4., line),
+            line / 2.,
+            if edit.is_some() {
+                p.accent
+            } else {
+                p.control_elevation_edge
+            },
+        );
+        let text = edit.map_or(value, |e| &e.text);
+        let width = text.len() as f32 * 9.;
+        let start = if unit.is_empty() {
+            (r.left + r.right - width) / 2.
+        } else {
+            r.right - 36. - width
+        };
+        let selected = edit.is_some_and(|e| e.selected);
+        if let Some(e) = edit {
+            if selected {
+                fill_rounded_rect(
+                    self.rt,
+                    rect_f(start - 1., r.top + 5., width + 2., 22.),
+                    2.,
+                    p.accent,
+                );
+            } else {
+                fill_rect(
+                    self.rt,
+                    rect_f(start + e.caret as f32 * 9., r.top + 7., 1., 18.),
+                    p.text_primary,
+                );
+            }
+        }
+        for (i, ch) in text.chars().enumerate() {
+            self.centered(
+                &ch.to_string(),
+                rect_f(start + i as f32 * 9. - 2., r.top, 13., 32.),
+                14.,
+                if selected {
+                    p.accent_text
+                } else {
+                    p.text_primary
+                },
+            );
+        }
+        if !unit.is_empty() {
+            self.label(
+                unit,
+                rect_f(r.right - 28., r.top, 24., 32.),
+                13.,
+                p.text_secondary,
+            );
+        }
+    }
+
+    fn display(&mut self, c: &Config, v: &View, screens: &[Screen]) {
         let t = |a, b| c.tr(a, b);
         let current = selected(screens, c);
         self.row(70., "\u{E7F4}", t("目标显示器", "Target display"));
@@ -514,15 +603,20 @@ impl Painter<'_> {
             current.width(),
             current.height()
         );
-        self.centered(
+        let right = if screens.len() > 1 { 674. } else { 720. };
+        draw_text(
+            self.rt,
+            self.dw,
             &info,
-            rect_f(460., 70., 218., 50.),
+            rect_f(460., 70., right - 460., 50.),
             13.,
+            WEIGHT_MEDIUM,
             self.pal.text_primary,
+            DWRITE_TEXT_ALIGNMENT_TRAILING,
         );
         if screens.len() > 1 {
             self.button(rect_f(423., 79., 34., 32.), "‹", Action::Monitor(-1), false);
-            self.button(rect_f(683., 79., 34., 32.), "›", Action::Monitor(1), false);
+            self.button(rect_f(686., 79., 34., 32.), "›", Action::Monitor(1), false);
         }
         let base = rect_f(LEFT, 135., WIDTH_CARD, 154.);
         fill_rounded_rect(self.rt, base, 6., rgb(0x1b2029));
@@ -557,14 +651,18 @@ impl Painter<'_> {
                 name,
             );
             self.slider(c, field, y);
-            for (x, step, label) in [(568., -1, "−"), (684., 1, "+")] {
-                self.button(
-                    rect_f(x, y + 9., 36., 32.),
-                    label,
-                    Action::Step(field, step),
-                    false,
-                );
-            }
+            let edit = v
+                .offset
+                .as_ref()
+                .filter(|(f, _)| *f == field)
+                .map(|(_, e)| e);
+            self.text_box(
+                rect_f(616., y + 9., 104., 32.),
+                Action::Offset(field),
+                &field.get(c).to_string(),
+                edit,
+                "px",
+            );
         }
         self.label(
             t(
@@ -751,6 +849,9 @@ impl Painter<'_> {
         }
     }
     fn focus(&self) {
+        if matches!(self.input.focus, Some(Action::Offset(_))) {
+            return;
+        }
         if let Some(h) = self
             .input
             .hits
@@ -857,7 +958,7 @@ impl Painter<'_> {
         }
         match v.page {
             Page::Mark => self.mark_page(c, v, selected(screens, c)),
-            Page::Display => self.display(c, screens),
+            Page::Display => self.display(c, v, screens),
             Page::General => self.general(c, v),
         }
         self.focus();
