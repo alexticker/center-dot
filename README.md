@@ -49,8 +49,8 @@
 ## Features
 
 - **Custom crosshair.** Choose a dot, ring, cross, or ring with a dot. Drag a slider or type a value for size (1–20 px), opacity (10–100%), or outline (0–3 px). Press Enter to apply or Esc to cancel. Switch between actual size and 8× preview on light or dark backgrounds.
-- **Live color preview.** Pick a preset or drag in the color panel. Paste a six-digit HEX value for the marker or outline. Press Esc to discard the preview.
-- **Pixel positioning.** Select a display and adjust each axis by up to 100 physical pixels with a slider or a signed number. Positive values move right or down. **Recenter** resets both axes.
+- **Live color preview.** Choose a preset or use the Windows color picker to preview a color or enter a six-digit HEX value for the marker or outline. Esc cancels the preview. A built-in panel takes over if the system control cannot load or fit.
+- **Pixel positioning.** Each slider covers ±256 physical pixels. Type up to ±9999 px on either axis for larger offsets. The thumb stays at the nearest end when the value exceeds the slider range. Positive values move right or down. Use **Recenter** to bring the marker back if it moves off the selected display.
 - **Global shortcut.** Press **Ctrl + Alt + F8** to show or hide the marker. In **General**, record a different shortcut, clear it, or restore the default.
 - **Windows 11 integration.** Mica settings, system accent colors, light and dark themes, and animations that respect Windows accessibility preferences. Launch at sign-in is optional.
 - **Built-in updates.** Check for stable releases on GitHub at startup or on demand. **Update and restart** verifies the download size and SHA-256 checksum before replacing the executable.
