@@ -1,4 +1,3 @@
-mod picker;
 use crate::{
     config::*,
     desktop::{Screen, selected},
@@ -18,9 +17,6 @@ pub const MIN_WIDTH: i32 = 680;
 pub const MIN_HEIGHT: i32 = 340;
 pub const MENU_W: i32 = 206;
 pub const MENU_H: i32 = 126;
-pub const COLORS: [u32; 7] = [
-    0x38ff64, 0x00e5ff, 0xff4555, 0xffcf30, 0xf562fa, 0xffffff, 0x101010,
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -85,11 +81,6 @@ pub enum Action {
     Shape(Shape),
     Color(u32),
     Picker(bool),
-    Hue,
-    Spectrum,
-    Hex,
-    Accept,
-    Cancel,
     Slide(Field),
     Number(Field),
     Step(Field, i32),
@@ -194,7 +185,6 @@ pub struct View {
     pub scroll: f32,
     pub scroll_grab: Option<f32>,
     pub page: Page,
-    pub picker: Option<crate::color::Picker>,
     pub visible: bool,
     pub zoom: bool,
     pub light: bool,
@@ -223,7 +213,6 @@ impl View {
             scroll: 0.,
             scroll_grab: None,
             page: Page::Mark,
-            picker: None,
             visible,
             zoom: true,
             light: false,
@@ -670,13 +659,9 @@ impl Painter<'_> {
             },
         );
         let text = edit.map_or(value, |e| &e.text);
-        let advance = if unit.is_empty() { 9. } else { 8. };
+        let advance = 8.;
         let width = text.len() as f32 * advance;
-        let start = if unit.is_empty() {
-            (r.left + r.right - width) / 2.
-        } else {
-            r.right - 28. - width
-        };
+        let start = r.right - 28. - width;
         let selected = edit.is_some_and(|e| e.selected);
         if let Some(e) = edit {
             if selected {
@@ -706,14 +691,12 @@ impl Painter<'_> {
                 },
             );
         }
-        if !unit.is_empty() {
-            self.label(
-                unit,
-                rect_f(r.right - 24., r.top, 22., 32.),
-                13.,
-                p.text_secondary,
-            );
-        }
+        self.label(
+            unit,
+            rect_f(r.right - 24., r.top, 22., 32.),
+            13.,
+            p.text_secondary,
+        );
     }
 
     fn display(&mut self, c: &Config, v: &View, screens: &[Screen]) {
@@ -977,7 +960,7 @@ impl Painter<'_> {
         }
     }
     fn focus(&self) {
-        if matches!(self.input.focus, Some(Action::Number(_) | Action::Hex)) {
+        if matches!(self.input.focus, Some(Action::Number(_))) {
             return;
         }
         if let Some(h) = self
@@ -1175,9 +1158,6 @@ impl Painter<'_> {
                 width / 2.,
                 self.pal.text_muted,
             );
-        }
-        if let Some(p) = &v.picker {
-            self.picker(c, p);
         }
         self.focus();
     }

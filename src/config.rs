@@ -71,10 +71,15 @@ impl Shortcut {
     }
 }
 
+pub const COLORS: [u32; 7] = [
+    0x38ff64, 0x00e5ff, 0xff4555, 0xffcf30, 0xf562fa, 0xffffff, 0x101010,
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub style: Style,
+    pub custom_colors: [u32; 16],
     pub monitor: String,
     pub x: i32,
     pub y: i32,
@@ -87,8 +92,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
+        let mut custom_colors = [0xffffff; 16];
+        custom_colors[..COLORS.len()].copy_from_slice(&COLORS);
         Self {
             style: Style::default(),
+            custom_colors,
             monitor: String::new(),
             x: 0,
             y: 0,
@@ -160,9 +168,17 @@ mod tests {
         assert_eq!((limited.x, limited.y), (-9999, 9999));
     }
     #[test]
+    fn older_settings_start_with_the_default_palette() {
+        let cfg: Config = serde_json::from_str(r#"{"style":{"color":123}}"#).unwrap();
+        assert_eq!(cfg.style.color, 123);
+        assert_eq!(&cfg.custom_colors[..COLORS.len()], &COLORS);
+        assert_eq!(cfg.custom_colors[15], 0xffffff);
+    }
+    #[test]
     fn settings_roundtrip() {
         let mut cfg = Config::default();
         cfg.style.shape = Shape::Cross;
+        cfg.custom_colors[12] = 0x4596aa;
         cfg.x = -7;
         assert_eq!(
             cfg,

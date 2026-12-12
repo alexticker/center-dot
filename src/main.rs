@@ -7,7 +7,6 @@ mod desktop;
 mod draw;
 mod edit;
 mod icon;
-mod island;
 mod motion;
 mod popup;
 
@@ -33,6 +32,7 @@ use windows_core::{HSTRING, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("CenterDot.Settings");
 const OPEN: u32 = WM_APP + 2;
+const PICK: u32 = WM_APP + 3;
 const RELOAD: u32 = WM_APP + 4;
 const STARTUP_ERROR: u32 = WM_APP + 5;
 const SAVE_TIMER: usize = 1;
@@ -50,7 +50,6 @@ struct App {
     popup: Input,
     slide: Option<popup::Slide>,
     view: View,
-    xaml: Option<island::Host>,
     updates: update::Updates,
     cfg: Config,
     screens: Vec<Screen>,
@@ -156,21 +155,6 @@ impl App {
     }
 
     fn resize(&mut self) {
-        let dpi = self.draw_dpi(self.main);
-        let (_, height) = self.viewport();
-        if let Some(p) = &mut self.view.picker
-            && let Some(island) = &p.island
-            && (height < island::MIN_CLIENT_HEIGHT
-                || dpi != dip(self.main)
-                || island.position(dpi).is_err())
-        {
-            p.sync_native();
-            p.island = None;
-            self.user.focus = Some(Action::Hex);
-            unsafe {
-                let _ = SetFocus(Some(self.main));
-            }
-        }
         self.user.hover = None;
         repaint(self.main);
     }
@@ -273,14 +257,10 @@ impl App {
         }
     }
     fn overlay(&mut self) {
-        let mut preview = self.cfg.clone();
-        if let Some(p) = &self.view.picker {
-            p.apply(&mut preview.style);
-        }
         self.view.overlay_ok = desktop::overlay(
             self.dot,
             selected(&self.screens, &self.cfg),
-            &preview,
+            &self.cfg,
             self.view.visible,
         )
         .is_ok();
@@ -351,51 +331,7 @@ impl App {
                 }
             }
             Color(rgb) => self.cfg.style.color = rgb,
-            Picker(border) => {
-                let mut picker = color::Picker::new(&self.cfg.style, border);
-                let dpi = self.draw_dpi(self.main);
-                if dpi == dip(self.main) && self.viewport().1 >= island::MIN_CLIENT_HEIGHT {
-                    if self.xaml.is_none() {
-                        self.xaml = island::Host::new(self.main).ok();
-                    }
-                    if let Some(host) = &mut self.xaml {
-                        picker.island = host
-                            .open(dpi, self.palette.is_dark, self.cfg.english, picker.original)
-                            .ok();
-                    }
-                }
-                self.user.focus = picker.island.is_none().then_some(Hex);
-                self.view.picker = Some(picker);
-                self.user.hits.clear();
-                self.user.hover = None;
-            }
-            Hue | Spectrum => {}
-            Hex => {
-                if let Some(p) = &mut self.view.picker {
-                    p.hex.selected = true;
-                    self.user.focus = Some(Hex);
-                }
-            }
-            Accept | Cancel => {
-                if a == Accept && self.view.picker.as_ref().is_some_and(|p| !p.valid()) {
-                    return;
-                }
-                if let Some(mut p) = self.view.picker.take() {
-                    if p.island.is_some() {
-                        unsafe {
-                            let _ = SetFocus(Some(self.main));
-                        }
-                    }
-                    if a == Accept {
-                        p.sync_native();
-                        p.apply(&mut self.cfg.style);
-                    }
-                    self.user.focus = None;
-                    self.user.hover = None;
-                    self.user.hits.clear();
-                    self.overlay();
-                }
-            }
+            Picker(outline) => notify(self.main, PICK, outline as usize),
             Step(f, d) => {
                 let (lo, hi) = f.slider_bounds();
                 f.set(&mut self.cfg, (f.get(&old) + d).clamp(lo, hi));
@@ -471,18 +407,7 @@ impl App {
         }
         repaint(self.main);
     }
-    fn adjust(&mut self, hit: ui::Hit, x: f32, y: f32) {
-        if let Some(p) = &mut self.view.picker {
-            let r = hit.area;
-            let u = (x - r.left) / (r.right - r.left);
-            match hit.action {
-                Action::Spectrum => p.select(p.hue, u, (r.bottom - y) / (r.bottom - r.top)),
-                Action::Hue => p.select(u, p.saturation, p.value),
-                _ => return,
-            }
-            self.overlay();
-            return;
-        }
+    fn adjust(&mut self, hit: ui::Hit, x: f32) {
         if let Action::Slide(f) = hit.action {
             let value = hit.value(x);
             if value != f.get(&self.cfg) {
@@ -495,7 +420,7 @@ impl App {
         let scale = self.draw_dpi(h) as f32 / 96.;
         let x = l.0 as i16 as f32 / scale;
         let y = (l.0 >> 16) as i16 as f32 / scale;
-        if h == self.main && self.view.picker.is_none() {
+        if h == self.main {
             let (width, height) = self.viewport();
             let bar = self.view.scrollbar(height);
             if msg == WM_LBUTTONDOWN && x >= width - 18. && bar.limit > 0. {
@@ -534,7 +459,7 @@ impl App {
                     let _ = TrackMouseEvent(&mut t);
                 }
                 if let Some(held) = input.down {
-                    self.adjust(held, x, y);
+                    self.adjust(held, x);
                 }
             }
             WM_LBUTTONDOWN => {
@@ -548,7 +473,7 @@ impl App {
                     unsafe {
                         SetCapture(h);
                     }
-                    self.adjust(hit, x, y);
+                    self.adjust(hit, x);
                 }
                 repaint(h);
             }
@@ -558,11 +483,8 @@ impl App {
                     let _ = ReleaseCapture();
                 }
                 if let Some(held) = held {
-                    if matches!(
-                        held.action,
-                        Action::Slide(_) | Action::Spectrum | Action::Hue
-                    ) {
-                        self.adjust(held, x, y);
+                    if matches!(held.action, Action::Slide(_)) {
+                        self.adjust(held, x);
                     } else if Some(held.action) == over {
                         self.action(held.action);
                     }
@@ -584,59 +506,10 @@ impl App {
         }
     }
     fn type_text(&mut self, text: &str) {
-        if let Some(p) = &mut self.view.picker
-            && self.user.focus == Some(Action::Hex)
-        {
-            p.insert(text);
-            self.overlay();
-        }
         if let Some((field, e)) = &mut self.view.number {
             e.number(text, field.bounds().0 < 0);
         }
         repaint(self.main);
-    }
-    fn picker_key(&mut self, key: u32) -> bool {
-        use Action::*;
-        let Some(p) = &mut self.view.picker else {
-            return false;
-        };
-        let focus = self.user.focus;
-        match key {
-            27 => self.action(Cancel),
-            9 => return false,
-            13 => self.action(if focus == Some(Cancel) {
-                Cancel
-            } else {
-                Accept
-            }),
-            32 if matches!(focus, Some(Accept | Cancel)) => return false,
-            65 if focus == Some(Hex) && pressed(VK_CONTROL) => p.hex.selected = true,
-            86 if focus == Some(Hex) && pressed(VK_CONTROL) => {
-                if let Some(s) = edit::paste() {
-                    self.type_text(s.trim());
-                }
-            }
-            _ if focus == Some(Hex) => {
-                if p.hex.key(key) {
-                    p.read_hex();
-                    self.overlay();
-                }
-            }
-            37..=40 => {
-                let d = if matches!(key, 37 | 40) { -1. } else { 1. };
-                match focus {
-                    Some(Hue) => p.select(p.hue + d / 360., p.saturation, p.value),
-                    Some(Spectrum) if key == 37 || key == 39 => {
-                        p.select(p.hue, p.saturation + d / 100., p.value)
-                    }
-                    Some(Spectrum) => p.select(p.hue, p.saturation, p.value + d / 100.),
-                    _ => return true,
-                }
-                self.overlay();
-            }
-            _ => {}
-        }
-        true
     }
     fn edit_key(&mut self, key: u32) -> bool {
         let Some((f, e)) = &mut self.view.number else {
@@ -672,7 +545,7 @@ impl App {
         true
     }
     fn key(&mut self, h: HWND, key: u32) -> bool {
-        if h == self.main && (self.picker_key(key) || self.edit_key(key)) {
+        if h == self.main && self.edit_key(key) {
             repaint(h);
             return true;
         }
@@ -710,7 +583,6 @@ impl App {
                     .find(|hit| Some(hit.action) == focus)
                     .copied();
                 if !menu
-                    && self.view.picker.is_none()
                     && let Some(hit) = target
                     && !matches!(hit.action, Action::Page(_))
                 {
@@ -721,7 +593,7 @@ impl App {
                         self.scroll_to(self.view.scroll + hit.area.bottom - height + 6.);
                     }
                 }
-                if let Some(a @ (Action::Number(_) | Action::Hex)) = focus {
+                if let Some(a @ Action::Number(_)) = focus {
                     self.action(a);
                 }
             }
@@ -768,14 +640,6 @@ impl App {
             return true;
         }
         match msg {
-            island::CHANGED if h == self.main => {
-                if let Some(p) = &mut self.view.picker
-                    && p.island.is_some()
-                {
-                    p.sync_native();
-                    self.overlay();
-                }
-            }
             update::MESSAGE if h == self.main => {
                 if self.updates.receive(&mut self.view.update) {
                     unsafe {
@@ -796,7 +660,6 @@ impl App {
             WM_SIZE if h == self.main && w.0 != SIZE_MINIMIZED as usize => self.resize(),
             WM_MOUSEWHEEL
                 if h == self.main
-                    && self.view.picker.is_none()
                     && self.user.down.is_none()
                     && self.view.scroll_grab.is_none() =>
             {
@@ -828,9 +691,6 @@ impl App {
             WM_CLOSE => {
                 if h == self.main {
                     self.finish_number(true);
-                    if self.view.picker.is_some() {
-                        self.action(Action::Cancel);
-                    }
                 }
                 hide(h);
                 self.canvas.release_bitmap();
@@ -866,9 +726,7 @@ impl App {
                 self.input(h).down = None;
                 repaint(h);
             }
-            WM_CHAR
-                if h == self.main && (self.view.number.is_some() || self.view.picker.is_some()) =>
-            {
+            WM_CHAR if h == self.main && self.view.number.is_some() => {
                 if let Some(ch) = char::from_u32(w.0 as u32)
                     && !ch.is_control()
                 {
@@ -885,6 +743,39 @@ impl App {
         }
         true
     }
+}
+
+fn pick_color(owner: HWND, outline: bool) {
+    let Some((current, palette)) = APP.with_borrow(|app| {
+        let app = app.as_ref().filter(|app| app.main == owner)?;
+        let style = &app.cfg.style;
+        let current = if outline {
+            style.outline_color
+        } else {
+            style.color
+        };
+        Some((current, app.cfg.custom_colors))
+    }) else {
+        return;
+    };
+    let Some((selected, palette)) = color::choose(owner, current, palette) else {
+        return;
+    };
+    APP.with_borrow_mut(|state| {
+        if let Some(app) = state {
+            let style = &mut app.cfg.style;
+            let target = if outline {
+                &mut style.outline_color
+            } else {
+                &mut style.color
+            };
+            if *target != selected || app.cfg.custom_colors != palette {
+                *target = selected;
+                app.cfg.custom_colors = palette;
+                app.changed();
+            }
+        }
+    });
 }
 
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -943,6 +834,13 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
                 );
                 repaint(h);
                 notify(h, RELOAD, 0);
+                return LRESULT(0);
+            }
+            PICK => {
+                // ChooseColorW pumps messages, so never hold the App borrow across it.
+                if IsWindowEnabled(h).as_bool() {
+                    pick_color(h, w.0 != 0);
+                }
                 return LRESULT(0);
             }
             STARTUP_ERROR => {
@@ -1070,7 +968,6 @@ fn create_app() -> Result<App> {
             popup: Input::default(),
             slide: None,
             view: View::new(cfg.show_at_launch),
-            xaml: None,
             updates: update::Updates::default(),
             screens: monitors(),
             palette: theme::current_palette(cfg.theme),
@@ -1114,7 +1011,6 @@ fn run() -> Result<()> {
         if let Some(pid) = previous {
             update::clean_previous(pid);
         }
-        let _apartment = island::Apartment::init().ok();
         let first = !Config::path().exists();
         let mut app = create_app()?;
         let main = app.main;
@@ -1132,34 +1028,10 @@ fn run() -> Result<()> {
         }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let translator = APP.with_borrow(|state| {
-                state
-                    .as_ref()?
-                    .view
-                    .picker
-                    .as_ref()?
-                    .island
-                    .as_ref()
-                    .map(island::Island::translator)
-            });
-            if let Some(translate) = translator {
-                if msg.message == WM_KEYDOWN
-                    && matches!(msg.wParam.0, 13 | 27)
-                    && IsChild(main, msg.hwnd).as_bool()
-                {
-                    let _ = PostMessageW(Some(main), WM_KEYDOWN, msg.wParam, msg.lParam);
-                    continue;
-                }
-                if translate(&msg) {
-                    continue;
-                }
-            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
         if let Some(mut app) = APP.with_borrow_mut(Option::take) {
-            app.view.picker = None;
-            app.xaml = None;
             app.save();
             desktop::remove_tray(main);
             let _ = UnregisterHotKey(Some(main), 1);
