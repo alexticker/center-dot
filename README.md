@@ -48,7 +48,7 @@
 
 ## Features
 
-- **Custom crosshair.** Choose a dot, ring, cross, or ring with a dot. Adjust size (1–20 px), opacity (10–100%), and outline (0–3 px). Switch between actual size and 8× preview on light or dark backgrounds.
+- **Custom crosshair.** Choose a dot, ring, cross, or ring with a dot. Drag a slider or type a value for size (1–20 px), opacity (10–100%), or outline (0–3 px). Press Enter to apply or Esc to cancel. Switch between actual size and 8× preview on light or dark backgrounds.
 - **Live color preview.** Pick a preset or drag in the color panel. Paste a six-digit HEX value for the marker or outline. Press Esc to discard the preview.
 - **Pixel positioning.** Select a display and adjust each axis by up to 100 physical pixels with a slider or a signed number. Positive values move right or down. **Recenter** resets both axes.
 - **Global shortcut.** Press **Ctrl + Alt + F8** to show or hide the marker. In **General**, record a different shortcut, clear it, or restore the default.
