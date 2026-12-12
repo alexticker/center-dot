@@ -680,7 +680,9 @@ impl Painter<'_> {
             8.,
             8.,
         );
-        if c.x.abs() * 2 < current.width() && c.y.abs() * 2 < current.height() {
+        let on_screen = (-current.width() / 2..(current.width() + 1) / 2).contains(&c.x)
+            && (-current.height() / 2..(current.height() + 1) / 2).contains(&c.y);
+        if on_screen {
             fill_rounded_rect(self.rt, dot, 4., rgb(c.style.color));
             stroke_rounded_rect(self.rt, dot, 4., 1., rgb(0xeef0f3));
         }
@@ -700,10 +702,17 @@ impl Painter<'_> {
             self.slider(c, v, field, y);
         }
         self.label(
-            t(
-                "以物理像素为单位，正值向右或向下移动",
-                "Physical pixels. Positive values move right or down.",
-            ),
+            if on_screen {
+                t(
+                    "滑条 ±256 px，输入 ±9999 px。正值向右或向下移动",
+                    "Slider ±256 px. Type up to ±9999 px. Positive moves right or down.",
+                )
+            } else {
+                t(
+                    "准星已移出目标显示器，可重新居中",
+                    "Marker outside the selected display. Recenter to bring it back.",
+                )
+            },
             rect_f(LEFT, 434., 422., 32.),
             12.,
             self.pal.text_secondary,
