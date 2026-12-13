@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
+mod accessibility;
 mod autostart;
+mod uia;
 use center_dot::{config, mark};
 mod color;
 mod desktop;
@@ -206,6 +208,7 @@ impl App {
                     painter.settings(&self.cfg, &self.view, &self.screens)
                 }
             });
+        accessibility::publish(h, dpi, input, &self.cfg, &self.view, is_menu);
         if !is_menu && input.motion.active {
             let _ = self.frames.try_send(());
         }
@@ -574,6 +577,17 @@ impl App {
         }
         true
     }
+    fn reveal_hit(&mut self, hit: ui::Hit) {
+        if !hit.action.fixed() {
+            let height = self.viewport().1;
+            let top = self.view.clip_top(height) + 6.;
+            if hit.area.top < top {
+                self.scroll_to(self.view.scroll + hit.area.top - top);
+            } else if hit.area.bottom > height - 6. {
+                self.scroll_to(self.view.scroll + hit.area.bottom - height + 6.);
+            }
+        }
+    }
     fn key(&mut self, h: HWND, key: u32) -> bool {
         if h == self.main && self.edit_key(key) {
             repaint(h);
@@ -612,17 +626,8 @@ impl App {
                     .iter()
                     .find(|hit| Some(hit.action) == focus)
                     .copied();
-                if !menu
-                    && let Some(hit) = target
-                    && !hit.action.fixed()
-                {
-                    let height = self.viewport().1;
-                    let top = self.view.clip_top(height) + 6.;
-                    if hit.area.top < top {
-                        self.scroll_to(self.view.scroll + hit.area.top - top);
-                    } else if hit.area.bottom > height - 6. {
-                        self.scroll_to(self.view.scroll + hit.area.bottom - height + 6.);
-                    }
+                if !menu && let Some(hit) = target {
+                    self.reveal_hit(hit);
                 }
                 if let Some(a @ Action::Number(_)) = focus {
                     self.action(a);
@@ -671,6 +676,7 @@ impl App {
             return true;
         }
         match msg {
+            uia::ACTION => self.access(h),
             update::MESSAGE if h == self.main => {
                 if self.updates.receive(&mut self.view.update) {
                     unsafe {
@@ -683,7 +689,12 @@ impl App {
                 NIN_SELECT | KEY_SELECT => self.action(Action::Open),
                 WM_CONTEXTMENU => {
                     self.popup = Input::default();
-                    self.slide = popup::show(self.menu, self.main, point(w.0 as isize), self.palette.is_dark);
+                    self.slide = popup::show(
+                        self.menu,
+                        self.main,
+                        point(w.0 as isize),
+                        self.palette.is_dark,
+                    );
                 }
                 _ => {}
             },
@@ -811,6 +822,9 @@ fn pick_color(owner: HWND, target: ui::ColorTarget) {
 }
 
 unsafe extern "system" fn window_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(result) = uia::message(h, msg, w, l) {
+        return result;
+    }
     unsafe {
         match msg {
             WM_GETMINMAXINFO
