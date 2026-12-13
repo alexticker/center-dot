@@ -71,14 +71,16 @@ impl Banner {
         // Keep one raster per DPI and theme. Resizing only changes its destination.
         // Keep the illustration's aspect ratio even with the navigation
         // pane pinned open. The existing body viewport clips the right edge.
-        let art_width = height * 520. / render::HEIGHT;
-        let reserved = if ui.card_width() < 635. { 244. } else { 332. };
-        let visible = (width - reserved).clamp(0., art_width);
+        // Rasterize at the displayed pixel size. A scaled bitmap can round
+        // differently when a partial update changes the transform origin.
         let density = ui.scale.clamp(1., 3.);
         let size = (
-            (520. * density).round() as u32,
-            (render::HEIGHT * density).round() as u32,
+            (height * 520. / render::HEIGHT * density).round().max(1.) as u32,
+            (height * density).round().max(1.) as u32,
         );
+        let art_width = size.0 as f32 / density;
+        let reserved = if ui.card_width() < 635. { 244. } else { 332. };
+        let visible = (width - reserved).clamp(0., art_width);
         let dark = ui.pal.is_dark;
         if self
             .0
@@ -91,7 +93,7 @@ impl Banner {
             fill_rect(ui.rt, background, ui.pal.window_bg);
             return;
         };
-        let seam = ui.width - visible;
+        let seam = ((ui.width - visible) * density).round() / density;
         let sample = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
         unsafe {
             if seam > x {

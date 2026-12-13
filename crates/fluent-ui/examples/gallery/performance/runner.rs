@@ -421,6 +421,31 @@ mod tests {
     }
 
     #[test]
+    fn narrow_and_dark_directories_repaint_the_same_pixels_after_a_local_update() {
+        for (scale, dark, list) in [(100, true, false), (150, false, true), (225, false, false)] {
+            let mut f = Fixture::scene(Page::Home, (780, 518), scale, dark).unwrap();
+            f.gallery.list_mode = list;
+            f.gallery.expanded = Some(true);
+            f.draw(f.client, 0.).unwrap();
+            let expected = f.snapshot();
+            // The tile cuts through the illustration, tabs, title and card text.
+            let dirty = RECT {
+                left: 276 * scale as i32 / 100,
+                top: 120 * scale as i32 / 100,
+                right: 730 * scale as i32 / 100,
+                bottom: 458 * scale as i32 / 100,
+            };
+            f.draw(dirty, 0.).unwrap();
+            let actual = f.snapshot();
+            assert!(
+                actual == expected,
+                "scale {scale} list {list}, first difference at pixel {:?}",
+                actual.iter().zip(&expected).position(|(a, b)| a != b)
+            );
+        }
+    }
+
+    #[test]
     fn percentiles_use_nearest_rank() {
         let mut times: Vec<_> = (1..=101).rev().map(f64::from).collect();
         let report = summarize(&mut times, 10.);
