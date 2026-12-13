@@ -67,6 +67,7 @@ On first launch, the marker is a 4 px green dot with a 1 px black outline at ful
 - **Pixel positioning.** Each slider covers ±256 physical pixels. Type up to ±9999 px on either axis for larger offsets. The thumb stays at the nearest end when the value exceeds the slider range. Positive values move right or down. Use **Recenter** to bring the marker back if it moves off the selected display.
 - **Global shortcut.** Press **Ctrl + Alt + F8** to show or hide the marker. In **General**, record a different shortcut, clear it, or restore the default.
 - **Windows 11 integration.** Mica settings, system accent colors, light and dark themes, and animations that respect Windows accessibility preferences. Launch at sign-in is optional.
+- **Accessibility.** Windows UI Automation exposes settings and tray menu controls to screen readers and automation tools. Use **Tab** or **Shift + Tab** to move between controls and the arrow keys to adjust sliders.
 - **Built-in updates.** Check for stable releases on GitHub at startup or on demand. **Update and restart** verifies the download size and SHA-256 checksum before replacing the executable.
 
 ## Download
