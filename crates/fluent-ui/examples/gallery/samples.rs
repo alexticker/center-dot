@@ -79,6 +79,7 @@ pub(super) struct Demo {
     parts: [bool; 2],
     check_selection: Option<Signal<[bool; 2]>>,
     selected: usize,
+    applied: Option<usize>,
     expanded: bool,
     dismissed: bool,
     value: i32,
@@ -103,6 +104,7 @@ impl Default for Demo {
             parts: [true, false],
             check_selection: None,
             selected: 0,
+            applied: None,
             expanded: true,
             dismissed: false,
             value: 45,
@@ -127,7 +129,7 @@ impl Demo {
         self.page = Some(index);
         match SAMPLES[index].kind {
             Example::InfoBadge => self.count = 3,
-            Example::HyperlinkButton => self.checked = false,
+            Example::HyperlinkButton | Example::ToggleButton => self.checked = false,
             Example::ComboBox | Example::Segmented => self.selected = 1,
             Example::RatingControl | Example::BreadcrumbBar => self.selected = 2,
             _ => {}
@@ -274,6 +276,7 @@ impl Demo {
 
     fn activate(&mut self, c: Command) {
         use Command::*;
+        let kind = self.page.map(|i| SAMPLES[i].kind);
         if c != Field {
             self.finish_number(true);
         }
@@ -289,6 +292,7 @@ impl Demo {
                     self.copied = Some(source::copy(SAMPLES[i].code));
                 }
             }
+            Add if kind == Some(Example::SplitButton) => self.applied = Some(self.selected),
             Add | Reset => {
                 let update = |n: &mut u32| *n = if c == Add { n.saturating_add(1) } else { 0 };
                 if let Some(clicks) = &self.clicks {
@@ -305,8 +309,13 @@ impl Demo {
             {
                 self.parts = [self.parts != [true, true]; 2]
             }
+            Toggle if kind == Some(Example::ToggleButton) && self.dismissed => {}
             Toggle => self.checked = !self.checked,
             Part(i) => self.parts[i] = !self.parts[i],
+            Choice(i) if kind == Some(Example::CommandBar) => self.applied = Some(i),
+            Choice(i)
+                if matches!(kind, Some(Example::DropDownButton | Example::SplitButton))
+                    && i >= 3 => {}
             Choice(i) => {
                 self.selected = i;
                 self.dismissed = false;
@@ -416,6 +425,42 @@ mod tests {
             ctrl: false,
             shift: false,
         }
+    }
+
+    #[test]
+    fn command_samples_keep_their_indexes_and_only_commit_explicit_actions() {
+        let mut demo = Demo::default();
+        for (i, kind) in [
+            Example::ToggleButton,
+            Example::DropDownButton,
+            Example::SplitButton,
+            Example::CommandBar,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(page(kind), 24 + i);
+        }
+        demo.select_page(24);
+        demo.event(Event::Activate(Act(Toggle)));
+        assert!(demo.checked);
+        demo.event(Event::Activate(Act(Dismiss)));
+        demo.event(Event::Activate(Act(Toggle)));
+        assert!(demo.checked);
+        demo.select_page(25);
+        demo.event(Event::Activate(Act(Choice(2))));
+        demo.event(Event::Activate(Act(Choice(3))));
+        assert_eq!(demo.selected, 2);
+        demo.select_page(26);
+        demo.event(Event::Activate(Act(Choice(1))));
+        assert!(demo.applied.is_none());
+        demo.event(Event::Activate(Act(Add)));
+        demo.event(Event::Activate(Act(Choice(2))));
+        assert_eq!(demo.applied, Some(1));
+        demo.select_page(27);
+        assert!(demo.applied.is_none());
+        demo.event(Event::Activate(Act(Choice(4))));
+        assert_eq!(demo.applied, Some(4));
     }
 
     #[test]

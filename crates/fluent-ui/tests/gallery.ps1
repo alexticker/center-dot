@@ -104,6 +104,34 @@ function Open-Page([string]$Page) {
     (Get-ActionPattern "Page($Page)" 'SelectionItem').Select()
     Wait-Selected "Page($Page)"
 }
+function Assert-CommandSample([string]$Name) {
+    switch ($Name) {
+        'ToggleButton' {
+            (Get-ActionPattern 'Demo(Toggle)' 'Toggle').Toggle()
+            Wait-Gallery 'pin toggle' { (Find-GalleryItem 'Demo(Result)').Current.Name -eq 'Status: Pinned' }
+            (Get-ActionPattern 'Demo(Dismiss)' 'Toggle').Toggle()
+            Wait-Gallery 'disabled pin action' {
+                $pin = Find-GalleryItem 'Demo(Toggle)'
+                $pin -and !$pin.Current.IsEnabled
+            }
+            return
+        }
+        'DropDownButton' { $choice = 2; $expected = 'Sort by: Size' }
+        'SplitButton' { $choice = 1; $expected = 'Applied color: Success' }
+        'CommandBar' { $choice = 4; $expected = 'Last command: Share' }
+        default { return }
+    }
+    $trigger = Get-ActionPattern 'Demo(Menu)' 'ExpandCollapse'
+    $trigger.Expand()
+    if ($Name -eq 'DropDownButton' -and (Get-ItemById 'Demo(Choice(3))').Current.IsEnabled) {
+        throw 'Disabled sort option enabled'
+    }
+    (Get-ActionPattern "Demo(Choice($choice))" 'Invoke').Invoke()
+    Wait-Gallery 'menu dismissed' { $trigger.Current.ExpandCollapseState -eq 'Collapsed' }
+    if ($Name -eq 'SplitButton') { (Get-ActionPattern 'Demo(Add)' 'Invoke').Invoke() }
+    Wait-Gallery $expected { (Find-GalleryItem 'Demo(Result)').Current.Name -eq $expected }
+}
+
 function Assert-FolderTree {
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
     $branch = Get-ItemById 'Extra(Folder(0))'
@@ -252,11 +280,13 @@ try {
     Open-Page 'All'
     $links=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
         ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '^Open\(\d+\)$' }
-    if ($links.Count -lt 24) {throw 'Missing control pages'}
+    if ($links.Count -lt 28) {throw 'Missing control pages'}
     if ($AllSamples) {
-        foreach ($id in $links) {
+        $commands = 24..27 | ForEach-Object { "Open($_)" }
+        foreach ($id in $commands + @($links | Where-Object { $_ -notin $commands })) {
             $name = (Get-ItemById $id).Current.Name
             (Get-ActionPattern $id 'Invoke').Invoke()
+            Assert-CommandSample $name
             (Get-ActionPattern 'Demo(Source)' 'ExpandCollapse').Expand()
             if ((Get-ItemById 'Demo(Code)').Current.Name -notlike 'fn example(*') {throw "Missing code for $name"}
             # WM_APPCOMMAND with APPCOMMAND_BROWSER_BACKWARD from a mouse.

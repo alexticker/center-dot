@@ -5,7 +5,7 @@ use super::{
     Demo, Example, Kind, PERCENT, TOP, View,
 };
 use fluent_ui::{
-    SettingsCard, ToggleLabels,
+    CommandItem as Item, SettingsCard, ToggleLabels,
     collections::TreeItem,
     draw::{draw_fluent_icon, fill_rect, rect_f},
     feedback::{Badge, InfoBar, Progress, Severity},
@@ -124,6 +124,91 @@ impl Demo {
         let area = rect_f(x, TOP + 32., w, 32.);
         let mini = |width| rect_f(x, area.top, width, 32.);
         match kind {
+            ToggleButton => {
+                ui.command_toggle(
+                    rect_f(x, TOP + 24., 120., 32.),
+                    Item::new("Pin", Act(Toggle))
+                        .icon("\u{E718}")
+                        .enabled(!self.dismissed),
+                    self.checked,
+                );
+                ui.checkbox(
+                    rect_f(x, TOP + 68., 188., 32.),
+                    "Disable button",
+                    Act(Dismiss),
+                    self.dismissed,
+                );
+                result(
+                    ui,
+                    TOP,
+                    128.,
+                    "Status",
+                    if self.checked { "Pinned" } else { "Unpinned" },
+                );
+            }
+            DropDownButton => {
+                let items = [
+                    Item::new("Name", Act(Choice(0))),
+                    Item::new("Date modified", Act(Choice(1))),
+                    Item::new("Size", Act(Choice(2))),
+                    Item::new("Relevance", Act(Choice(3))).enabled(false),
+                ];
+                ui.drop_down_button(
+                    mini(144.),
+                    Item::new("Sort by", Act(Menu)).icon("\u{E8CB}"),
+                    &items,
+                );
+                result(ui, TOP, 96., "Sort by", items[self.selected].label);
+            }
+            SplitButton => {
+                let choices = [
+                    Item::new("Accent", Act(Choice(0))),
+                    Item::new("Success", Act(Choice(1))),
+                    Item::new("Warning", Act(Choice(2))),
+                ];
+                let label = ["Apply accent", "Apply success", "Apply warning"][self.selected];
+                ui.split_button(
+                    mini(176.),
+                    Item::new(label, Act(Add)).icon("\u{E790}"),
+                    Item::new("Choose color", Act(Menu)),
+                    &choices,
+                );
+                let name = self.applied.map_or("None", |i| choices[i].label);
+                result(ui, TOP, 96., "Applied color", name);
+                if let Some(i) = self.applied {
+                    draw_fluent_icon(
+                        ui.rt,
+                        ui.dw,
+                        "\u{EA3B}",
+                        rect_f(ui.right() - 44., TOP + 46., 24., 24.),
+                        16.,
+                        [ui.pal.accent, ui.pal.success, ui.pal.caution][i],
+                    );
+                }
+            }
+            CommandBar => {
+                let commands = [
+                    Item::new("New", Act(Choice(0))).icon("\u{E710}"),
+                    Item::new("Open", Act(Choice(1))).icon("\u{E8E5}"),
+                    Item::new("Save", Act(Choice(2))).icon("\u{E74E}"),
+                    Item::new("Print", Act(Choice(3))).icon("\u{E749}"),
+                    Item::new("Share", Act(Choice(4))).icon("\u{E72D}"),
+                    Item::new("Details", Act(Choice(5))).icon("\u{E946}"),
+                ];
+                let r = rect_f(x, TOP + 28., (ui.right() - x - 189.).clamp(0., 316.), 56.);
+                ui.command_bar(
+                    r,
+                    "File",
+                    &commands[..4],
+                    Item::new("More commands", Act(Menu)),
+                    &commands[4..],
+                );
+                let label = self
+                    .applied
+                    .and_then(|i| commands.get(i))
+                    .map_or("None", |item| item.label);
+                result(ui, TOP, 112., "Last command", label);
+            }
             Button => {
                 let clicks = self
                     .clicks

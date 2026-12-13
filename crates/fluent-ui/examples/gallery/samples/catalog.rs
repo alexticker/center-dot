@@ -27,6 +27,10 @@ pub(super) enum Example {
     SettingsExpander,
     Segmented,
     SearchBox,
+    ToggleButton,
+    DropDownButton,
+    SplitButton,
+    CommandBar,
 }
 
 macro_rules! sample {
@@ -424,5 +428,81 @@ pub(super) const ITEMS: &[Sample] = &[
     let state = SearchBox::default();
     let r = rect_f(ui.left, 0., 240., 32.);
     ui.search_box(r, 1, 2, "Find a folder", &state);"#,
+    ),
+    sample!(
+        ToggleButton,
+        Basic,
+        "\u{E718}",
+        "Keeps a button pressed until toggled off.",
+        "Pin and unpin an item",
+        128.,
+        r#"    use fluent_ui::{CommandItem, draw::rect_f};
+
+    let pinned = false;
+    let disabled = false;
+    let button = CommandItem::new("Pin", 1)
+        .icon("\u{E718}").enabled(!disabled);
+    let r = rect_f(ui.left, 0., 120., 32.);
+    ui.command_toggle(r, button, pinned);
+    let r = rect_f(ui.left, 44., 188., 32.);
+    ui.checkbox(r, "Disable button", 2, disabled);"#,
+    ),
+    sample!(
+        DropDownButton,
+        Basic,
+        "\u{E8CB}",
+        "Opens a menu of related commands.",
+        "Choose a sort order",
+        96.,
+        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
+    let r = rect_f(ui.left, 0., 144., 32.);
+    let sort = Item::new("Sort by", 1).icon("\u{E8CB}");
+    ui.drop_down_button(r, sort, &[
+        Item::new("Name", 2),
+        Item::new("Date modified", 3),
+        Item::new("Size", 4),
+        Item::new("Relevance", 5).enabled(false),
+    ]);"#,
+    ),
+    sample!(
+        SplitButton,
+        Basic,
+        "\u{E790}",
+        "Pairs a primary action with a menu.",
+        "Choose a color, then apply it",
+        96.,
+        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
+    let r = rect_f(ui.left, 0., 176., 32.);
+    let choices = [
+        Item::new("Accent", 3),
+        Item::new("Success", 4),
+        Item::new("Warning", 5),
+    ];
+    ui.split_button(r,
+        Item::new("Apply accent", 1).icon("\u{E790}"),
+        Item::new("Choose color", 2),
+        &choices,
+    );"#,
+    ),
+    sample!(
+        CommandBar,
+        Basic,
+        "\u{E712}",
+        "Moves extra actions into an overflow menu.",
+        "A file toolbar that adapts to the available width",
+        112.,
+        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
+    let r = rect_f(ui.left, 0., ui.card_width(), 56.);
+    let actions = [
+        Item::new("New", 1).icon("\u{E710}"),
+        Item::new("Open", 2).icon("\u{E8E5}"),
+        Item::new("Save", 3).icon("\u{E74E}"),
+        Item::new("Print", 4).icon("\u{E749}"),
+    ];
+    let more = Item::new("More commands", 5);
+    ui.command_bar(r, "File", &actions, more, &[
+        Item::new("Share", 6).icon("\u{E72D}"),
+        Item::new("Details", 7).icon("\u{E946}"),
+    ]);"#,
     ),
 ];
