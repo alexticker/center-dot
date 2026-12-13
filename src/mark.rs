@@ -31,22 +31,27 @@ fn distance(style: &Style, x: f32, y: f32) -> f32 {
 
 impl Bitmap {
     // Match each display axis's parity so the bitmap and screen centers coincide.
-    pub fn render(style: &Style, screen_w: i32, screen_h: i32) -> Self {
+    pub fn dimensions(style: &Style, screen_w: i32, screen_h: i32) -> (i32, i32) {
         let cross = &style.cross;
-        let dot = style.shape == Shape::Cross && cross.dot;
-        let dot_radius = if dot { cross.diameter as f32 / 2. } else { 0. };
-        let dot_color = cross.dot_color.unwrap_or(style.color);
         let diameter = if style.shape == Shape::Cross {
             (cross.arm * 2 + cross.gap)
                 .max(cross.thickness)
-                .max(if dot { cross.diameter } else { 0 })
+                .max(if cross.dot { cross.diameter } else { 0 })
         } else {
             style.size
         };
         let outline = style.border();
         let base = (diameter + 1) / 2 * 2 + 2 * (outline + 1);
-        let width = base + (screen_w & 1);
-        let height = base + (screen_h & 1);
+        (base + (screen_w & 1), base + (screen_h & 1))
+    }
+
+    pub fn render(style: &Style, screen_w: i32, screen_h: i32) -> Self {
+        let (width, height) = Self::dimensions(style, screen_w, screen_h);
+        let outline = style.border();
+        let cross = &style.cross;
+        let dot = style.shape == Shape::Cross && cross.dot;
+        let dot_radius = if dot { cross.diameter as f32 / 2. } else { 0. };
+        let dot_color = cross.dot_color.unwrap_or(style.color);
         let mut pixels = Vec::with_capacity((width * height) as usize);
         for y in 0..height {
             for x in 0..width {
