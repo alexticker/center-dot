@@ -1,0 +1,172 @@
+//! Logical viewport metrics, paint passes and theme-dependent window resources.
+use super::{App, accessibility, repaint};
+use crate::{
+    icon,
+    ui::{self, MENU, Painter},
+};
+use center_dot::config;
+use fluent_ui::{Ui, draw::apply_win11_backdrop, motion, theme};
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, RECT, WPARAM},
+    Graphics::Gdi::HDC,
+    UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::{
+            DestroyIcon, GetClientRect, ICON_BIG, ICON_SMALL, SM_CXSMICON, SendMessageW, WM_SETICON,
+        },
+    },
+};
+
+pub(super) fn palette(mode: config::ThemeMode) -> theme::ThemePalette {
+    use config::ThemeMode::*;
+    theme::current_palette(match mode {
+        System => !theme::system_apps_light_theme(),
+        Dark => true,
+        Light => false,
+    })
+}
+
+pub(super) fn dip(hwnd: HWND) -> u32 {
+    unsafe { GetDpiForWindow(hwnd).max(96) }
+}
+
+fn client(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+    }
+    r
+}
+
+impl App {
+    pub(super) fn draw_dpi(&self, h: HWND) -> u32 {
+        let r = client(h);
+        if h == self.menu {
+            return dip(h)
+                .min(((r.right * 96 + MENU.width / 2) / MENU.width).max(1) as u32)
+                .min(((r.bottom * 96 + MENU.height / 2) / MENU.height).max(1) as u32);
+        }
+        // Only scale down on displays too narrow for the minimum layout.
+        dip(h).min(((r.right * 96 + ui::MIN_WIDTH / 2) / ui::MIN_WIDTH).max(1) as u32)
+    }
+
+    pub(super) fn viewport(&self) -> (f32, f32) {
+        let r = client(self.main);
+        let scale = self.draw_dpi(self.main) as f32 / 96.;
+        (r.right as f32 / scale, r.bottom as f32 / scale)
+    }
+
+    pub(super) fn resize(&mut self) {
+        self.user.mouse_leave();
+        repaint(self.main);
+    }
+
+    pub(super) fn scroll_to(&mut self, offset: f32) {
+        let (width, height) = self.viewport();
+        let bar = self.view.scrollbar(&self.cfg, height, width);
+        self.view.scroll = offset.clamp(0., bar.limit);
+        self.user.mouse_leave();
+        repaint(self.main);
+    }
+
+    pub(super) fn paint(&mut self, h: HWND, dc: HDC, dirty: RECT) {
+        let r = client(h);
+        if r.right < 1 || r.bottom < 1 {
+            return;
+        }
+        let is_menu = h == self.menu;
+        let dpi = self.draw_dpi(h);
+        if !is_menu {
+            let height = r.bottom as f32 * 96. / dpi as f32;
+            self.view.scroll = self.view.scroll.min(
+                self.view
+                    .scrollbar(&self.cfg, height, r.right as f32 * 96. / dpi as f32)
+                    .limit,
+            );
+        }
+        let input = if is_menu {
+            &mut self.popup
+        } else {
+            &mut self.user
+        };
+        let p = &self.palette;
+        self.canvas
+            .set_locale(if self.cfg.english { "en-US" } else { "zh-CN" });
+        self.canvas.render_region(
+            dc,
+            (r.right, r.bottom),
+            dpi,
+            (p.high_contrast || !self.backdrop).then_some(p.window_bg),
+            dirty,
+            |rt, dw, _, width, height| {
+                input.begin_paint(h, dpi, dirty);
+                let mut ui = Ui {
+                    left: ui::LEFT,
+                    padding: 24.,
+                    rt,
+                    dw,
+                    pal: p,
+                    input,
+                    width,
+                    height,
+                    scale: dpi as f32 / 96.,
+                };
+                let mut painter = Painter { ui: &mut ui };
+                if is_menu {
+                    painter.menu(&self.cfg, &self.view)
+                } else {
+                    painter.settings(&self.cfg, &self.view, &self.screens)
+                }
+            },
+        );
+        accessibility::publish(h, dpi, input, &self.cfg);
+        if !is_menu {
+            input.schedule_frame(&self.frames);
+            self.ime.set_caret(h, input.text_caret());
+        }
+    }
+
+    pub(super) fn theme(&mut self) {
+        self.user.motion.enabled = motion::enabled();
+        self.palette = palette(self.cfg.theme);
+        self.backdrop = apply_win11_backdrop(self.main, self.palette.is_dark, false);
+        apply_win11_backdrop(self.menu, self.palette.is_dark, true);
+        self.refresh_icon();
+        repaint(self.main);
+        repaint(self.menu);
+    }
+
+    pub(super) fn refresh_icon(&mut self) {
+        let dpi = dip(self.main);
+        let small = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, dpi) }.clamp(16, 64);
+        let task = ((24 * dpi + 48) / 96) as i32;
+        for (kind, px, light, slot) in [
+            (
+                ICON_SMALL,
+                small,
+                !self.palette.is_dark,
+                &mut self.caption_icon,
+            ),
+            (
+                ICON_BIG,
+                task,
+                theme::system_taskbar_light_theme(),
+                &mut self.task_icon,
+            ),
+        ] {
+            if let Ok(icon) = icon::load(px, light, true) {
+                unsafe {
+                    SendMessageW(
+                        self.main,
+                        WM_SETICON,
+                        Some(WPARAM(kind as usize)),
+                        Some(LPARAM(icon.0 as isize)),
+                    );
+                    if let Some(old) = slot.replace(icon) {
+                        let _ = DestroyIcon(old);
+                    }
+                }
+            }
+        }
+    }
+}

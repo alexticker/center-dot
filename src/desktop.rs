@@ -1,4 +1,5 @@
-use crate::{config::Config, icon, mark::Bitmap, theme::system_taskbar_light_theme};
+use crate::{config::Config, icon, mark::Bitmap};
+use fluent_ui::theme::system_taskbar_light_theme;
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -73,18 +74,6 @@ pub fn selected<'a>(monitors: &'a [Screen], cfg: &Config) -> &'a Screen {
         .iter()
         .find(|m| m.name == cfg.monitor)
         .unwrap_or(&monitors[0])
-}
-
-pub fn workarea(point: POINT) -> (RECT, u32) {
-    unsafe {
-        let mon = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let _ = GetMonitorInfoW(mon, &mut info);
-        (info.rcWork, crate::draw::monitor_dpi(mon))
-    }
 }
 
 pub fn overlay(hwnd: HWND, screen: &Screen, cfg: &Config, visible: bool) -> Result<()> {

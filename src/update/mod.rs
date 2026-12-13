@@ -194,7 +194,7 @@ impl Updates {
             .spawn(move || {
                 let emit = |event| {
                     if tx.send(event).is_ok() {
-                        crate::notify(HWND(raw as _), MESSAGE, 0)
+                        crate::app::notify(HWND(raw as _), MESSAGE, 0)
                     }
                 };
                 let result = if let Some(pkg) = package {
