@@ -3,9 +3,14 @@
 mod buttons;
 pub mod collections;
 pub(crate) mod combo;
+pub(crate) mod menu;
 pub mod navigation;
+pub mod settings;
+pub mod text;
+mod toggle;
 
 pub use buttons::{ButtonContent, ShortcutButtons};
+pub use toggle::ToggleLabels;
 
 pub(crate) fn flag(value: bool) -> f32 {
     if value { 1. } else { 0. }

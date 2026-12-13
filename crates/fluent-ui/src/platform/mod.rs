@@ -6,6 +6,7 @@ pub mod dialog;
 pub mod ime;
 mod pointer;
 pub(crate) use pointer::NativeCapture;
+pub mod popup;
 pub mod uia;
 pub(crate) mod wake;
 
