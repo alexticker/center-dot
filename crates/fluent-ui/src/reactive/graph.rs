@@ -1,0 +1,264 @@
+//! Push invalidation to reachable effects, pull memo results on demand.
+//! Graph edges are weak in both directions. Only a scope owns jobs.
+use super::{Effect, Runtime, Scheduler, Scope};
+use crate::damage::{Damage, PaintRegion};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+};
+
+thread_local! {
+    // A callback can synchronously enter another window's runtime. Only the
+    // innermost runtime may collect dependencies until that callback returns.
+    // This is an identity token only. The runtime is borrowed for the call.
+    static ACTIVE: Cell<*const Scheduler> = const { Cell::new(std::ptr::null()) };
+}
+
+/// Restore the previous frame even if user code unwinds.
+pub(super) fn during<T, R>(slot: &Cell<T>, value: T, f: impl FnOnce() -> R) -> R {
+    struct Restore<'a, T>(&'a Cell<T>, Cell<T>);
+    impl<T> Drop for Restore<'_, T> {
+        fn drop(&mut self) {
+            self.0.swap(&self.1);
+        }
+    }
+    let _guard = Restore(slot, Cell::new(slot.replace(value)));
+    f()
+}
+
+#[derive(Default)]
+pub(super) struct Source {
+    pub(super) version: Cell<u64>,
+    producer: RefCell<Weak<Job>>,
+    pub(super) observers: RefCell<BTreeMap<u64, Weak<Job>>>,
+}
+
+// True when a flush delivered a change to the consumer.
+type Callback = Box<dyn FnMut() -> bool>;
+pub(super) type Jobs = RefCell<BTreeMap<u64, Rc<Job>>>;
+
+pub(super) struct Job {
+    id: u64,
+    owner: Weak<Jobs>,
+    callback: Cell<Option<Callback>>,
+    output: Option<Weak<Source>>,
+    region: std::cell::OnceCell<PaintRegion>,
+    inputs: RefCell<Vec<(Weak<Source>, u64)>>,
+    pending: Cell<bool>,
+    running: Cell<bool>,
+    runs: Cell<(u64, u16)>,
+    stopped: Cell<bool>,
+}
+
+impl Effect {
+    /// A retained leaf with fixed layout can limit the native wake region.
+    pub(crate) fn in_region(&self, region: PaintRegion) {
+        if let Some(job) = self.0.upgrade() {
+            let _ = job.region.set(region);
+        }
+    }
+}
+
+impl Job {
+    fn unlink(&self) {
+        for (src, _) in self.inputs.borrow_mut().drain(..) {
+            if let Some(src) = src.upgrade() {
+                src.observers.borrow_mut().remove(&self.id);
+            }
+        }
+    }
+
+    pub(super) fn stop(&self) {
+        if !self.stopped.replace(true) {
+            self.unlink();
+            if let Some(jobs) = self.owner.upgrade() {
+                jobs.borrow_mut().remove(&self.id);
+            }
+            self.callback.take();
+        }
+    }
+
+    // Refresh inputs without holding a borrow while a computation runs.
+    fn changed(&self, rt: &Runtime) -> bool {
+        let mut index = 0;
+        loop {
+            let input = self.inputs.borrow().get(index).cloned();
+            let Some((source, version)) = input else {
+                return false;
+            };
+            if let Some(src) = source.upgrade() {
+                rt.refresh_source(&src);
+                if src.version.get() != version {
+                    return true;
+                }
+            }
+            index += 1;
+        }
+    }
+}
+
+impl Scope {
+    pub(super) fn start(&self, output: Option<&Rc<Source>>, callback: Callback) -> Effect {
+        assert!(!self.disposed.get(), "scope already disposed");
+        let rt = &self.runtime;
+        let id = rt.0.next.get();
+        rt.0.next.set(id + 1);
+        let jobs = self.jobs.get_or_init(Rc::default);
+        let job = Rc::new(Job {
+            id,
+            owner: Rc::downgrade(jobs),
+            callback: Cell::new(Some(callback)),
+            output: output.map(Rc::downgrade),
+            region: Default::default(),
+            inputs: RefCell::default(),
+            pending: Cell::default(),
+            running: Cell::default(),
+            runs: Cell::default(),
+            stopped: Cell::default(),
+        });
+        let weak = Rc::downgrade(&job);
+        if let Some(source) = output {
+            source.producer.replace(weak.clone());
+        }
+        jobs.borrow_mut().insert(id, job.clone());
+        rt.batch(|| rt.run(&job));
+        Effect(weak)
+    }
+}
+
+impl Runtime {
+    pub(super) fn observe<R>(&self, job: Option<Rc<Job>>, f: impl FnOnce() -> R) -> R {
+        ACTIVE.with(|active| {
+            during(active, Rc::as_ptr(&self.0), || {
+                during(&self.0.observer, job, f)
+            })
+        })
+    }
+
+    pub(super) fn track(&self, src: &Rc<Source>) {
+        if ACTIVE.get() != Rc::as_ptr(&self.0) {
+            return;
+        }
+        let observer = self.0.observer.take();
+        if let Some(job) = &observer
+            && !job.stopped.get()
+            && src
+                .observers
+                .borrow_mut()
+                .insert(job.id, Rc::downgrade(job))
+                .is_none()
+        {
+            job.inputs
+                .borrow_mut()
+                .push((Rc::downgrade(src), src.version.get()));
+        }
+        self.0.observer.set(observer);
+    }
+
+    fn mark(&self, src: &Source) {
+        for weak in src.observers.borrow().values() {
+            let Some(job) = weak.upgrade() else {
+                continue;
+            };
+            if job.pending.replace(true) {
+                continue;
+            }
+            if let Some(output) = &job.output {
+                if let Some(output) = output.upgrade() {
+                    self.mark(&output);
+                }
+            } else {
+                self.0.queue.borrow_mut().push_back(weak.clone());
+            }
+        }
+    }
+
+    pub(super) fn notify(&self, src: &Source) {
+        self.mark(src);
+        self.flush();
+    }
+
+    pub(super) fn refresh_source(&self, src: &Source) {
+        let producer = src.producer.borrow().upgrade();
+        if let Some(job) = producer {
+            assert!(!job.running.get(), "circular memo");
+            self.refresh(&job);
+        }
+    }
+
+    fn refresh(&self, job: &Rc<Job>) -> bool {
+        job.pending.replace(false) && !job.stopped.get() && job.changed(self) && self.run(job)
+    }
+
+    fn run(&self, job: &Rc<Job>) -> bool {
+        if job.stopped.get() {
+            return false;
+        }
+        // Never borrow the callback across user code. It can even dispose
+        // this job. If it panics, remove its partial dependency set.
+        struct CancelUnfinished<'a>(&'a Job);
+        impl Drop for CancelUnfinished<'_> {
+            fn drop(&mut self) {
+                if self.0.running.replace(false) {
+                    self.0.stop();
+                }
+            }
+        }
+
+        let mut call = job.callback.take().expect("recursive computation");
+        job.unlink();
+        job.running.set(true);
+        let _guard = CancelUnfinished(job);
+        let delivered = self.observe(Some(job.clone()), &mut call);
+        job.running.set(false);
+        if job.stopped.get() {
+            return false;
+        }
+        job.callback.set(Some(call));
+        delivered
+    }
+
+    pub(super) fn flush(&self) {
+        if self.0.deferred.get() || self.0.queue.borrow().is_empty() || std::thread::panicking() {
+            return;
+        }
+        let turn = self.0.turn.get().wrapping_add(1);
+        self.0.turn.set(turn);
+        let damage = during(&self.0.deferred, true, || {
+            let mut damage = Damage::Empty;
+            loop {
+                let next = self.0.queue.borrow_mut().pop_front();
+                let Some(weak) = next else {
+                    break;
+                };
+                if let Some(job) = weak.upgrade() {
+                    // Limit repeated runs of a single effect, not the size
+                    // of the UI. A stopped loop cannot poison the next turn.
+                    let (previous, count) = job.runs.get();
+                    let count = if previous == turn { count + 1 } else { 1 };
+                    if count > 10_000 {
+                        job.stop();
+                        panic!("reactive feedback loop");
+                    }
+                    job.runs.set((turn, count));
+                    if self.refresh(&job) {
+                        damage.include(job.region.get().map_or(Damage::Full, PaintRegion::damage));
+                    }
+                }
+            }
+            damage
+        });
+        self.wake(damage);
+    }
+
+    pub(crate) fn wake(&self, damage: Damage) {
+        if damage != Damage::Empty && !self.0.waking.get() {
+            // The host may detach itself or dispatch more work synchronously.
+            let wake = self.0.waker.borrow().clone();
+            if let Some(wake) = wake {
+                during(&self.0.waking, true, || self.untrack(|| wake(damage)));
+            }
+        }
+    }
+}

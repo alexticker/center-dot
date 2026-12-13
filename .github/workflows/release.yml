@@ -29,7 +29,8 @@ jobs:
       - name: Require a stable tag matching Cargo.toml
         shell: pwsh
         run: |
-          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'center-dot').version
           if ($env:GITHUB_REF_NAME -cne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Expected a stable release tagged v$version"
           }
@@ -39,8 +40,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           rustup target add $env:TARGET
-          cargo test --release --locked --target $env:TARGET
-          cargo build --release --locked --target $env:TARGET
+          cargo test --workspace --release --locked --target $env:TARGET
+          cargo build --package center-dot --release --locked --target $env:TARGET
           Copy-Item -LiteralPath "target/$env:TARGET/release/center-dot.exe" -Destination "center-dot-$env:ARCH.exe"
       - uses: actions/upload-artifact@v4
         with:
