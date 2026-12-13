@@ -1,6 +1,7 @@
 //! Benchmarks are opt-in. The measured Gallery has its own palette, model,
 //! signal graph and memory DC. The visible window only receives completed rows.
 mod runner;
+mod table;
 
 use super::{Action, Gallery, View};
 use fluent_ui::{draw::*, feedback::Progress, uia::Kind, window::Context};
@@ -10,7 +11,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING;
 
 struct Job {
     receiver: mpsc::Receiver<Outcome<Measurement>>,
@@ -36,7 +36,7 @@ pub(super) struct Performance {
 }
 
 impl Performance {
-    pub(super) const HEIGHT: f32 = 568.;
+    pub(super) const HEIGHT: f32 = table::BOTTOM + 16.;
 
     pub(super) fn scale(&mut self, i: usize) {
         if self.job.is_none() && i < SCALES.len() {
@@ -199,92 +199,42 @@ impl Performance {
                 Progress::Percent((rows.len() * 100 / CASES.len()) as u8),
             );
         }
-        let top = 218.;
-        let row_h = 36.;
-        let panel = rect_f(x, top, width, row_h * (CASES.len() + 1) as f32);
-        draw_fluent_card(ui.rt, panel, 0., false, pal);
-        let col = ((width - 207.) / 3.).clamp(80., 142.);
-        let number = |y: f32, i: usize, text: &str, header: bool| {
-            let r = rect_f(right - 16. - col * (3 - i) as f32, y, col, row_h);
-            draw_text(
-                ui.rt,
-                ui.dw,
-                text,
-                r,
-                if header { 12. } else { 14. },
-                if header {
-                    WEIGHT_SEMIBOLD
-                } else {
-                    WEIGHT_NORMAL
-                },
-                if header {
-                    pal.text_secondary
-                } else {
-                    pal.text_primary
-                },
-                DWRITE_TEXT_ALIGNMENT_TRAILING,
-            );
-        };
-        let name = |y| rect_f(x + 16., y, width - 38. - 3. * col, row_h);
-        draw_text(
-            ui.rt,
-            ui.dw,
-            "Scenario",
-            name(top),
-            12.,
-            WEIGHT_SEMIBOLD,
-            pal.text_secondary,
-            ALIGN_LEFT,
-        );
-        for (i, heading) in ["Median (ms)", "P95 (ms)", "Area"].iter().enumerate() {
-            number(top, i, heading, true);
-        }
-        for (index, case) in CASES.iter().enumerate() {
-            let y = top + (index + 1) as f32 * row_h;
-            fill_rect(ui.rt, rect_f(x + 16., y, width - 32., 1.), pal.card_border);
-            ui.label(case.title(), name(y), 14., pal.text_primary);
-            let values = rows.get(index).map(|m| {
-                [
-                    format!("{:.3}", m.median_ms),
-                    format!("{:.3}", m.p95_ms),
-                    format!("{:.2}%", m.area_pct),
-                ]
-            });
-            for i in 0..3 {
-                number(y, i, values.as_ref().map_or("—", |v| v[i].as_str()), false);
-            }
-            let area = rect_f(x, y, width, row_h);
-            ui.input.passive(area, Action::BenchRow(index), || {
-                let name = match values {
-                    Some([median, p95, area]) => format!(
-                        "{}, median {median} ms, P95 {p95} ms, repainted {area}",
-                        case.title()
-                    ),
-                    None => format!("{}, no result", case.title()),
-                };
-                (name, Kind::Label)
-            });
-        }
-        for (index, line) in [
-            "Area is the percentage of the frame repainted.",
-            "Offscreen Direct2D timing excludes desktop composition and UI Automation.",
-        ]
-        .iter()
-        .enumerate()
-        {
-            ui.label(
-                line,
-                rect_f(x, panel.bottom + 8. + index as f32 * 21., width, 21.),
-                12.,
-                pal.text_secondary,
-            );
-        }
+        table::show(ui, rows, active);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_reports_keep_their_scale_and_status_after_switching() {
+        let mut p = Performance::default();
+        p.scale(1);
+        let (tx, rx) = mpsc::channel();
+        p.job = Some(Job {
+            receiver: rx,
+            stop: Default::default(),
+        });
+        for _ in CASES {
+            tx.send(Ok(Measurement {
+                median_ms: 1.,
+                p95_ms: 2.,
+                area_pct: 100.,
+            }))
+            .unwrap();
+        }
+        p.poll();
+        assert!(p.job.is_none());
+        let completed = p.status();
+        assert!(completed.starts_with("Completed") && completed.ends_with("150%"));
+        p.scale(0);
+        assert!(p.status().starts_with("Ready"));
+        p.scale(1);
+        assert_eq!(p.status(), completed);
+        assert_eq!(p.reports[p.selected].rows.len(), 7);
+    }
+
     #[test]
     fn reports_are_isolated_and_a_cancelled_run_can_be_retried() {
         let mut p = Performance::default();
