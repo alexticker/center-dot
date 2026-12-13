@@ -212,6 +212,7 @@ impl Gallery {
                 (Page::Basics, "\u{E8A5}"),
                 (Page::Picker, "\u{E790}"),
                 (Page::More, "\u{E74C}"),
+                (Page::Performance, "\u{E9D9}"),
             ] {
                 link(ui, &mut y, page, glyph);
             }

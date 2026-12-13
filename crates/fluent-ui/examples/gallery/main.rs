@@ -6,6 +6,7 @@ mod catalog;
 mod components;
 mod inputs;
 mod pages;
+mod performance;
 mod picker;
 mod routing;
 mod samples;
@@ -34,6 +35,7 @@ enum Page {
     Group(samples::Family),
     Details(usize),
     Basics,
+    Performance,
     Settings,
     Picker,
     More,
@@ -50,6 +52,11 @@ enum Action {
     Open(usize),
     Star(usize),
     Demo(samples::Command),
+    Benchmark,
+    BenchScale(usize),
+    BenchRow(usize),
+    BenchStatus,
+    BenchProgress,
     Theme(usize),
     Animate,
     Alert,
@@ -88,6 +95,7 @@ struct Gallery {
     demo: samples::Demo,
     inputs: Inputs,
     settings: Settings,
+    performance: performance::Performance,
     picker: Picker,
     components: Components,
 }
@@ -129,6 +137,9 @@ impl Gallery {
             }
             Action::Sample(index) => self.inputs.sample = index,
             Action::Language | Action::Disabled | Action::Slider | Action::Channel(_) => {}
+            Action::Benchmark => self.performance.run_or_cancel(c),
+            Action::BenchScale(i) => self.performance.scale(i),
+            Action::BenchRow(_) | Action::BenchStatus | Action::BenchProgress => {}
             Action::Theme(n) => self.settings.set_theme(c, n),
             Action::Animate => self.settings.toggle_animation(c),
             Action::Advanced => self.settings.advanced = !self.settings.advanced,
@@ -237,11 +248,13 @@ impl Application for Gallery {
             Page::Basics => Inputs::HEIGHT,
             Page::Picker => Picker::HEIGHT,
             Page::More => self.components.height(area),
+            Page::Performance => performance::Performance::HEIGHT,
             Page::Settings => self.settings.height(),
         }
     }
 
     fn paint(&mut self, ui: &mut View<'_>, bar: ScrollBar, scroll: f32) {
+        self.performance.poll();
         let layout = self.layout(ui.width);
         ui.padding = layout.pad;
         ui.left = layout.pane + layout.pad;
@@ -268,6 +281,7 @@ impl Application for Gallery {
                     Page::Basics => self.inputs.show(ui),
                     Page::More => self.components.show(ui, scroll),
                     Page::Picker => self.picker.show(ui),
+                    Page::Performance => self.performance.show(ui),
                     Page::Settings => self.settings.show(ui),
                     _ => unreachable!(),
                 }

@@ -1,0 +1,383 @@
+//! The UI and the opt-in benchmark use exactly the same Gallery paint path.
+//! Keep all native drawing resources on the measuring thread.
+use super::super::{
+    Action, Gallery, Page, View,
+    samples::{Command, SAMPLES},
+    shell,
+};
+use fluent_ui::{
+    Input, ScrollBar,
+    draw::D2dCanvas,
+    rgb,
+    theme::ThemePalette,
+    window::{Application, Event},
+};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+use windows::Win32::{
+    Foundation::RECT,
+    Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    },
+};
+
+pub(super) const SAMPLES_PER_CASE: usize = 101;
+const WARMUP: usize = 8;
+pub(super) const SCALES: [u32; 3] = [100, 150, 225];
+pub(super) const DIPS: (i32, i32) = (960, 600);
+pub(super) type Outcome<T> = Result<T, &'static str>;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Case {
+    Directory { partial: bool },
+    Settings,
+    Clicks { partial: bool },
+    Selection { partial: bool },
+}
+
+pub(super) const CASES: [Case; 7] = [
+    Case::Directory { partial: false },
+    Case::Directory { partial: true },
+    Case::Settings,
+    Case::Clicks { partial: false },
+    Case::Clicks { partial: true },
+    Case::Selection { partial: false },
+    Case::Selection { partial: true },
+];
+
+impl Case {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Directory { partial: false } => "Scroll · full",
+            Self::Directory { partial: true } => "Scroll · pane",
+            Self::Settings => "Settings · full",
+            Self::Clicks { partial: false } => "Counter · full",
+            Self::Clicks { partial: true } => "Counter · local",
+            Self::Selection { partial: false } => "CheckBox · full",
+            Self::Selection { partial: true } => "CheckBox · local",
+        }
+    }
+    fn page(self) -> Outcome<Page> {
+        let title = match self {
+            Self::Directory { .. } => return Ok(Page::All),
+            Self::Settings => return Ok(Page::Settings),
+            Self::Clicks { .. } => "Button",
+            Self::Selection { .. } => "CheckBox",
+        };
+        SAMPLES
+            .iter()
+            .position(|s| s.title == title)
+            .map(Page::Details)
+            .ok_or("Sample missing from catalog")
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Measurement {
+    pub median_ms: f64,
+    pub p95_ms: f64,
+    pub area_pct: f64,
+}
+
+fn summarize(times: &mut [f64], area_pct: f64) -> Measurement {
+    times.sort_unstable_by(f64::total_cmp);
+    let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
+    Measurement {
+        median_ms: percentile(50),
+        p95_ms: percentile(95),
+        area_pct,
+    }
+}
+
+/// A top-down 32-bit DIB. No user window, profile, desktop DC or clipboard.
+struct Target {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    #[cfg(test)]
+    pixels: *mut std::ffi::c_void,
+}
+
+impl Target {
+    fn new(size: (i32, i32)) -> Outcome<Self> {
+        let mut pixels = std::ptr::null_mut();
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.0,
+                biHeight: -size.1,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err("Memory DC unavailable");
+            }
+            let Ok(bitmap) =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0)
+            else {
+                let _ = DeleteDC(dc);
+                return Err("Bitmap allocation failed");
+            };
+            let old = SelectObject(dc, bitmap.into());
+            if old.is_invalid() {
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(dc);
+                return Err("Bitmap selection failed");
+            }
+            Ok(Self {
+                dc,
+                bitmap,
+                old,
+                #[cfg(test)]
+                pixels,
+            })
+        }
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+struct Fixture {
+    canvas: D2dCanvas,
+    target: Target,
+    input: Input<Action, Page>,
+    gallery: Gallery,
+    palette: ThemePalette,
+    dpi: u32,
+    client: RECT,
+    pending: Rc<Cell<Option<RECT>>>,
+}
+
+impl Fixture {
+    fn new(case: Case, scale: u32) -> Outcome<Self> {
+        let size = (DIPS.0 * scale as i32 / 100, DIPS.1 * scale as i32 / 100);
+        let client = RECT {
+            right: size.0,
+            bottom: size.1,
+            ..Default::default()
+        };
+        let input = Input::default();
+        let pending = Rc::new(Cell::new(None));
+        input.set_offscreen_waker({
+            let pending = pending.clone();
+            move |rect| pending.set(Some(rect.unwrap_or(client)))
+        });
+        let mut gallery = Gallery {
+            page: case.page()?,
+            ..Default::default()
+        };
+        gallery.refresh();
+        let mut f = Self {
+            canvas: D2dCanvas::new().map_err(|_| "Direct2D unavailable")?,
+            target: Target::new(size)?,
+            input,
+            gallery,
+            palette: ThemePalette::standard(false, rgb(0x005fb8)),
+            dpi: 96 * scale / 100,
+            client,
+            pending,
+        };
+        // Mount the actual demo, create bindings and establish their paint bounds.
+        f.draw(client, 0.)?;
+        Ok(f)
+    }
+
+    fn draw(&mut self, dirty: RECT, scroll: f32) -> Outcome<()> {
+        let (width, height) = DIPS;
+        let bar = ScrollBar::new(
+            height as f32 - shell::TOP,
+            self.gallery.content_height(width as f32),
+            scroll,
+        )
+        .below(shell::TOP);
+        let presented = self.canvas.render_region(
+            self.target.dc,
+            (self.client.right, self.client.bottom),
+            self.dpi,
+            Some(self.palette.window_bg),
+            dirty,
+            |rt, dw, _, width, height| {
+                self.input.begin_offscreen(false, self.dpi, dirty);
+                let mut ui = View {
+                    rt,
+                    dw,
+                    width,
+                    height,
+                    scale: self.dpi as f32 / 96.,
+                    pal: &self.palette,
+                    input: &mut self.input,
+                    left: Gallery::LEFT,
+                    padding: 24.,
+                };
+                self.gallery.paint(&mut ui, bar, scroll.min(bar.limit));
+                ui.finish(Gallery::fixed);
+            },
+        );
+        if !presented || !unsafe { GdiFlush() }.as_bool() {
+            return Err("Frame presentation failed");
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self, case: Case, index: usize) -> Outcome<f64> {
+        let even = index.is_multiple_of(2);
+        let mut scroll = 0.;
+        let region = match case {
+            Case::Directory { partial } => {
+                if even {
+                    scroll = 48.;
+                }
+                let pane = self
+                    .gallery
+                    .scroll_bounds(DIPS.0 as f32, DIPS.1 as f32)
+                    .ok_or("Missing scroll area")?;
+                self.pending.take();
+                self.input.invalidate(pane);
+                let region = self.pending.take().ok_or("Missing scroll invalidation")?;
+                if partial { region } else { self.client }
+            }
+            Case::Settings => self.client,
+            Case::Clicks { partial } | Case::Selection { partial } => {
+                let command = if matches!(case, Case::Selection { .. }) {
+                    Command::Part(0)
+                } else if even {
+                    Command::Add
+                } else {
+                    Command::Reset
+                };
+                self.pending.take();
+                let graph = self.input.reactive().clone();
+                graph.batch(|| {
+                    self.gallery
+                        .demo
+                        .event(Event::Activate(Action::Demo(command)))
+                });
+                // Both paths perform the same mutation. Only the paint region varies.
+                let r = self
+                    .pending
+                    .take()
+                    .ok_or("Binding did not invalidate the sample")?;
+                if partial {
+                    if r == self.client {
+                        return Err("Expected a local update");
+                    }
+                    r
+                } else {
+                    self.client
+                }
+            }
+        };
+        self.draw(region, scroll)?;
+        let width = region.right.min(self.client.right) - region.left.max(0);
+        let height = region.bottom.min(self.client.bottom) - region.top.max(0);
+        Ok(100. * width as f64 * height as f64 / (self.client.right * self.client.bottom) as f64)
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self) -> Vec<u32> {
+        // draw flushed GDI. Copy exactly this top-down DIB's initialized pixels.
+        let len = (self.client.right * self.client.bottom) as usize;
+        unsafe { std::slice::from_raw_parts(self.target.pixels.cast::<u32>(), len).to_vec() }
+    }
+}
+
+pub(super) fn measure(case: Case, scale: u32, stop: &AtomicBool) -> Outcome<Measurement> {
+    let mut fixture = Fixture::new(case, scale)?;
+    let mut times = [0.; SAMPLES_PER_CASE];
+    let mut area = 0.;
+    for i in 0..WARMUP + SAMPLES_PER_CASE {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
+        let start = Instant::now();
+        let coverage = fixture.frame(case, i)?;
+        let ms = start.elapsed().as_secs_f64() * 1000.;
+        if i >= WARMUP {
+            times[i - WARMUP] = ms;
+            area += coverage;
+        }
+    }
+    Ok(summarize(&mut times, area / SAMPLES_PER_CASE as f64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentiles_use_nearest_rank() {
+        let mut times: Vec<_> = (1..=101).rev().map(f64::from).collect();
+        let report = summarize(&mut times, 10.);
+        assert_eq!((report.median_ms, report.p95_ms), (51., 96.));
+    }
+
+    #[test]
+    fn gallery_updates_match_full_rendering_in_both_directions() {
+        for case in [
+            Case::Directory { partial: true },
+            Case::Clicks { partial: true },
+            Case::Selection { partial: true },
+        ] {
+            let mut f = Fixture::new(case, 150).unwrap();
+            for i in 0..2 {
+                let before = f.snapshot();
+                let area = f.frame(case, i).unwrap();
+                assert!((0.01..80.).contains(&area));
+                let local = f.snapshot();
+                assert_ne!(before.iter().zip(&local).filter(|(a, b)| a != b).count(), 0);
+                let offset = if i == 0 && matches!(case, Case::Directory { .. }) {
+                    48.
+                } else {
+                    0.
+                };
+                f.draw(f.client, offset).unwrap();
+                let full = f.snapshot();
+                assert!(
+                    local == full,
+                    "{case:?} differs at pixel {:?}",
+                    local.iter().zip(full).position(|(a, b)| *a != b)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "local Gallery performance measurement"]
+    fn gallery_frame_cost() {
+        println!(
+            "Gallery {}x{} DIP, {} warm-up, {} measured, opaque software D2D",
+            DIPS.0, DIPS.1, WARMUP, SAMPLES_PER_CASE
+        );
+        for scale in SCALES {
+            for case in CASES {
+                let m = measure(case, scale, &AtomicBool::new(false)).unwrap();
+                println!(
+                    "{scale:>3}%  {:<21} median {:8.3} ms   p95 {:8.3} ms   area {:6.2}%",
+                    case.title(),
+                    m.median_ms,
+                    m.p95_ms,
+                    m.area_pct
+                );
+            }
+        }
+    }
+}

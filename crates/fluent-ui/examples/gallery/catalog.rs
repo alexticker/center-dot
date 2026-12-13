@@ -30,6 +30,7 @@ pub(super) fn title(page: Page) -> &'static str {
         Page::Basics => "Inputs",
         Page::Picker => "Color picker",
         Page::More => "Components",
+        Page::Performance => "Performance",
         Page::Settings => "Settings",
     }
 }
