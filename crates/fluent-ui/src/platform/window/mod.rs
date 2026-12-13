@@ -237,7 +237,7 @@ impl<T: Application> Host<T> {
         self.tip.set_locale(&self.ctx.locale);
         let mut delay = None;
         let had_tip = self.tip.visible();
-        self.canvas.render_region(
+        let presented = self.canvas.render_region(
             dc,
             (rc.right, rc.bottom),
             self.dpi,
@@ -265,6 +265,12 @@ impl<T: Application> Host<T> {
                 }
             },
         );
+        if !presented {
+            if self.canvas.take_recovery_redraw() {
+                repaint(h);
+            }
+            return;
+        }
         unsafe {
             if let Some(ms) = delay {
                 SetTimer(Some(h), TIP_TIMER, ms, None);

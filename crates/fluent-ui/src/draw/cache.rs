@@ -2,13 +2,14 @@
 //! functions usable outside a window, and restores the parent on nested paints.
 use super::{ALIGN_LEFT, D2dCanvas};
 use std::{
-    cell::RefCell,
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, VecDeque},
+    rc::Rc,
 };
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F},
-        ID2D1DCRenderTarget,
+        ID2D1Bitmap, ID2D1DCRenderTarget,
     },
     DirectWrite::{
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -25,19 +26,36 @@ use windows::Win32::Graphics::{
 };
 use windows_core::{HSTRING, Interface};
 use windows_core::{PCWSTR, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 const BRUSHES: usize = 96;
 const FORMATS: usize = 48;
 const LAYOUTS: usize = 192;
+// Enough for one color spectrum or multiple small preview images.
+const IMAGES: usize = 12;
+const PIXELS: usize = 256 * 256;
+
+struct Image {
+    width: i32,
+    pixels: Box<[u32]>,
+    bitmap: ID2D1Bitmap,
+}
 
 #[derive(Default)]
 pub(super) struct Cache {
     target: usize,
+    tile: Option<D2D_RECT_F>,
+    images: VecDeque<Image>,
+    pixels: usize,
     factory: usize,
     locale: HSTRING,
-    brushes: HashMap<[u32; 4], ID2D1SolidColorBrush>,
+    brushes: HashMap<[u32; 4], (ID2D1SolidColorBrush, u64)>,
+    brush_clock: u64,
     formats: HashMap<Style, IDWriteTextFormat>,
-    layouts: VecDeque<Entry>,
+    // Look up a borrowed &str first. A label typically has only a measured
+    // and a painted variant, even when hundreds of other strings are cached.
+    layouts: HashMap<Box<str>, Vec<Rc<Layout>>>,
+    layout_count: usize,
+    layout_clock: u64,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TextMode {
@@ -53,12 +71,24 @@ struct Style {
     align: i32,
     mode: TextMode,
 }
-struct Entry {
+struct Layout {
     style: Style,
     width: f32,
     height: f32,
-    text: String,
-    layout: IDWriteTextLayout,
+    native: IDWriteTextLayout,
+    metrics: OnceCell<(f32, f32)>,
+    last_use: Cell<u64>,
+}
+impl Layout {
+    fn measure(&self) -> (f32, f32) {
+        *self.metrics.get_or_init(|| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            unsafe {
+                let _ = self.native.GetMetrics(&mut m);
+            }
+            (m.widthIncludingTrailingWhitespace, m.height)
+        })
+    }
 }
 thread_local! {static ACTIVE:RefCell<Cache>=RefCell::default();}
 impl Cache {
@@ -66,6 +96,7 @@ impl Cache {
         &mut self,
         rt: &ID2D1DCRenderTarget,
         dw: &IDWriteFactory,
+        tile: Option<D2D_RECT_F>,
         paint: impl FnOnce() -> R,
     ) -> R {
         struct Restore<'a>(&'a mut Cache);
@@ -77,9 +108,10 @@ impl Cache {
         let target = rt.as_raw() as usize;
         let factory = dw.as_raw() as usize;
         if self.target != target {
-            self.brushes.clear();
+            self.clear_target();
             self.target = target;
         }
+        self.tile = tile;
         if self.factory != factory {
             self.clear_text();
             self.factory = factory;
@@ -88,9 +120,52 @@ impl Cache {
         let _guard = Restore(self);
         paint()
     }
+    pub(super) fn clear_target(&mut self) {
+        self.brushes.clear();
+        self.images.clear();
+        self.pixels = 0;
+    }
+    fn outside_tile(&self, rt: &ID2D1DCRenderTarget, r: D2D_RECT_F) -> bool {
+        let Some(tile) = self.tile else { return false };
+        if self.target != rt.as_raw() as usize {
+            return false;
+        }
+        // Include any translation added by a nested viewport. For arbitrary
+        // transforms leave the bounds test to Direct2D.
+        let mut m = Matrix3x2::identity();
+        unsafe { rt.GetTransform(&mut m) };
+        m.m11 == 1.
+            && m.m22 == 1.
+            && m.m12 == 0.
+            && m.m21 == 0.
+            && (r.right + m.m31 < tile.left
+                || r.bottom + m.m32 < tile.top
+                || r.left + m.m31 > tile.right
+                || r.top + m.m32 > tile.bottom)
+    }
     fn clear_text(&mut self) {
         self.layouts.clear();
+        self.layout_count = 0;
         self.formats.clear();
+    }
+    fn remember(&mut self, text: &str, layout: Rc<Layout>) {
+        if self.layout_count >= LAYOUTS {
+            // At most half the entries can have been used in the last
+            // LAYOUTS / 2 lookups. Amortize the sweep over future misses.
+            let tick = self.layout_clock;
+            self.layout_count = 0;
+            self.layouts.retain(|_, variants| {
+                variants.retain(|e| tick.wrapping_sub(e.last_use.get()) <= (LAYOUTS / 2) as u64);
+                self.layout_count += variants.len();
+                !variants.is_empty()
+            });
+        }
+        if let Some(variants) = self.layouts.get_mut(text) {
+            variants.push(layout);
+        } else {
+            self.layouts.insert(text.into(), vec![layout]);
+        }
+        self.layout_count += 1;
     }
     fn layout(
         &mut self,
@@ -99,19 +174,23 @@ impl Cache {
         style: Style,
         w: f32,
         h: f32,
-    ) -> Option<IDWriteTextLayout> {
+    ) -> Option<Rc<Layout>> {
         if text.is_empty() || w <= 0. || h <= 0. {
             return None;
         }
         let owned = self.factory == dw.as_raw() as usize;
-        if owned
-            && let Some(e) = self
-                .layouts
-                .iter()
-                .rev()
-                .find(|e| e.style == style && e.width == w && e.height == h && e.text == text)
-        {
-            return Some(e.layout.clone());
+        let cacheable = owned && text.len() <= 1024;
+        if cacheable {
+            self.layout_clock = self.layout_clock.wrapping_add(1);
+            if let Some(variants) = self.layouts.get(text)
+                && let Some(layout) = variants
+                    .iter()
+                    .rev()
+                    .find(|e| e.style == style && e.width == w && e.height == h)
+            {
+                layout.last_use.set(self.layout_clock);
+                return Some(layout.clone());
+            }
         }
         let fmt = if owned && let Some(f) = self.formats.get(&style) {
             f.clone()
@@ -164,18 +243,17 @@ impl Cache {
             f
         };
         let wide: Vec<_> = text.encode_utf16().collect();
-        let layout = unsafe { dw.CreateTextLayout(&wide, &fmt, w, h) }.ok()?;
-        if owned && text.len() <= 1024 {
-            if self.layouts.len() >= LAYOUTS {
-                self.layouts.pop_front();
-            }
-            self.layouts.push_back(Entry {
-                style,
-                width: w,
-                height: h,
-                text: text.into(),
-                layout: layout.clone(),
-            });
+        let native = unsafe { dw.CreateTextLayout(&wide, &fmt, w, h) }.ok()?;
+        let layout = Rc::new(Layout {
+            style,
+            width: w,
+            height: h,
+            native,
+            metrics: OnceCell::new(),
+            last_use: Cell::new(self.layout_clock),
+        });
+        if cacheable {
+            self.remember(text, layout.clone());
         }
         Some(layout)
     }
@@ -191,8 +269,51 @@ impl D2dCanvas {
     /// Call after a system font change or when the application is hidden.
     pub fn clear_resources(&mut self) {
         self.cache.clear_text();
-        self.cache.brushes.clear();
+        self.cache.clear_target();
     }
+}
+
+/// Input slices can be mutated or recycled between calls, even at the same
+/// address. Compare the bounded snapshot before reusing a native bitmap.
+pub(super) fn image(
+    rt: &ID2D1DCRenderTarget,
+    dst: D2D_RECT_F,
+    width: i32,
+    pixels: &[u32],
+    create: impl FnOnce() -> windows_core::Result<ID2D1Bitmap>,
+) -> Option<ID2D1Bitmap> {
+    ACTIVE.with_borrow_mut(|cache| {
+        if cache.outside_tile(rt, dst) {
+            return None;
+        }
+        if cache.target != rt.as_raw() as usize || pixels.len() > PIXELS {
+            return create().ok();
+        }
+        if let Some(entry) = cache
+            .images
+            .iter()
+            .rev()
+            .find(|entry| entry.width == width && entry.pixels.as_ref() == pixels)
+        {
+            return Some(entry.bitmap.clone());
+        }
+        let bitmap = create().ok()?;
+        while cache.images.len() >= IMAGES || cache.pixels + pixels.len() > PIXELS {
+            cache.pixels -= cache
+                .images
+                .pop_front()
+                .expect("nonempty image cache")
+                .pixels
+                .len();
+        }
+        cache.images.push_back(Image {
+            width,
+            pixels: pixels.into(),
+            bitmap: bitmap.clone(),
+        });
+        cache.pixels += pixels.len();
+        Some(bitmap)
+    })
 }
 
 /// All shared brushes are immutable. Callers must never mutate color or transform.
@@ -203,15 +324,22 @@ pub(crate) fn brush(
     ACTIVE.with_borrow_mut(|c| {
         let owned = c.target == rt.as_raw() as usize;
         let key = [color.r, color.g, color.b, color.a].map(f32::to_bits);
-        if owned && let Some(b) = c.brushes.get(&key) {
-            return Ok(b.clone());
+        if owned {
+            c.brush_clock = c.brush_clock.wrapping_add(1);
+            if let Some((b, last)) = c.brushes.get_mut(&key) {
+                *last = c.brush_clock;
+                return Ok(b.clone());
+            }
         }
         let b = unsafe { rt.CreateSolidColorBrush(&color, None) }?;
         if owned {
             if c.brushes.len() >= BRUSHES {
-                c.brushes.clear();
+                // Keep palette brushes hot while animation produces one-off colors.
+                let tick = c.brush_clock;
+                c.brushes
+                    .retain(|_, (_, last)| tick.wrapping_sub(*last) <= (BRUSHES / 2) as u64);
             }
-            c.brushes.insert(key, b.clone());
+            c.brushes.insert(key, (b.clone(), c.brush_clock));
         }
         Ok(b)
     })
@@ -229,7 +357,9 @@ pub(crate) fn edit_layout(
         align: ALIGN_LEFT.0,
         mode: TextMode::Label,
     };
-    ACTIVE.with_borrow_mut(|c| c.layout(dw, text, style, 1_000_000., height))
+    ACTIVE
+        .with_borrow_mut(|c| c.layout(dw, text, style, 1_000_000., height))
+        .map(|layout| layout.native.clone())
 }
 
 pub fn measure_text(
@@ -244,13 +374,9 @@ pub fn measure_text(
         align: ALIGN_LEFT.0,
         mode: TextMode::Label,
     };
-    let mut m = DWRITE_TEXT_METRICS::default();
-    if let Some(layout) = ACTIVE.with_borrow_mut(|c| c.layout(dw, text, style, 1_000_000., 4096.)) {
-        unsafe {
-            let _ = layout.GetMetrics(&mut m);
-        }
-    }
-    (m.widthIncludingTrailingWhitespace, m.height)
+    ACTIVE
+        .with_borrow_mut(|c| c.layout(dw, text, style, 1_000_000., 4096.))
+        .map_or((0., 0.), |layout| layout.measure())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -305,8 +431,15 @@ fn paint_layout(
     style: Style,
     color: D2D1_COLOR_F,
 ) {
-    if let Some(layout) =
-        ACTIVE.with_borrow_mut(|c| c.layout(dw, text, style, r.right - r.left, r.bottom - r.top))
+    let layout = ACTIVE.with_borrow_mut(|c| {
+        // Icons deliberately allow glyph overhang. Only labels with a
+        // DirectWrite clip can be culled using their layout rectangle.
+        if style.mode != TextMode::Icon && c.outside_tile(rt, r) {
+            return None;
+        }
+        c.layout(dw, text, style, r.right - r.left, r.bottom - r.top)
+    });
+    if let Some(layout) = layout
         && let Ok(b) = brush(rt, color)
     {
         let flags = if style.mode == TextMode::Icon {
@@ -320,7 +453,7 @@ fn paint_layout(
                     x: r.left,
                     y: r.top,
                 },
-                &layout,
+                &layout.native,
                 &b,
                 flags,
             );
@@ -332,6 +465,66 @@ fn paint_layout(
 mod tests {
     use super::*;
     use crate::draw::WEIGHT_NORMAL;
+    #[test]
+    fn hot_layout_and_palette_survive_churn_and_all_variants_are_bounded()
+    -> windows_core::Result<()> {
+        let mut canvas = D2dCanvas::new()?;
+        let (rt, dw) = (&canvas.rt, &canvas.dwrite);
+        canvas
+            .cache
+            .scope(rt, dw, None, || -> windows_core::Result<()> {
+                let ink = crate::rgb(0x1473e6);
+                let hot = brush(rt, ink)?;
+                let measure = || measure_text(dw, "Frequently drawn", 14., WEIGHT_NORMAL);
+                let size = measure();
+                let first = ACTIVE.with_borrow(|c| c.layouts["Frequently drawn"][0].clone());
+                assert_eq!(first.metrics.get(), Some(&size));
+                for i in 0..LAYOUTS * 2 {
+                    let _ = brush(rt, crate::rgb(i as u32))?;
+                    assert_eq!(brush(rt, ink)?.as_raw(), hot.as_raw());
+                    let _ = edit_layout(dw, "One label, different sizes", i as f32 + 1.).unwrap();
+                    measure_text(dw, &i.to_string(), 14., WEIGHT_NORMAL);
+                    assert_eq!(measure(), size);
+                    ACTIVE.with_borrow(|c| {
+                        assert!(c.layout_count <= LAYOUTS && c.brushes.len() <= BRUSHES);
+                        assert!(Rc::ptr_eq(&first, &c.layouts["Frequently drawn"][0]));
+                    });
+                }
+                Ok(())
+            })?;
+        assert_eq!(
+            canvas.cache.layout_count,
+            canvas.cache.layouts.values().map(Vec::len).sum::<usize>()
+        );
+        canvas.clear_resources();
+        assert_eq!(canvas.cache.layout_count, 0);
+        assert!(canvas.cache.brushes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn partial_paints_discard_only_fully_clipped_translated_bounds() -> windows_core::Result<()> {
+        let mut canvas = D2dCanvas::new()?;
+        let (rt, dw) = (&canvas.rt, &canvas.dwrite);
+        let area = super::super::rect_f(40., 10., 15., 10.);
+        let tile = super::super::rect_f(-2., -2., 24., 24.);
+        canvas.cache.scope(rt, dw, Some(tile), || {
+            ACTIVE.with_borrow(|c| assert!(c.outside_tile(rt, area)));
+            assert!(image(rt, area, 1, &[0], || panic!("offscreen upload")).is_none());
+            unsafe {
+                rt.SetTransform(&Matrix3x2::translation(-20., 0.));
+                ACTIVE.with_borrow(|c| assert!(!c.outside_tile(rt, area)));
+                rt.SetTransform(&Matrix3x2 {
+                    m11: 2.,
+                    ..Matrix3x2::identity()
+                });
+                ACTIVE.with_borrow(|c| assert!(!c.outside_tile(rt, area)));
+                rt.SetTransform(&Matrix3x2::identity());
+            }
+        });
+        Ok(())
+    }
+
     #[test]
     fn ellipsis_uses_native_metrics_and_a_separate_cached_format() -> windows_core::Result<()> {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
@@ -346,7 +539,7 @@ mod tests {
         };
         canvas
             .cache
-            .scope(&canvas.rt, dw, || -> windows_core::Result<()> {
+            .scope(&canvas.rt, dw, None, || -> windows_core::Result<()> {
                 let trimmed = |layout: &IDWriteTextLayout| -> windows_core::Result<bool> {
                     let mut metrics = [DWRITE_LINE_METRICS::default()];
                     let mut count = 0;
@@ -357,7 +550,12 @@ mod tests {
                     Ok(metrics[0].isTrimmed.as_bool())
                 };
                 let layout = |text: &str, style: Style, width: f32| {
-                    ACTIVE.with_borrow_mut(|c| c.layout(dw, text, style, width, 64.).unwrap())
+                    ACTIVE.with_borrow_mut(|c| {
+                        c.layout(dw, text, style, width, 64.)
+                            .unwrap()
+                            .native
+                            .clone()
+                    })
                 };
                 let text = "设置 WMWM · A very long preset name";
                 let narrow = layout(text, style, 58.);
@@ -386,7 +584,7 @@ mod tests {
                 Ok(())
             })?;
         assert_eq!(canvas.cache.formats.len(), 2);
-        assert_eq!(canvas.cache.layouts.len(), 5);
+        assert_eq!(canvas.cache.layout_count, 5);
         Ok(())
     }
 
@@ -395,9 +593,12 @@ mod tests {
         let mut canvas = D2dCanvas::new()?;
         canvas.set_locale("en-US");
         let draw = || measure_text(&canvas.dwrite, "Settings 设置", 14., WEIGHT_NORMAL);
-        let size = canvas.cache.scope(&canvas.rt, &canvas.dwrite, draw);
+        let size = canvas.cache.scope(&canvas.rt, &canvas.dwrite, None, draw);
         assert!(size.0 > 0. && size.1 > 0.);
-        assert_eq!(size, canvas.cache.scope(&canvas.rt, &canvas.dwrite, draw));
+        assert_eq!(
+            size,
+            canvas.cache.scope(&canvas.rt, &canvas.dwrite, None, draw)
+        );
         assert_eq!(canvas.cache.layouts.len(), 1);
         canvas.set_locale("zh-CN");
         assert!(canvas.cache.layouts.is_empty());

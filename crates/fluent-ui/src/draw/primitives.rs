@@ -147,7 +147,9 @@ pub fn draw_pixels(
     };
     // The slice contains exactly height rows of pitch bytes. CreateBitmap copies them.
     unsafe {
-        if let Ok(src) = rt.CreateBitmap(size, Some(pixels.as_ptr().cast()), pitch, &props) {
+        if let Some(src) = cache::image(rt, dst, width, pixels, || {
+            rt.CreateBitmap(size, Some(pixels.as_ptr().cast()), pitch, &props)
+        }) {
             rt.DrawBitmap(
                 &src,
                 Some(&dst),

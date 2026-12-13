@@ -1,7 +1,7 @@
 //! Direct2D DC render target with a reusable 32-bit DIB for alpha surfaces.
 use super::cache;
 use windows::Win32::{
-    Foundation::RECT,
+    Foundation::{D2DERR_RECREATE_TARGET, RECT},
     Graphics::{
         Direct2D::{
             Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT},
@@ -20,6 +20,36 @@ use windows::Win32::{
         },
     },
 };
+use windows_numerics::Matrix3x2;
+
+/// A panicking custom painter must not leave the target in BeginDraw or
+/// retain the dirty tile's translation for the next frame.
+struct Drawing<'a>(Option<&'a ID2D1DCRenderTarget>);
+impl Drawing<'_> {
+    fn finish(&mut self) -> windows_core::Result<()> {
+        if let Some(rt) = self.0.take() {
+            unsafe {
+                rt.SetTransform(&Matrix3x2::identity());
+                rt.EndDraw(None, None)?;
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Drawing<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+// One automatic retry per run of failed presentations. A persistent device
+// failure must not leave the host in a WM_PAINT loop.
+enum Recovery {
+    Ready,
+    Redraw,
+    Retried,
+}
+
 /// Reusable 32bpp premultiplied offscreen DIB + Software Direct2D RenderTarget.
 pub struct D2dCanvas {
     pub(super) cache: cache::Cache,
@@ -28,6 +58,7 @@ pub struct D2dCanvas {
     pub dwrite: IDWriteFactory,
     pub rt: ID2D1DCRenderTarget,
     pub round_stroke: ID2D1StrokeStyle,
+    recovery: Recovery,
     mem_dc: HDC,
     bitmap: Option<HBITMAP>,
     old_obj: Option<HGDIOBJ>,
@@ -36,11 +67,8 @@ pub struct D2dCanvas {
 }
 
 impl D2dCanvas {
-    pub fn new() -> windows_core::Result<Self> {
+    fn create_target(factory: &ID2D1Factory) -> windows_core::Result<ID2D1DCRenderTarget> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-
             let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -55,6 +83,38 @@ impl D2dCanvas {
             let rt = factory.CreateDCRenderTarget(&rt_props)?;
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            Ok(rt)
+        }
+    }
+    fn draw_error(&mut self, error: windows_core::Error) {
+        if error.code() == D2DERR_RECREATE_TARGET {
+            // Brush and bitmap resources belong to the previous target.
+            // Text formats, layouts and stroke styles belong to the factories.
+            self.cache.clear_target();
+            if let Ok(next) = Self::create_target(&self.factory) {
+                self.rt = next;
+                if matches!(self.recovery, Recovery::Ready) {
+                    self.recovery = Recovery::Redraw;
+                }
+            }
+        }
+    }
+    /// After a failed [Self::render_region], invalidate the whole client once
+    /// if Direct2D successfully replaced the target. A successful presentation
+    /// re-enables recovery for a future failure.
+    pub fn take_recovery_redraw(&mut self) -> bool {
+        if matches!(self.recovery, Recovery::Redraw) {
+            self.recovery = Recovery::Retried;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn new() -> windows_core::Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let rt = Self::create_target(&factory)?;
 
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -73,6 +133,7 @@ impl D2dCanvas {
                 dwrite,
                 rt,
                 round_stroke,
+                recovery: Recovery::Ready,
                 mem_dc,
                 bitmap: None,
                 old_obj: None,
@@ -158,6 +219,7 @@ impl D2dCanvas {
     /// Bind only the physical update rectangle. The draw callback still sees
     /// the full logical client size and origin, including in nested viewports.
     /// Returns false for an empty update or a failed draw or presentation.
+    /// Window hosts can then check [Self::take_recovery_redraw].
     pub fn render_region<F>(
         &mut self,
         dst_hdc: HDC,
@@ -170,7 +232,9 @@ impl D2dCanvas {
     where
         F: FnOnce(&ID2D1DCRenderTarget, &IDWriteFactory, &ID2D1StrokeStyle, f32, f32),
     {
-        use windows_numerics::Matrix3x2;
+        // An offscreen caller may have started a new draw without consuming
+        // the previous request. Never attribute it to this paint.
+        self.take_recovery_redraw();
         let rc = RECT {
             left: dirty.left.max(0),
             top: dirty.top.max(0),
@@ -184,39 +248,80 @@ impl D2dCanvas {
         let scale = (dpi.max(1) as f32) / 96.0;
         let dip_w = px_w as f32 / scale;
         let dip_h = px_h as f32 / scale;
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
 
         unsafe {
             self.rt.SetDpi(dpi.max(1) as f32, dpi.max(1) as f32);
-            let direct = clear.a == 1. && self.rt.BindDC(dst_hdc, &rc).is_ok();
-            if !direct
-                && (!self.ensure_size(px_w, px_h) || self.rt.BindDC(self.mem_dc, &rc).is_err())
-            {
-                return false;
+            let direct = clear.a == 1.
+                && match self.rt.BindDC(dst_hdc, &rc) {
+                    Ok(()) => true,
+                    Err(error) if error.code() == D2DERR_RECREATE_TARGET => {
+                        self.draw_error(error);
+                        return false;
+                    }
+                    Err(_) => false,
+                };
+            if !direct {
+                // Only the tile is copied out. Bind it at the scratch origin
+                // and reuse a larger DIB rather than reallocating every tile.
+                let fits = self.width >= w && self.height >= h;
+                if !fits && !self.ensure_size(w, h) {
+                    return false;
+                }
+                let source = RECT {
+                    right: w,
+                    bottom: h,
+                    ..Default::default()
+                };
+                if let Err(error) = self.rt.BindDC(self.mem_dc, &source) {
+                    self.draw_error(error);
+                    return false;
+                }
             }
             self.rt.BeginDraw();
+            let mut drawing = Drawing(Some(&self.rt));
             self.rt.Clear(Some(&clear));
             self.rt.SetTransform(&Matrix3x2::translation(
                 -(rc.left as f32) / scale,
                 -(rc.top as f32) / scale,
             ));
-            self.cache.scope(&self.rt, &self.dwrite, || {
+            // A two-pixel guard keeps antialias coverage and fractional
+            // baselines conservative. Full frames do no per-label culling.
+            let tile = (w != px_w || h != px_h).then(|| {
+                super::rect_f(
+                    -2. / scale,
+                    -2. / scale,
+                    (w as f32 + 4.) / scale,
+                    (h as f32 + 4.) / scale,
+                )
+            });
+            self.cache.scope(&self.rt, &self.dwrite, tile, || {
                 draw_fn(&self.rt, &self.dwrite, &self.round_stroke, dip_w, dip_h)
             });
-            self.rt.SetTransform(&Matrix3x2::identity());
-            self.rt.EndDraw(None, None).is_ok()
-                && (direct
-                    || BitBlt(
-                        dst_hdc,
-                        rc.left,
-                        rc.top,
-                        rc.right - rc.left,
-                        rc.bottom - rc.top,
-                        Some(self.mem_dc),
-                        rc.left,
-                        rc.top,
-                        SRCCOPY,
-                    )
-                    .is_ok())
+            let result = drawing.finish();
+            drop(drawing);
+            if let Err(error) = result {
+                self.draw_error(error);
+                return false;
+            }
+            let presented = direct
+                || BitBlt(
+                    dst_hdc,
+                    rc.left,
+                    rc.top,
+                    w,
+                    h,
+                    Some(self.mem_dc),
+                    0,
+                    0,
+                    SRCCOPY,
+                )
+                .is_ok();
+            if presented {
+                self.recovery = Recovery::Ready;
+            }
+            presented
         }
     }
 
@@ -254,6 +359,183 @@ mod tests {
     };
     use windows::Win32::Graphics::Gdi::{GdiFlush, GetPixel};
     use windows_numerics::Matrix3x2;
+
+    #[test]
+    fn small_transparent_updates_reuse_scratch_and_observe_in_place_pixel_changes() {
+        use crate::draw::draw_pixels;
+        let mut canvas = D2dCanvas::new().unwrap();
+        let mut target = D2dCanvas::new().unwrap();
+        assert!(target.ensure_size(240, 180));
+        let mut tile = RECT {
+            left: 110,
+            top: 64,
+            right: 124,
+            bottom: 76,
+        };
+        let mut pixels = [0xffff0000, 0xff00ff00];
+        for (size, expected) in [
+            ((2, 1), 0x0000ff),
+            ((2, 1), 0x0000ff),
+            ((1, 2), 0x00ff00),
+            ((2, 1), 0xff0000),
+        ] {
+            if expected == 0xff0000 {
+                pixels[0] = 0xff0000ff;
+            }
+            assert!(canvas.render_region(
+                target.mem_dc,
+                (240, 180),
+                96,
+                None,
+                tile,
+                |rt, _, _, _, _| {
+                    let dst = rect_f(110., 64., 8., 8.);
+                    draw_pixels(rt, &pixels, size, dst);
+                    assert!(
+                        cache::image(rt, dst, size.0, &pixels, || panic!("redundant upload"))
+                            .is_some()
+                    );
+                }
+            ));
+            unsafe {
+                let _ = GdiFlush();
+                assert_eq!(GetPixel(target.mem_dc, 112, 70).0, expected);
+            }
+            assert_eq!((canvas.width, canvas.height), (14, 12));
+            tile.right -= 1;
+            tile.bottom -= 1;
+        }
+    }
+
+    #[test]
+    fn unwind_and_device_loss_leave_the_next_draw_usable() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use windows_core::Interface;
+        let mut canvas = D2dCanvas::new().unwrap();
+        let mut target = D2dCanvas::new().unwrap();
+        assert!(target.ensure_size(60, 40));
+        let tile = RECT {
+            left: 5,
+            top: 6,
+            right: 44,
+            bottom: 38,
+        };
+        let interrupted = catch_unwind(AssertUnwindSafe(|| {
+            canvas.render_region(target.mem_dc, (60, 40), 96, None, tile, |_, _, _, _, _| {
+                panic!("custom painter")
+            });
+        }));
+        assert!(interrupted.is_err());
+        let mut transform = Matrix3x2::identity();
+        unsafe {
+            canvas.rt.GetTransform(&mut transform);
+        }
+        assert_eq!(transform, Matrix3x2::identity());
+        let frame = |canvas: &mut D2dCanvas| {
+            assert!(canvas.render_region(
+                target.mem_dc,
+                (60, 40),
+                96,
+                None,
+                tile,
+                |rt, _, _, _, _| {
+                    fill_rect(rt, rect_f(6., 8., 20., 20.), rgb(0xffffff));
+                }
+            ));
+        };
+        frame(&mut canvas);
+        let previous = canvas.rt.clone();
+        canvas.draw_error(D2DERR_RECREATE_TARGET.into());
+        assert_ne!(canvas.rt.as_raw(), previous.as_raw());
+        frame(&mut canvas);
+    }
+
+    #[test]
+    fn recovery_requests_one_redraw_until_a_frame_is_presented() {
+        use windows::Win32::Foundation::E_FAIL;
+        let mut canvas = D2dCanvas::new().unwrap();
+        let mut target = D2dCanvas::new().unwrap();
+        assert!(target.ensure_size(16, 16));
+        let frame = RECT {
+            right: 16,
+            bottom: 16,
+            ..Default::default()
+        };
+        for background in [None, Some(rgb(0x123456))] {
+            canvas.draw_error(E_FAIL.into());
+            assert!(!canvas.take_recovery_redraw());
+            canvas.draw_error(D2DERR_RECREATE_TARGET.into());
+            assert!(canvas.take_recovery_redraw());
+            assert!(!canvas.take_recovery_redraw());
+
+            // An empty paint does not count as recovery. Losing the target
+            // again before a successful frame must not trigger another paint.
+            assert!(!canvas.render_region(
+                target.mem_dc,
+                (16, 16),
+                96,
+                background,
+                RECT::default(),
+                |_, _, _, _, _| unreachable!()
+            ));
+            canvas.draw_error(D2DERR_RECREATE_TARGET.into());
+            assert!(!canvas.take_recovery_redraw());
+            assert!(canvas.render_region(
+                target.mem_dc,
+                (16, 16),
+                96,
+                background,
+                frame,
+                |_, _, _, _, _| {}
+            ));
+        }
+    }
+
+    #[test]
+    fn a_narrow_icon_can_overhang_into_a_neighboring_tile() {
+        use crate::draw::draw_fluent_icon;
+        let mut canvas = D2dCanvas::new().unwrap();
+        let mut full = D2dCanvas::new().unwrap();
+        let mut tiled = D2dCanvas::new().unwrap();
+        assert!(full.ensure_size(80, 56) && tiled.ensure_size(80, 56));
+        let tile = RECT {
+            left: 8,
+            top: 4,
+            right: 32,
+            bottom: 52,
+        };
+        // Even the two-pixel guard falls short of the icon's layout box.
+        let paint = |rt: &ID2D1DCRenderTarget,
+                     dw: &IDWriteFactory,
+                     _: &ID2D1StrokeStyle,
+                     _: f32,
+                     _: f32| {
+            draw_fluent_icon(
+                rt,
+                dw,
+                "\u{E711}",
+                rect_f(36., 4., 2., 48.),
+                36.,
+                rgb(0xffffff),
+            );
+        };
+        for bg in [None, Some(rgb(0))] {
+            canvas.render_with_background(full.mem_dc, 80, 56, 96, bg, paint);
+            assert!(canvas.render_region(tiled.mem_dc, (80, 56), 96, bg, tile, paint));
+            let mut covered = false;
+            unsafe {
+                let _ = GdiFlush();
+                for y in tile.top..tile.bottom {
+                    for x in tile.left..tile.right {
+                        let color = GetPixel(full.mem_dc, x, y).0;
+                        covered |= color != 0;
+                        assert_eq!(GetPixel(tiled.mem_dc, x, y).0, color);
+                    }
+                }
+            }
+            assert!(covered);
+        }
+    }
 
     #[test]
     fn dirty_tile_matches_full_frame_without_touching_neighbors() {

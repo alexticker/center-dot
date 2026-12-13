@@ -92,7 +92,7 @@ impl App {
         let p = &self.palette;
         self.canvas
             .set_locale(if self.cfg.english { "en-US" } else { "zh-CN" });
-        self.canvas.render_region(
+        let presented = self.canvas.render_region(
             dc,
             (r.right, r.bottom),
             dpi,
@@ -119,6 +119,12 @@ impl App {
                 }
             },
         );
+        if !presented {
+            if self.canvas.take_recovery_redraw() {
+                repaint(h);
+            }
+            return;
+        }
         accessibility::publish(h, dpi, input, &self.cfg);
         if !is_menu {
             input.schedule_frame(&self.frames);
