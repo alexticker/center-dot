@@ -2,9 +2,14 @@
 //! Application commands and domain data belong to the host.
 mod buttons;
 pub mod collections;
+pub mod color;
 pub(crate) mod combo;
+pub mod feedback;
 pub(crate) mod menu;
 pub mod navigation;
+pub mod number;
+pub mod search;
+mod selection;
 pub mod settings;
 pub mod text;
 mod toggle;
