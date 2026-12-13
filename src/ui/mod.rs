@@ -180,3 +180,5 @@ impl Painter<'_, '_> {
         );
     }
 }
+#[cfg(test)]
+mod tests;
