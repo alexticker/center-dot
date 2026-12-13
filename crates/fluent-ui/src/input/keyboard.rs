@@ -59,6 +59,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.activation = None;
         match self.combo_key(code) {
             Key::Handled => return Navigation::Handled,
+            Key::Focus(action) => return Navigation::Focus(Some(action)),
             Key::Select(a) => {
                 self.activation = Some(Activation::Choice(a));
                 return Navigation::Activate(a);

@@ -103,7 +103,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             }
             Phase::Down => {
                 if open && hit.is_none() {
-                    self.outside_press();
+                    // Disabled commands and menu padding do not own targets.
+                    if !self.in_flyout(x, y) {
+                        self.outside_press();
+                    }
                     return Pointer::Idle;
                 }
                 self.clear_focus();

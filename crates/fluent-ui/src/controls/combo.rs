@@ -1,12 +1,15 @@
-//! Single-selection dropdown. The optional window host routes the flyout
-//! before the underlying page, and sends only committed options to the app.
+//! Single-selection and command flyouts share the window's modal input path.
+//! A command list never selects a value on a closed trigger's arrow key.
+mod menu;
 use crate::{Input, NodeId, Ui, draw::*, rgb, tokens::*, uia::Kind};
+pub(super) use menu::Anchor;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
 struct Entry<A> {
     trigger: NodeId,
     selected: usize,
     actions: Vec<A>,
+    menu: Option<menu::Menu>,
 }
 pub(crate) struct Combos<A> {
     entries: Vec<Entry<A>>,
@@ -14,6 +17,8 @@ pub(crate) struct Combos<A> {
     labels: Vec<String>,
     first: usize,
     rows: usize,
+    panel: Option<Rect>,
+    command_groups: Vec<Vec<NodeId>>,
 }
 impl<A> Default for Combos<A> {
     fn default() -> Self {
@@ -23,6 +28,8 @@ impl<A> Default for Combos<A> {
             labels: vec![],
             first: 0,
             rows: 0,
+            panel: None,
+            command_groups: vec![],
         }
     }
 }
@@ -30,6 +37,8 @@ impl<A: Copy + PartialEq> Combos<A> {
     pub fn begin(&mut self) {
         self.entries.clear();
         self.labels.clear();
+        self.command_groups.clear();
+        self.panel = None;
     }
     fn entry(&self, trigger: NodeId) -> Option<&Entry<A>> {
         self.entries.iter().find(|e| e.trigger == trigger)
@@ -39,6 +48,7 @@ impl<A: Copy + PartialEq> Combos<A> {
             self.owner = None;
             self.labels.clear();
             self.rows = 0;
+            self.panel = None;
         }
     }
     pub(crate) fn valid_owner(&self, trigger: NodeId) -> bool {
@@ -49,6 +59,7 @@ pub(crate) enum Key<A> {
     Pass,
     Handled,
     Select(A),
+    Focus(A),
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
@@ -78,6 +89,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             trigger,
             selected,
             actions: items.iter().map(|item| item.1).collect(),
+            menu: None,
         });
         state
     }
@@ -86,6 +98,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.combos
             .owner
             .filter(|owner| self.top_layer() == Some(*owner))
+    }
+    pub(crate) fn in_flyout(&self, x: f32, y: f32) -> bool {
+        self.active_combo().is_some() && self.combos.panel.is_some_and(|area| hit_test(area, x, y))
     }
     fn focused_combo(&self) -> Option<NodeId> {
         self.active_combo().or_else(|| {
@@ -102,13 +117,16 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         match code {
             40 => {
                 self.active_combo().is_some()
-                    || self.focused_combo().is_some_and(|id| self.open_combo(id))
+                    || self
+                        .focused_combo()
+                        .or_else(|| self.split_menu())
+                        .is_some_and(|id| self.open_combo(id))
             }
             38 if self.active_combo().is_some() => self.close_layer(),
             _ => false,
         }
     }
-    /// Consume ComboBox triggers, forwarding committed options to the application.
+    /// Consume ComboBox and command-menu triggers, forwarding committed actions.
     /// Commands can be reused by other controls. Resolve the originating node
     /// before closing a layer changes focus, hover and the active target list.
     pub fn activate_control(&mut self, action: A) -> bool {
@@ -136,33 +154,53 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         true
     }
     pub(crate) fn combo_key(&mut self, code: u32) -> Key<A> {
-        let Some(id) = self.focused_combo() else {
+        let open = self.active_combo().is_some();
+        if !open && let Some(action) = self.command_arrow(code) {
+            return Key::Focus(action);
+        }
+        let Some(id) = self.focused_combo().or_else(|| {
+            if matches!(code, 38 | 40 | 115) {
+                self.split_menu()
+            } else {
+                None
+            }
+        }) else {
             return Key::Pass;
         };
         let Some(e) = self.combos.entry(id) else {
             return Key::Pass;
         };
-        let open = self.active_combo().is_some();
+        if !open && let Some(menu) = &e.menu {
+            if !matches!(code, 13 | 32 | 38 | 40 | 115) {
+                return Key::Pass;
+            }
+            let last = e.actions[menu.last()];
+            if self.open_combo(id) && code == 38 {
+                self.focus = Some(last);
+            }
+            return Key::Handled;
+        }
         let i = if open {
             e.actions
                 .iter()
                 .position(|&a| Some(a) == self.focus)
+                .filter(|&i| e.menu.as_ref().is_none_or(|menu| menu.enabled[i]))
                 .unwrap_or(e.selected)
         } else {
             e.selected
         };
         let end = e.actions.len() - 1;
-        let next = match code {
-            9 | 27 if open => {
+        let next = match (code, &e.menu) {
+            (9 | 27, _) if open => {
                 self.close_layer();
                 return if code == 9 { Key::Pass } else { Key::Handled };
             }
-            13 | 32 if open => {
+            (13 | 32, _) if open => {
                 let a = e.actions[i];
                 self.close_layer();
                 return Key::Select(a);
             }
-            13 | 32 | 115 => {
+            (13 | 32 | 115, _) => {
                 if open {
                     self.close_layer();
                 } else {
@@ -170,12 +208,16 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 }
                 return Key::Handled;
             }
-            36 => 0,
-            35 => end,
-            38 => i.saturating_sub(1),
-            40 => (i + 1).min(end),
-            33 if open => i.saturating_sub(self.combos.rows.max(1)),
-            34 if open => (i + self.combos.rows.max(1)).min(end),
+            (_, Some(menu)) => match menu.navigate(i, code, self.combos.rows) {
+                Some(next) => next,
+                None => return Key::Handled,
+            },
+            (36, _) => 0,
+            (35, _) => end,
+            (38, _) => i.saturating_sub(1),
+            (40, _) => (i + 1).min(end),
+            (33, _) if open => i.saturating_sub(self.combos.rows.max(1)),
+            (34, _) if open => (i + self.combos.rows.max(1)).min(end),
             _ => return if open { Key::Handled } else { Key::Pass },
         };
         let a = e.actions[next];
@@ -269,6 +311,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         let Some(e) = self.input.combos.entry(owner) else {
             return;
         };
+        if e.menu.is_some() {
+            self.command_flyout(owner, parent, trigger.area);
+            return;
+        }
         let at = e
             .actions
             .iter()
@@ -289,6 +335,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         }
         self.input.combos.first = first;
         self.input.combos.rows = rows;
+        self.input.combos.panel = Some(r);
         let p = self.pal;
         if !p.high_contrast {
             let mut shadow = rgb(0);

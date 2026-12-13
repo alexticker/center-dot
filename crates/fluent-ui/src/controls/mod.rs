@@ -4,6 +4,7 @@ mod buttons;
 pub mod collections;
 pub mod color;
 pub(crate) mod combo;
+pub mod commands;
 pub mod feedback;
 pub(crate) mod menu;
 pub mod navigation;

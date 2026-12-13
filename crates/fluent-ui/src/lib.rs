@@ -46,11 +46,14 @@ pub use ui::{Surface, Ui, rgb};
 
 pub use controls::collections::ListItem;
 pub use controls::color::picker;
+pub use controls::commands::CommandItem;
 pub use controls::feedback::tooltip;
 pub use controls::navigation::{Icon, NavItem, PageLayout, ScrollBar};
 pub use controls::settings::{DETAIL, ROW, SettingsCard, SettingsGroup, ToggleCard};
 pub use controls::{ButtonContent, ShortcutButtons, ToggleLabels};
-pub use controls::{collections, color, feedback, navigation, number, search, settings, text};
+pub use controls::{
+    collections, color, commands, feedback, navigation, number, search, settings, text,
+};
 
 // Keep existing clients building while new code imports by component family.
 #[doc(hidden)]
