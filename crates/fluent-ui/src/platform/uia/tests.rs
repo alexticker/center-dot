@@ -274,6 +274,82 @@ fn com_fragments_navigate_groups_and_return_live_selection() -> Result<()> {
 }
 
 #[test]
+fn projected_tree_keeps_input_order_but_branches_have_their_own_children() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let mut input = crate::Input::<u8, u8>::default();
+    let mut render = |open| {
+        input.begin_pass(true);
+        input.group("files", "Files", Container::Tree, |input| {
+            let area = D2D_RECT_F {
+                left: 0.,
+                top: 0.,
+                right: 32.,
+                bottom: 32.,
+            };
+            input.register(area, 1, || ("Folder".into(), Kind::Expander(open)));
+            input.register(area, 2, || ("Folder".into(), Kind::TreeItem(false)));
+            input.set_semantic_parent(0, 1);
+            if open {
+                input.register(area, 3, || ("File".into(), Kind::TreeItem(true)));
+                input.set_semantic_parent(2, 1);
+            }
+        });
+        input.end_pass();
+        input.clear_focus();
+        for expected in if open {
+            &[1, 2, 3, 1][..]
+        } else {
+            &[1, 2, 1][..]
+        } {
+            input.advance(1);
+            assert_eq!(input.focus, Some(*expected));
+        }
+        let nodes = input.semantic_nodes(|id| id.to_string(), |_| false, |_| None);
+        tree.data.lock().unwrap().publish(nodes);
+    };
+    render(true);
+    let root: IRawElementProviderFragment = tree.root().into();
+    let expand = |f: &IRawElementProviderFragment| -> Result<IExpandCollapseProvider> {
+        let p: IRawElementProviderSimple = f.cast()?;
+        unsafe { p.GetPatternProvider(UIA_ExpandCollapsePatternId)?.cast() }
+    };
+    unsafe {
+        let folders = root.Navigate(NavigateDirection_FirstChild)?;
+        let row = folders.Navigate(NavigateDirection_FirstChild)?;
+        let arrow = expand(&row.Navigate(NavigateDirection_FirstChild)?)?;
+        let leaf = expand(&row.Navigate(NavigateDirection_LastChild)?)?;
+        let branch = expand(&row)?;
+        assert_eq!(branch.ExpandCollapseState()?, ExpandCollapseState_Expanded);
+        assert_eq!(arrow.ExpandCollapseState()?, ExpandCollapseState_Expanded);
+        assert_eq!(leaf.ExpandCollapseState()?, ExpandCollapseState_LeafNode);
+        assert_eq!(
+            leaf.Expand().unwrap_err().code().0 as u32,
+            UIA_E_INVALIDOPERATION
+        );
+        {
+            let mut data = tree.data.lock().unwrap();
+            let arrow_id = data.nodes[1].arrow.unwrap().0;
+            data.pending
+                .push_back((arrow_id, Request::Activate, Some(false)));
+            let invocation = data.take().unwrap();
+            assert_eq!(invocation.target, 0);
+            assert_eq!(invocation.key, "1");
+        }
+        render(false);
+        assert_eq!(branch.ExpandCollapseState()?, ExpandCollapseState_Collapsed);
+        assert_eq!(arrow.ExpandCollapseState()?, ExpandCollapseState_Collapsed);
+        assert_eq!(
+            leaf.ExpandCollapseState().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_new_ambiguous_automation_key_cannot_inherit_a_queued_command() {
     let mut s = Snapshot::default();
     s.publish(vec![button("play")]);
@@ -282,6 +358,39 @@ fn a_new_ambiguous_automation_key_cannot_inherit_a_queued_command() {
     s.publish(vec![button("play"), button("play")]);
     assert!(s.take().is_none());
     assert!(s.index(id).is_none());
+}
+
+#[test]
+fn range_provider_reports_the_actual_page_up_step() -> Result<()> {
+    use crate::{WindowRuntime, input::Navigation};
+    for (lo, hi) in [(-256, 256), (0, 4), (0, 100)] {
+        let mut w = WindowRuntime::<u8>::default();
+        w.begin_pass(true);
+        w.slider_base(D2D_RECT_F::default(), 0, "value", 0, (lo, hi));
+        w.end_pass();
+        w.advance(1);
+        let Navigation::Set(0, step) = w.navigate(33, false) else {
+            panic!("page up was not handled");
+        };
+        let tree = Tree {
+            hwnd: 0,
+            data: Arc::default(),
+        };
+        tree.data.lock().unwrap().publish(w.semantic_nodes(
+            |_| "value".into(),
+            |_| false,
+            |_| None,
+        ));
+        let id = tree.data.lock().unwrap().nodes[0].id;
+        let provider: IRawElementProviderSimple = tree.child(id).into();
+        let range: IRangeValueProvider = unsafe {
+            provider
+                .GetPatternProvider(UIA_RangeValuePatternId)?
+                .cast()?
+        };
+        assert_eq!(unsafe { range.LargeChange()? }, f64::from(step));
+    }
+    Ok(())
 }
 
 #[test]

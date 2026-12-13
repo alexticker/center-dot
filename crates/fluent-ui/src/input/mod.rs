@@ -1,0 +1,524 @@
+//! Per-window interaction state, hit targets and UI Automation publication.
+mod geometry;
+mod keyboard;
+mod mount;
+mod regions;
+mod semantics;
+#[cfg(test)]
+mod tests;
+use crate::platform::wake::WindowWake;
+use crate::{
+    core::{Identity, Key, NodeId, Tree},
+    reactive,
+};
+use geometry::Viewport;
+type Rect = D2D_RECT_F;
+mod pointer;
+pub use keyboard::Navigation;
+pub use pointer::Phase;
+
+use crate::{
+    draw::hit_test,
+    motion::{Motion, Track},
+    tokens::SLIDER_THUMB_INSET,
+    uia::{self, Kind},
+};
+use windows::Win32::{Foundation::HWND, Graphics::Direct2D::Common::D2D_RECT_F};
+
+/// A slider's normalized position. Painting and pointer capture share this mapping.
+pub fn fraction(value: i32, (lo, hi): (i32, i32)) -> f32 {
+    if hi <= lo {
+        return 0.;
+    }
+    ((value.clamp(lo, hi) as f64 - lo as f64) / (hi as f64 - lo as f64)) as f32
+}
+
+#[derive(Clone, Copy)]
+pub struct Hit<A> {
+    pub area: D2D_RECT_F,
+    pub action: A,
+}
+impl<A> Hit<A> {
+    /// Slider hit areas include a thumb radius at either end.
+    pub fn slider_value(&self, x: f32, (lo, hi): (i32, i32)) -> i32 {
+        let fraction = (x - self.area.left - SLIDER_THUMB_INSET)
+            / (self.area.right - self.area.left - 2. * SLIDER_THUMB_INSET).max(1.);
+        (lo as f64 + (fraction.clamp(0., 1.) as f64 * (hi as f64 - lo as f64)).round()) as i32
+    }
+}
+
+/// Output of a pointer event. Slider values already account for the thumb radius.
+#[derive(Debug, PartialEq)]
+pub enum Pointer<A> {
+    Idle,
+    Activate(A),
+    Set(A, i32),
+    Scroll(f32),
+    /// Normalized coordinates in the captured rectangle, clamped on both axes.
+    Point(A, f32, f32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Drag {
+    Click,
+    Slider(i32, i32, i32),
+    Plane,
+}
+#[derive(Clone, Copy)]
+struct Control<A> {
+    id: NodeId,
+    hit: Hit<A>,
+    drag: Drag,
+    viewport: Viewport,
+    layer: Option<NodeId>,
+}
+
+struct Target<A> {
+    passive: bool,
+    paint_bounds: Rect,
+    control: Control<A>,
+    description: Option<(String, Kind)>,
+    key: Option<Key>,
+    group: Option<usize>,
+    semantic_parent: Option<usize>,
+}
+
+/// A keyboard choice is already committed when the host receives it. It
+/// need not have a projected row (the combo may have been closed throughout).
+enum Activation<A> {
+    Node(NodeId),
+    Choice(A),
+}
+
+/// One runtime per window, shared by the built-in host, custom hosts and tests.
+/// The tree owns lifetimes, the projection determines traversal and paint order.
+pub struct WindowRuntime<A, P = ()> {
+    wake: Option<WindowWake>,
+    text_caret: Option<Rect>,
+    scale: f32,
+    paint_clip: Option<windows::Win32::Foundation::RECT>,
+    animation: crate::damage::Damage,
+    pub(crate) native_capture: Option<crate::platform::NativeCapture>,
+    tree: Tree<A>,
+    pub(crate) layers: crate::layers::Stack,
+    pub(crate) parent: Option<NodeId>,
+    activation: Option<Activation<A>>,
+    graph: reactive::Runtime,
+    viewports: Vec<Viewport>,
+    regions: Vec<semantics::Region>,
+    region: Option<usize>,
+    pub(crate) combos: crate::controls::combo::Combos<A>,
+    pub clip_top: f32,
+    targets: Vec<Target<A>>,
+    accessible: bool,
+    groups: Vec<(std::ops::Range<usize>, bool)>,
+    thumb_offset: f32,
+    thumb_start: Option<f32>,
+    custom_focus: Option<NodeId>,
+    focus_id: Option<NodeId>,
+    hover_id: Option<NodeId>,
+    pub motion: Motion<A, P>,
+    pub hover: Option<A>,
+    down: Option<Control<A>>,
+    scroll_grab: Option<f32>,
+    pub(crate) scroll_hover: bool,
+    /// The command at the focus stop. Use focus_node for repeated commands.
+    pub focus: Option<A>,
+}
+pub use WindowRuntime as Input;
+
+impl<A, P> Default for WindowRuntime<A, P> {
+    fn default() -> Self {
+        Self {
+            wake: None,
+            text_caret: None,
+            scale: 1.,
+            paint_clip: None,
+            animation: Default::default(),
+            native_capture: None,
+            tree: Tree::default(),
+            layers: Default::default(),
+            parent: None,
+            activation: None,
+            graph: reactive::Runtime::new(),
+            viewports: vec![],
+            regions: vec![],
+            region: None,
+            combos: Default::default(),
+            clip_top: 0.,
+            targets: vec![],
+            accessible: false,
+            groups: vec![],
+            thumb_offset: 0.,
+            thumb_start: None,
+            custom_focus: None,
+            focus_id: None,
+            hover_id: None,
+            motion: Motion::default(),
+            hover: None,
+            down: None,
+            scroll_grab: None,
+            scroll_hover: false,
+            focus: None,
+        }
+    }
+}
+
+impl<A, P> Drop for WindowRuntime<A, P> {
+    fn drop(&mut self) {
+        // A cleanup may write a signal. Disconnect native resources and
+        // dispose the entire tree before any remaining subscribers run.
+        self.wake = None;
+        drop(self.native_capture.take());
+        self.graph.batch(|| drop(std::mem::take(&mut self.tree)));
+    }
+}
+
+impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+    pub fn reactive(&self) -> &reactive::Runtime {
+        &self.graph
+    }
+    pub fn hovered_node(&self) -> Option<NodeId> {
+        self.hover_id.filter(|_| self.hover.is_some())
+    }
+    pub fn tree(&self) -> &Tree<A> {
+        &self.tree
+    }
+    pub fn begin_frame(&mut self, hwnd: HWND) {
+        self.attach_window(hwnd);
+        self.begin_pass(uia::active(hwnd));
+        self.scale =
+            unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96) as f32 / 96.;
+    }
+    fn attach_window(&mut self, hwnd: HWND) {
+        if self
+            .native_capture
+            .as_ref()
+            .is_some_and(|capture| capture.0 != hwnd)
+        {
+            self.cancel_capture();
+        }
+        WindowWake::attach(&mut self.wake, &self.graph, hwnd);
+    }
+    /// Disconnect native invalidation before destroying a custom host that
+    /// outlives its window. Dropping the runtime also disconnects it.
+    pub fn detach_window(&mut self) {
+        self.cancel_capture();
+        self.wake = None;
+    }
+    /// Start a projection without consulting a native window.
+    pub fn begin_pass(&mut self, accessible: bool) {
+        self.activation = None;
+        self.paint_clip = None;
+        self.scale = 1.;
+        self.text_caret = None;
+        self.animation = Default::default();
+        self.tree.begin();
+        self.layers.begin();
+        self.parent = None;
+        self.region = None;
+        self.regions.clear();
+        self.viewports.clear();
+        self.combos.begin();
+        if self
+            .focus_id
+            .is_some_and(|id| self.command(id) != self.focus)
+        {
+            self.focus_id = None;
+        }
+        if self
+            .hover_id
+            .is_some_and(|id| self.command(id) != self.hover)
+        {
+            self.hover_id = None;
+        }
+        self.targets.clear();
+        self.groups.clear();
+        self.clip_top = 0.;
+        self.custom_focus = None;
+        self.accessible = accessible;
+    }
+    /// Commit after all overlays, before publishing the accessibility snapshot.
+    pub fn end_pass(&mut self) {
+        debug_assert!(self.viewports.is_empty() && self.parent.is_none() && self.region.is_none());
+        // Child cleanup can write signals. Notify only after every retiring
+        // scope has been disconnected, including its now-absent parent.
+        self.graph.batch(|| self.tree.finish());
+        self.retain_layers();
+        if let Some(id) = self.focus_id {
+            match self.command(id) {
+                None if self.focus.is_some() && self.focused().is_none() => self.clear_focus(),
+                value if value != self.focus => self.focus_id = None,
+                _ => {}
+            }
+        }
+        if self.hover_id.is_some_and(|id| !self.tree.contains(id)) {
+            self.mouse_leave();
+        }
+        if let Some(held) = self.down {
+            // Use the latest bounds throughout a resize or scroll. If the
+            // binding changed during capture, neither action should fire.
+            if let Some(target) = self.targets.iter().find(|t| {
+                t.control.id == held.id
+                    && t.control.hit.action == held.hit.action
+                    && self.layers.admits(t.control.layer)
+                    && !t.passive
+            }) {
+                self.down = Some(target.control);
+            } else {
+                self.cancel_capture();
+            }
+        }
+    }
+    pub fn get(&self, index: usize) -> Option<Hit<A>> {
+        self.targets.get(index).map(|t| t.control.hit)
+    }
+    pub fn node_at(&self, index: usize) -> Option<NodeId> {
+        self.targets.get(index).map(|t| t.control.id)
+    }
+    pub(crate) fn can_open(&self, id: NodeId) -> bool {
+        self.targets
+            .iter()
+            .any(|t| t.control.id == id && self.layers.admits(t.control.layer) && !t.passive)
+    }
+    pub(crate) fn index_of(&self, id: NodeId) -> Option<usize> {
+        self.targets.iter().position(|t| t.control.id == id)
+    }
+    pub fn command(&self, id: NodeId) -> Option<A> {
+        self.targets
+            .iter()
+            .find(|t| t.control.id == id)
+            .map(|t| t.control.hit.action)
+    }
+    fn active_index(&self, action: A) -> Option<usize> {
+        self.targets.iter().position(|t| {
+            !t.passive && self.layers.admits(t.control.layer) && t.control.hit.action == action
+        })
+    }
+    fn focused_index(&self) -> Option<usize> {
+        let a = self.focus?;
+        if let Some(id) = self.focus_id {
+            let i = self.index_of(id)?;
+            let t = &self.targets[i];
+            if t.control.hit.action == a {
+                return (!t.passive && self.layers.admits(t.control.layer)).then_some(i);
+            }
+        }
+        self.active_index(a)
+    }
+    pub fn focused_node(&self) -> Option<NodeId> {
+        self.node_at(self.focused_index()?)
+    }
+    pub fn focus_node(&mut self, id: NodeId) -> bool {
+        let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.control.id == id && self.layers.admits(t.control.layer) && !t.passive)
+        else {
+            return false;
+        };
+        self.focus = Some(t.control.hit.action);
+        self.focus_id = Some(id);
+        true
+    }
+    pub fn clear_focus(&mut self) {
+        self.focus = None;
+        self.focus_id = None;
+    }
+    pub fn focus_action(&mut self, action: A) {
+        self.focus = Some(action);
+        self.focus_id = self.active_index(action).and_then(|i| self.node_at(i));
+    }
+    pub fn custom_focus(&mut self, action: A) -> bool {
+        if self.focus == Some(action)
+            && let Some(id) = self.focused_node()
+            && self
+                .targets
+                .last()
+                .is_none_or(|t| t.control.hit.action != action || t.control.id == id)
+        {
+            self.custom_focus = Some(id);
+            return true;
+        }
+        false
+    }
+    pub(crate) fn focus_ring_target(&self) -> Option<Hit<A>> {
+        let t = &self.targets[self.focused_index()?];
+        if Some(t.control.id) == self.custom_focus {
+            return None;
+        }
+        let hit = t.control.hit;
+        let area = t.control.viewport.intersect(hit.area);
+        (area == hit.area).then_some(hit)
+    }
+    pub fn focused(&self) -> Option<Hit<A>> {
+        self.get(self.focused_index()?)
+    }
+    pub(crate) fn targets_for(&mut self, action: A) -> Option<NodeId> {
+        match self.activation.take() {
+            Some(Activation::Choice(a)) if a == action => return None,
+            Some(Activation::Node(id)) if self.command(id) == Some(action) => return Some(id),
+            _ => {}
+        }
+        self.hovered_node()
+            .filter(|id| self.command(*id) == Some(action) && self.can_open(*id))
+            .or_else(|| {
+                self.focused_node()
+                    .filter(|id| self.command(*id) == Some(action))
+            })
+            .or_else(|| self.node_at(self.active_index(action)?))
+    }
+    pub(crate) fn node_anchor(&self, node: NodeId) -> Option<Hit<A>> {
+        let c = self
+            .targets
+            .iter()
+            .find(|t| !t.passive && t.control.id == node && self.layers.admits(t.control.layer))?
+            .control;
+        Some(Hit {
+            area: c.viewport.intersect(c.hit.area),
+            action: c.hit.action,
+        })
+    }
+    pub fn at(&self, x: f32, y: f32, fixed: impl Fn(A) -> bool) -> Option<Hit<A>> {
+        self.control_at(x, y, fixed).map(|c| c.hit)
+    }
+    fn control_at(&self, x: f32, y: f32, fixed: impl Fn(A) -> bool) -> Option<Control<A>> {
+        self.targets
+            .iter()
+            .rev()
+            .filter(|t| !t.passive)
+            .map(|t| t.control)
+            .find(|c| {
+                hit_test(c.hit.area, x, y)
+                    && c.viewport.clip.is_none_or(|r| {
+                        (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+                    })
+                    && self.layers.admits(c.layer)
+                    && (c.layer.is_some()
+                        || c.viewport.clip.is_some()
+                        || y >= self.clip_top
+                        || fixed(c.hit.action))
+            })
+    }
+    pub(crate) fn set_semantic_parent(&mut self, index: usize, parent: usize) {
+        assert!(index != parent);
+        self.targets[index].semantic_parent = Some(parent);
+    }
+    pub(crate) fn cursor(&self) -> usize {
+        self.targets.len()
+    }
+    pub(crate) fn remove_overlay(&mut self, start: usize) {
+        self.targets.truncate(start);
+        self.groups.retain(|(range, _)| range.end <= start);
+    }
+    pub fn register(
+        &mut self,
+        area: Rect,
+        action: A,
+        describe: impl FnOnce() -> (String, Kind),
+    ) -> (f32, bool) {
+        self.register_control(area, action, Drag::Click, describe)
+    }
+    /// Explicit sibling key. The same message can be sent by many controls.
+    pub fn register_keyed(
+        &mut self,
+        key: impl Into<Key>,
+        area: Rect,
+        action: A,
+        describe: impl FnOnce() -> (String, Kind),
+    ) -> (f32, bool) {
+        self.add(
+            Some(Identity::Named(key.into())),
+            area,
+            action,
+            Some(Drag::Click),
+            |_| describe(),
+        )
+    }
+    /// Set visual bounds when the most recently registered control paints
+    /// beyond its hit target. Input and accessibility keep the original bounds.
+    pub fn set_paint_bounds(&mut self, area: Rect) {
+        let bounds = self.viewport().map(area);
+        if let Some(t) = self.targets.last_mut() {
+            t.paint_bounds = bounds;
+        }
+    }
+
+    pub fn passive(&mut self, area: Rect, action: A, describe: impl FnOnce() -> (String, Kind)) {
+        self.add(None, area, action, None, |_| describe());
+    }
+    pub(crate) fn register_control(
+        &mut self,
+        area: Rect,
+        action: A,
+        drag: Drag,
+        describe: impl FnOnce() -> (String, Kind),
+    ) -> (f32, bool) {
+        self.add(None, area, action, Some(drag), |_| describe())
+    }
+    pub(crate) fn register_node(
+        &mut self,
+        area: Rect,
+        action: A,
+        describe: impl FnOnce(NodeId) -> (String, Kind),
+    ) -> (f32, bool) {
+        self.add(None, area, action, Some(Drag::Click), describe)
+    }
+    fn add(
+        &mut self,
+        identity: Option<Identity<A>>,
+        area: Rect,
+        action: A,
+        drag: Option<Drag>,
+        describe: impl FnOnce(NodeId) -> (String, Kind),
+    ) -> (f32, bool) {
+        let passive = drag.is_none();
+        let identity = identity.unwrap_or(Identity::Legacy(action, passive));
+        let key = match identity {
+            Identity::Named(key) => Some(key),
+            _ => None,
+        };
+        let id = self.tree.visit(self.parent, identity);
+        let viewport = self.viewport();
+        let hit = Hit {
+            area: viewport.map(area),
+            action,
+        };
+        self.targets.push(Target {
+            paint_bounds: hit.area,
+            control: Control {
+                id,
+                viewport,
+                hit,
+                layer: self.layers.projecting,
+                drag: drag.unwrap_or(Drag::Click),
+            },
+            key,
+            passive,
+            group: self.region,
+            semantic_parent: None,
+            description: self.accessible.then(|| describe(id)),
+        });
+        if passive {
+            return (0., false);
+        }
+        if self.focus_id == Some(id) {
+            self.focus = Some(action);
+        }
+        if self.hover_id == Some(id) {
+            self.hover = Some(action);
+        }
+        if self.focus == Some(action)
+            && self.focus_id.is_none()
+            && self.layers.admits(self.layers.projecting)
+        {
+            self.focus_id = Some(id);
+        }
+        let hover = self.hover_id == Some(id) && self.hover == Some(action);
+        (
+            self.motion
+                .sample_node(id, Track::Hover(action), u8::from(hover) as f32),
+            self.down.is_some_and(|c| c.id == id),
+        )
+    }
+}
