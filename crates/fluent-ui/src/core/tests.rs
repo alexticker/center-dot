@@ -134,3 +134,33 @@ fn reversing_keyed_rows_keeps_children_local_and_reuses_state() {
     tree.finish();
     assert_eq!(comparisons.get(), 512);
 }
+
+#[test]
+fn an_empty_parent_does_not_claim_a_recycled_sibling_from_another_chain() {
+    let mut tree = Tree::<u8>::default();
+    let row = |n| Region(Key("row", n));
+    let item = Legacy(1, false);
+    let a = tree.visit(None, row(0));
+    let retired = tree.visit(Some(a), item);
+    let b = tree.visit(None, row(1));
+    tree.begin();
+    assert_eq!(tree.visit(None, row(0)), a);
+    assert_eq!(tree.visit(None, row(1)), b);
+    // A host may start a new pass without finishing the last one explicitly.
+    tree.begin();
+    assert_eq!(tree.visit(None, row(1)), b);
+    let under_b = tree.visit(Some(b), item);
+    assert_eq!(retired.slot, under_b.slot);
+    assert_ne!(retired, under_b);
+    assert_eq!(tree.visit(None, row(0)), a);
+    let under_a = tree.visit(Some(a), item);
+    assert_ne!(under_a, under_b);
+    tree.finish();
+    tree.begin();
+    for (i, (parent, child)) in [(a, under_a), (b, under_b)].into_iter().enumerate() {
+        assert_eq!(tree.visit(None, row(i as u64)), parent);
+        assert_eq!(tree.visit(Some(parent), item), child);
+        assert_eq!(tree.parent(child), Some(parent));
+    }
+    tree.finish();
+}

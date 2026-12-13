@@ -42,6 +42,35 @@ fn reordered_focus_and_arrow_navigation_follow_nodes_with_repeated_commands() {
 }
 
 #[test]
+fn projection_index_rejects_retired_slots_foreign_windows_and_truncated_overlays() {
+    let mut input = Input::<u8>::default();
+    let mut foreign = Input::<u8>::default();
+    project(&mut input, &[(1, 10), (2, 20)]);
+    project(&mut foreign, &[(1, 10), (2, 20)]);
+    let anchor = input.node_at(0).unwrap();
+    let stale = input.node_at(1).unwrap();
+    let other = foreign.node_at(1).unwrap();
+    assert_eq!(input.command(stale), Some(20));
+    assert_eq!(input.command(other), None);
+    input.remove_overlay(1);
+    assert_eq!(input.command(stale), None);
+    input.register(Rect::default(), 20, || ("Replacement".into(), Kind::Button));
+    assert_eq!(input.index_of(stale), None);
+    assert!(!input.focus_node(stale));
+    assert!(input.node_anchor(stale).is_none());
+    assert_eq!(input.index_of(anchor), Some(0));
+
+    project(&mut input, &[]);
+    assert_eq!(input.command(anchor), None);
+    project(&mut input, &[(3, 30), (4, 40)]);
+    let new = input.node_at(0).unwrap();
+    assert_eq!(anchor.slot(), new.slot());
+    assert_eq!(input.command(new), Some(30));
+    assert_eq!(input.command(anchor), None);
+    assert_eq!(input.index_of(stale), None);
+}
+
+#[test]
 fn pointer_capture_ends_on_removal_or_rebinding() {
     let mut input = Input::default();
     for next in [&[(2, 1)][..], &[(1, 2)][..]] {

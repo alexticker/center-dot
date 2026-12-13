@@ -17,25 +17,41 @@ pub enum Navigation<A> {
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub fn advance(&mut self, delta: isize) {
-        let current = self.focused_node();
-        let mut ids = self
-            .targets
-            .iter()
-            .filter(|t| !t.passive && self.layers.admits(t.control.layer))
-            .map(|t| t.control.id);
-        let count = ids.clone().count();
-        if count == 0 {
+        let current = self.focused_index();
+        let len = self.targets.len();
+        let eligible = |&i: &usize| {
+            let t = &self.targets[i];
+            !t.passive && self.layers.admits(t.control.layer)
+        };
+        // A Tab needs only the nearest eligible sibling. Count the stops
+        // only for a larger jump that might wrap more than once.
+        let steps = delta.unsigned_abs();
+        let skip = if current.is_some() && steps > 1 {
+            (steps - 1) % (0..len).filter(eligible).count()
+        } else {
+            0
+        };
+        let next = match (delta, current) {
+            (0, Some(i)) => Some(i),
+            (1.., _) => {
+                let start = current.map_or(0, |i| i + 1);
+                (start..len).chain(0..start).filter(eligible).nth(skip)
+            }
+            _ => {
+                let start = current.unwrap_or(len);
+                (0..start)
+                    .rev()
+                    .chain((start..len).rev())
+                    .filter(eligible)
+                    .nth(skip)
+            }
+        };
+        if let Some(i) = next {
+            let control = &self.targets[i].control;
+            self.focus = Some(control.hit.action);
+            self.focus_id = Some(control.id);
+        } else {
             self.clear_focus();
-            return;
-        }
-        let next = ids
-            .clone()
-            .position(|id| Some(id) == current)
-            .map_or(if delta > 0 { 0 } else { count - 1 }, |i| {
-                (i as isize + delta).rem_euclid(count as isize) as usize
-            });
-        if let Some(id) = ids.nth(next) {
-            self.focus_node(id);
         }
     }
     pub fn navigate(&mut self, code: u32, shift: bool) -> Navigation<A> {
@@ -153,6 +169,26 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
 mod tests {
     use super::*;
     use crate::uia::Kind;
+
+    #[test]
+    fn tab_steps_skip_passive_items_wrap_and_accept_large_jumps() {
+        let mut input = Input::<u8>::default();
+        input.passive(Default::default(), 0, || unreachable!());
+        input.advance(-1);
+        assert_eq!(input.focused_node(), None);
+        for _ in 0..3 {
+            input.register(Default::default(), 1, || unreachable!());
+            input.passive(Default::default(), 0, || unreachable!());
+        }
+        input.advance(-1);
+        assert_eq!(input.focused_node(), input.node_at(5));
+        let mut index = 2i128;
+        for delta in [1isize, -1, 0, 1, 1, -2, 3, 4, isize::MAX, isize::MIN] {
+            input.advance(delta);
+            index = (index + delta as i128).rem_euclid(3);
+            assert_eq!(input.focused_node(), input.node_at(index as usize * 2 + 1));
+        }
+    }
 
     #[test]
     fn keyboard_groups_ranges_and_passive_nodes() {

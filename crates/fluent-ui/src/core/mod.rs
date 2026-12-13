@@ -57,13 +57,19 @@ impl<A> Identity<A> {
     }
 }
 
+// Links are private to one reconciliation. No previous slot can be recycled
+// until finish, so a link only needs the slot, not another generation.
+// Generation allocation stops before u32::MAX slots can be created.
+const END: u32 = u32::MAX;
+
 struct Entry<A> {
     id: NodeId,
     identity: Identity<A>,
     parent: Option<NodeId>,
     used: bool,
-    // Next unclaimed, implicit sibling in the previous projection.
-    next: Option<NodeId>,
+    // The unclaimed implicit children of this node, and its sibling link.
+    first_child: u32,
+    next: u32,
     state: Option<Box<dyn Any>>,
 }
 
@@ -75,9 +81,7 @@ pub struct Tree<A> {
     order: Vec<NodeId>,
     previous: Vec<NodeId>,
     keyed: HashMap<(Option<NodeId>, Key), NodeId>,
-    // One chain per parent. Reuse the arena slots instead of allocating a
-    // child list for every row of a keyed collection.
-    pending: HashMap<Option<NodeId>, Option<NodeId>>,
+    first_root: u32,
 }
 impl<A> Default for Tree<A> {
     fn default() -> Self {
@@ -87,7 +91,7 @@ impl<A> Default for Tree<A> {
             order: vec![],
             previous: vec![],
             keyed: HashMap::new(),
-            pending: HashMap::new(),
+            first_root: END,
         }
     }
 }
@@ -118,24 +122,37 @@ impl<A> Tree<A> {
     pub fn nodes(&self) -> &[NodeId] {
         &self.order
     }
+    fn first_child(&mut self, parent: Option<NodeId>) -> &mut u32 {
+        match parent {
+            None => &mut self.first_root,
+            Some(parent) => &mut self.entry_mut(parent).expect("live parent").first_child,
+        }
+    }
     pub(crate) fn begin(&mut self) {
         self.finish();
         std::mem::swap(&mut self.order, &mut self.previous);
-        for &id in self.previous.iter().rev() {
-            let entry = self.slots[id.slot as usize].as_mut().unwrap();
+        for i in (0..self.previous.len()).rev() {
+            let id = self.previous[i];
+            let entry = self.slots[id.slot()].as_mut().unwrap();
             entry.used = false;
             if entry.identity.explicit_key().is_none() {
-                entry.next = self.pending.insert(entry.parent, Some(id)).flatten();
+                let parent = entry.parent;
+                let next = std::mem::replace(self.first_child(parent), id.slot);
+                self.slots[id.slot()].as_mut().unwrap().next = next;
             }
         }
     }
     pub(crate) fn finish(&mut self) {
-        self.pending.clear();
+        self.first_root = END;
         for id in self.previous.drain(..).rev() {
             let slot = &mut self.slots[id.slot as usize];
-            if let Some(entry) = slot.as_ref()
-                && !entry.used
-            {
+            if let Some(entry) = slot.as_mut() {
+                if entry.used {
+                    // Remaining children may have been retired and their
+                    // slots may belong to another parent on the next pass.
+                    entry.first_child = END;
+                    continue;
+                }
                 // Changing roles under the same key may already have mounted
                 // a replacement. Only remove the retiring node's mapping.
                 if let Some(key) = entry.identity.explicit_key()
@@ -168,22 +185,21 @@ impl<A: Copy + PartialEq> Tree<A> {
     // keyed ancestors moved. A reorder scans just this parent's remaining
     // implicit siblings and consumes the first match, preserving occurrences.
     fn claim_sibling(&mut self, parent: Option<NodeId>, identity: Identity<A>) -> Option<NodeId> {
-        let head = self.pending.get_mut(&parent)?;
-        let mut current = *head;
-        let mut previous: Option<usize> = None;
-        while let Some(id) = current {
-            let slot = id.slot as usize;
-            let entry = self.slots[slot].as_ref().unwrap();
-            current = entry.next;
+        let mut current = *self.first_child(parent);
+        let mut previous = END;
+        while current != END {
+            let entry = self.slots[current as usize].as_ref().unwrap();
             if entry.identity == identity {
-                if let Some(previous) = previous {
-                    self.slots[previous].as_mut().unwrap().next = current;
+                let (id, next) = (entry.id, entry.next);
+                if previous == END {
+                    *self.first_child(parent) = next;
                 } else {
-                    *head = current;
+                    self.slots[previous as usize].as_mut().unwrap().next = next;
                 }
                 return Some(id);
             }
-            previous = Some(slot);
+            previous = current;
+            current = entry.next;
         }
         None
     }
@@ -221,7 +237,8 @@ impl<A: Copy + PartialEq> Tree<A> {
                 identity,
                 parent,
                 used: true,
-                next: None,
+                first_child: END,
+                next: END,
                 state: None,
             });
             if let Some(key) = key {

@@ -110,6 +110,9 @@ pub struct WindowRuntime<A, P = ()> {
     pub(crate) combos: crate::controls::combo::Combos<A>,
     pub clip_top: f32,
     targets: Vec<Target<A>>,
+    // The last projection index for each arena slot. Entries survive a pass
+    // reset or overlay truncation. index_of checks the full live identity.
+    target_by_slot: Vec<u32>,
     accessible: bool,
     groups: Vec<(std::ops::Range<usize>, bool)>,
     thumb_offset: f32,
@@ -147,6 +150,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             combos: Default::default(),
             clip_top: 0.,
             targets: vec![],
+            target_by_slot: vec![],
             accessible: false,
             groups: vec![],
             thumb_offset: 0.,
@@ -258,13 +262,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         if let Some(held) = self.down {
             // Use the latest bounds throughout a resize or scroll. If the
             // binding changed during capture, neither action should fire.
-            if let Some(target) = self.targets.iter().find(|t| {
-                t.control.id == held.id
-                    && t.control.hit.action == held.hit.action
-                    && self.layers.admits(t.control.layer)
-                    && !t.passive
-            }) {
-                self.down = Some(target.control);
+            if let Some(c) = self.active_control(held.id)
+                && c.hit.action == held.hit.action
+            {
+                self.down = Some(*c);
             } else {
                 self.cancel_capture();
             }
@@ -277,18 +278,18 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.targets.get(index).map(|t| t.control.id)
     }
     pub(crate) fn can_open(&self, id: NodeId) -> bool {
-        self.targets
-            .iter()
-            .any(|t| t.control.id == id && self.layers.admits(t.control.layer) && !t.passive)
+        self.active_control(id).is_some()
+    }
+    fn active_control(&self, id: NodeId) -> Option<&Control<A>> {
+        let target = &self.targets[self.index_of(id)?];
+        (!target.passive && self.layers.admits(target.control.layer)).then_some(&target.control)
     }
     pub(crate) fn index_of(&self, id: NodeId) -> Option<usize> {
-        self.targets.iter().position(|t| t.control.id == id)
+        let i = *self.target_by_slot.get(id.slot())? as usize;
+        (self.node_at(i)? == id).then_some(i)
     }
     pub fn command(&self, id: NodeId) -> Option<A> {
-        self.targets
-            .iter()
-            .find(|t| t.control.id == id)
-            .map(|t| t.control.hit.action)
+        Some(self.targets[self.index_of(id)?].control.hit.action)
     }
     fn active_index(&self, action: A) -> Option<usize> {
         self.targets.iter().position(|t| {
@@ -310,14 +311,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.node_at(self.focused_index()?)
     }
     pub fn focus_node(&mut self, id: NodeId) -> bool {
-        let Some(t) = self
-            .targets
-            .iter()
-            .find(|t| t.control.id == id && self.layers.admits(t.control.layer) && !t.passive)
-        else {
+        let Some(c) = self.active_control(id) else {
             return false;
         };
-        self.focus = Some(t.control.hit.action);
+        self.focus = Some(c.hit.action);
         self.focus_id = Some(id);
         true
     }
@@ -369,11 +366,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             .or_else(|| self.node_at(self.active_index(action)?))
     }
     pub(crate) fn node_anchor(&self, node: NodeId) -> Option<Hit<A>> {
-        let c = self
-            .targets
-            .iter()
-            .find(|t| !t.passive && t.control.id == node && self.layers.admits(t.control.layer))?
-            .control;
+        let c = self.active_control(node)?;
         Some(Hit {
             area: c.viewport.intersect(c.hit.area),
             action: c.hit.action,
@@ -484,6 +477,11 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             area: viewport.map(area),
             action,
         };
+        // At most one target per node and slots are u32.
+        if self.target_by_slot.len() <= id.slot() {
+            self.target_by_slot.resize(id.slot() + 1, 0);
+        }
+        self.target_by_slot[id.slot()] = self.targets.len() as u32;
         self.targets.push(Target {
             paint_bounds: hit.area,
             control: Control {

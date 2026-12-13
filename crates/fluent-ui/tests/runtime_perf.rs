@@ -1,7 +1,7 @@
 //! Repeatable CPU probes for the windowless runtime. Run in release mode.
 //! Measurements are informational. Wall-clock thresholds are unsuitable for CI.
 use fluent_ui::{
-    WindowRuntime,
+    Key, WindowRuntime,
     draw::rect_f,
     reactive::Runtime,
     rendering::{Scene, View},
@@ -49,6 +49,35 @@ fn runtime_cost() {
             );
             assert_eq!(w.tree().nodes().len(), count as usize);
         }
+    }
+    for count in [64u32, 1024, 4096] {
+        let mut w = WindowRuntime::<u32>::default();
+        w.motion.enabled = false;
+        let r = rect_f(0., 0., 140., 32.);
+        // Each item has a stable parent key and a child carrying a shared command.
+        measure(&format!("{count} keyed rows"), 1, || {
+            w.begin_pass(false);
+            for i in 0..count {
+                w.keyed(Key("row", i as u64), |w| {
+                    w.register(r, 1, || unreachable!());
+                });
+            }
+            w.end_pass();
+        });
+        let ids: Vec<_> = (0..count).map(|i| w.node_at(i as usize).unwrap()).collect();
+        // The same reverse lookup is needed for each animated node's damage.
+        measure(&format!("{count} node lookups"), 1, || {
+            for &id in &ids {
+                black_box(w.command(black_box(id)));
+            }
+        });
+        let last = *ids.last().unwrap();
+        assert!(w.focus_node(last));
+        measure(&format!("Tab pair among {count} rows"), 32, || {
+            w.advance(-1);
+            w.advance(1);
+        });
+        assert_eq!(w.focused_node(), Some(last));
     }
     let graph = Runtime::new();
     let value = graph.signal(0u32);
