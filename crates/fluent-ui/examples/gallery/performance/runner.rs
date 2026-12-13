@@ -169,7 +169,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(case: Case, scale: u32) -> Outcome<Self> {
-        let size = (DIPS.0 * scale as i32 / 100, DIPS.1 * scale as i32 / 100);
+        Self::scene(case.page()?, DIPS, scale, false)
+    }
+
+    fn scene(page: Page, dimensions: (i32, i32), scale: u32, dark: bool) -> Outcome<Self> {
+        let size = (
+            dimensions.0 * scale as i32 / 100,
+            dimensions.1 * scale as i32 / 100,
+        );
         let client = RECT {
             right: size.0,
             bottom: size.1,
@@ -182,7 +189,7 @@ impl Fixture {
             move |rect| pending.set(Some(rect.unwrap_or(client)))
         });
         let mut gallery = Gallery {
-            page: case.page()?,
+            page,
             ..Default::default()
         };
         gallery.refresh();
@@ -191,7 +198,7 @@ impl Fixture {
             target: Target::new(size)?,
             input,
             gallery,
-            palette: ThemePalette::standard(false, rgb(0x005fb8)),
+            palette: ThemePalette::standard(dark, rgb(if dark { 0x60cdff } else { 0x005fb8 })),
             dpi: 96 * scale / 100,
             client,
             pending,
@@ -202,10 +209,10 @@ impl Fixture {
     }
 
     fn draw(&mut self, dirty: RECT, scroll: f32) -> Outcome<()> {
-        let (width, height) = DIPS;
+        let dip = 96. / self.dpi as f32;
         let bar = ScrollBar::new(
-            height as f32 - shell::TOP,
-            self.gallery.content_height(width as f32),
+            self.client.bottom as f32 * dip - shell::TOP,
+            self.gallery.content_height(self.client.right as f32 * dip),
             scroll,
         )
         .below(shell::TOP);
@@ -322,6 +329,96 @@ pub(super) fn measure(case: Case, scale: u32, stop: &AtomicBool) -> Outcome<Meas
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "write offscreen BMP fixtures to GALLERY_PREVIEWS"]
+    fn gallery_previews() {
+        let folder =
+            std::path::PathBuf::from(std::env::var_os("GALLERY_PREVIEWS").unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join("fluent-ui-previews")
+                    .into_os_string()
+            }));
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, page, size, dark) in [
+            ("home", Page::Home, (1220, 780), false),
+            ("compact", Page::Home, (780, 518), true),
+            ("all", Page::All, (1220, 780), false),
+            ("list", Page::All, (960, 600), true),
+            ("night", Page::Home, (1220, 780), true),
+            ("narrow", Page::Home, (780, 518), false),
+            ("commands", Page::Details(27), (960, 600), true),
+            ("detail", Page::Details(0), (1220, 780), false),
+            ("perf", Page::Performance, (1220, 780), false),
+        ] {
+            let mut f = Fixture::scene(page, size, 100, dark).unwrap();
+            match name {
+                "list" => f.gallery.list_mode = true,
+                "narrow" => f.gallery.expanded = Some(true),
+                "perf" if !cfg!(debug_assertions) => {
+                    let reports = &mut f.gallery.performance.reports;
+                    for case in CASES {
+                        reports[0]
+                            .rows
+                            .push(measure(case, 100, &AtomicBool::new(false)).unwrap());
+                    }
+                }
+                _ => (),
+            }
+            f.draw(f.client, 0.).unwrap();
+            // A top-down 32-bit BI_RGB bitmap has the same layout as the
+            // memory DC. The inactive desktop and the user's profile are untouched.
+            let (width, height) = size;
+            let mut bytes = Vec::with_capacity((width * height * 4) as usize + 54);
+            bytes.extend_from_slice(b"BM");
+            for field in [
+                54 + width * height * 4,
+                0,
+                54,
+                40,
+                width,
+                -height,
+                1 | (32 << 16),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ] {
+                bytes.extend_from_slice(&field.to_le_bytes());
+            }
+            for pixel in f.snapshot() {
+                bytes.extend_from_slice(&(pixel | 0xff000000).to_le_bytes());
+            }
+            std::fs::write(folder.join(format!("{name}.bmp")), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn home_tabs_and_layout_choices_have_independent_arrow_navigation() {
+        use fluent_ui::Pointer;
+        let mut f = Fixture::scene(Page::Home, (780, 518), 100, true).unwrap();
+        f.input.focus_action(Action::Featured);
+        assert_eq!(
+            f.input.navigation_key(39),
+            Some(Pointer::Activate(Action::HomeTab(false)))
+        );
+        assert_eq!(
+            f.input.navigation_key(37),
+            Some(Pointer::Activate(Action::HomeTab(true)))
+        );
+        f.input.focus_action(Action::ListMode(false));
+        assert_eq!(
+            f.input.navigation_key(39),
+            Some(Pointer::Activate(Action::ListMode(true)))
+        );
+        let grid = f.snapshot();
+        f.gallery.list_mode = true;
+        f.draw(f.client, 0.).unwrap();
+        assert!(grid != f.snapshot());
+        assert_eq!(f.input.focus, Some(Action::ListMode(false)));
+    }
 
     #[test]
     fn percentiles_use_nearest_rank() {
