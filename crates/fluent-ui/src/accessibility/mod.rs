@@ -209,6 +209,11 @@ impl Hierarchy {
         })
     }
 
+    /// An existing hierarchy can be reused if order, roles and parents match.
+    pub(crate) fn update_selection(&mut self, index: usize, selected: Option<bool>) {
+        self.links[index].selected = selected;
+    }
+
     pub(crate) fn parent_first(&self) -> &[usize] {
         &self.order
     }

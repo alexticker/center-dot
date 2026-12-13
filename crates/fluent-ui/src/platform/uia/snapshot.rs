@@ -156,6 +156,8 @@ pub(super) struct Snapshot {
     pub(super) nodes: Vec<Node>,
     pub(super) hierarchy: Hierarchy,
     by_id: HashMap<i32, usize>,
+    reusable: bool,
+    bounds: Vec<D2D_RECT_F>,
     last_id: i32,
     pub(super) dead: bool,
     pub(super) previous: Option<Vec<Node>>,
@@ -216,6 +218,37 @@ impl Snapshot {
     /// Keep the first previous frame until the posted event is dispatched.
     /// Intermediate updates are coalesced and must not post another event.
     pub(super) fn publish(&mut self, mut next: Vec<Node>) -> bool {
+        let same_shape = next.len() == self.nodes.len()
+            && next.iter().zip(&self.nodes).all(|(new, old)| {
+                new.instance() == old.instance()
+                    && new.parent == old.parent
+                    && new.kind.same_role(&old.kind)
+            });
+        if same_shape && self.reusable {
+            for (index, (new, old)) in next.iter_mut().zip(&self.nodes).enumerate() {
+                new.id = old.id;
+                new.arrow = None;
+                self.hierarchy.update_selection(index, new.kind.selected());
+            }
+        } else {
+            self.reindex(&mut next, same_shape);
+        }
+        resolve_tree(&mut next, &self.hierarchy, &mut self.bounds);
+        let changed = next.len() != self.nodes.len()
+            || next
+                .iter()
+                .zip(&self.nodes)
+                .any(|(a, b)| a.id != b.id || a.parent != b.parent || !a.same_properties(b));
+        let old = std::mem::replace(&mut self.nodes, next);
+        if changed && self.previous.is_none() {
+            self.previous = Some(old);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reindex(&mut self, next: &mut [Node], same_shape: bool) {
         let mut existing = HashMap::with_capacity(self.nodes.len());
         for n in &self.nodes {
             // Never revive an ambiguous provider when an application reused
@@ -225,9 +258,13 @@ impl Snapshot {
                 .and_modify(|v| *v = None)
                 .or_insert(Some((n, std::cell::Cell::new(0usize))));
         }
+        // Only opt into positional reuse after observing the same unique
+        // sequence twice. Duplicate AutomationIds without identity tokens
+        // must never gain stable runtime IDs.
+        self.reusable = same_shape && existing.len() == self.nodes.len();
         // The key has to be unique on both sides. A pending request for
         // one button cannot be assigned to the first of two replacements.
-        for n in &next {
+        for n in next.iter() {
             if let Some(Some((_, count))) = existing.get(&n.instance()) {
                 count.set(count.get() + 1);
             }
@@ -246,29 +283,17 @@ impl Snapshot {
             self.by_id.insert(n.id, i);
         }
         self.hierarchy = Hierarchy::from_nodes(next.iter().map(|n| (n.parent, &n.kind)));
-        resolve_tree(&mut next, &self.hierarchy);
-        let changed = next.len() != self.nodes.len()
-            || next
-                .iter()
-                .zip(&self.nodes)
-                .any(|(a, b)| a.id != b.id || a.parent != b.parent || !a.same_properties(b));
-        let old = std::mem::replace(&mut self.nodes, next);
-        if changed && self.previous.is_none() {
-            self.previous = Some(old);
-            true
-        } else {
-            false
-        }
     }
 }
 
 // Bounds propagate through ordinary nodes (such as a parent tree row)
 // without expanding the row's own hit area.
-fn resolve_tree(nodes: &mut [Node], hierarchy: &Hierarchy) {
+fn resolve_tree(nodes: &mut [Node], hierarchy: &Hierarchy, bounds: &mut Vec<D2D_RECT_F>) {
     if !nodes.iter().any(|n| n.parent.is_some()) {
         return;
     }
-    let mut bounds: Vec<_> = nodes.iter().map(|n| n.rect).collect();
+    bounds.clear();
+    bounds.extend(nodes.iter().map(|n| n.rect));
     for &i in hierarchy.parent_first().iter().rev() {
         let r = bounds[i];
         nodes[i].parent = hierarchy.parent(i);

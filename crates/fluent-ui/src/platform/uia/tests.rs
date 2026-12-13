@@ -417,3 +417,82 @@ fn event_batches_diff_only_live_changed_instances_and_coalesce_focus() {
     assert!(before.focus && !after.focus);
     assert!(s.changes().is_none());
 }
+
+#[test]
+#[ignore = "measure UIA publication without a desktop, COM calls or tree construction"]
+fn stable_snapshot_cost() {
+    use std::{hint::black_box, time::Instant};
+    for count in [128, 1024, 4096] {
+        let template: Vec<_> = (0..count).map(|i| button(&format!("item{i}"))).collect();
+        let mut s = Snapshot::default();
+        let mut times = Vec::new();
+        for i in 0..109 {
+            let mut next = template.clone();
+            next[i % count].focus = true;
+            let start = Instant::now();
+            black_box(s.publish(next));
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            s.previous.take();
+            if i >= 8 {
+                times.push(ms);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "UIA {count} nodes, median {:.4} ms, p95 {:.4} ms",
+            times[50], times[95]
+        );
+    }
+}
+
+#[test]
+fn stable_frames_refresh_selection_bounds_focus_and_commands() {
+    let mut snapshot = Snapshot::default();
+    for i in 0..6 {
+        let selected = i % 2;
+        let mut row = button("item").with_parent(1).with_target(i);
+        row.kind = Kind::ListItem(selected == 0);
+        row.focus = selected == 1;
+        row.rect = D2D_RECT_F {
+            left: 7.,
+            top: 0.,
+            right: 50. + i as f32,
+            bottom: 8.,
+        };
+        let list = Node::container(
+            "list".into(),
+            "Files",
+            Container::List,
+            Default::default(),
+            0.,
+        );
+        let id = snapshot.nodes.first().map(|node| node.id);
+        assert!(snapshot.publish(vec![row, list]));
+        snapshot.previous.take();
+        assert_eq!(
+            snapshot.hierarchy.selection(1).next(),
+            (selected == 0).then_some(0)
+        );
+        assert_eq!(snapshot.nodes[1].rect.right, 50. + i as f32);
+        assert_eq!(snapshot.nodes[0].focus, selected == 1);
+        if let Some(id) = id {
+            assert_eq!(id, snapshot.nodes[0].id);
+            snapshot.pending.push_back((id, Request::Activate, None));
+            assert_eq!(snapshot.take().unwrap().target, i);
+        }
+    }
+    // A structural change still retires every stale provider.
+    let id = snapshot.nodes[0].id;
+    snapshot.publish(vec![button("item")]);
+    assert!(snapshot.index(id).is_none());
+}
+
+#[test]
+fn repeated_ambiguous_frames_cannot_reuse_provider_ids() {
+    let mut snapshot = Snapshot::default();
+    for _ in 0..5 {
+        let previous: Vec<_> = snapshot.nodes.iter().map(|n| n.id).collect();
+        snapshot.publish(vec![button("same"), button("same")]);
+        assert!(previous.iter().all(|&id| snapshot.index(id).is_none()));
+    }
+}
