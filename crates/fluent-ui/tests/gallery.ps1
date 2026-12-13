@@ -3,7 +3,8 @@
 param(
     [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/examples/gallery.exe'),
     [switch]$AllSamples,
-    [switch]$PerformanceOnly
+    [switch]$PerformanceOnly,
+    [Parameter(DontShow)][string]$TestDesktop
 )
 $ErrorActionPreference = 'Stop'
 $binary = (Resolve-Path -LiteralPath $Binary).Path
@@ -73,6 +74,31 @@ function Set-GalleryFocus([string]$Id) {
     $item = Get-ItemById $Id
     $item.SetFocus()
     Wait-Gallery "focus on $Id" { $item.Current.HasKeyboardFocus }
+    if ($TestDesktop -and [GalleryDesktop]::Focus($windowThread) -ne $h) {
+        throw "Gallery window did not receive keyboard focus on $Id"
+    }
+}
+function Assert-IsolatedDrag {
+    [GalleryDesktop]::AssertPrivate($TestDesktop, $windowThread)
+    if ([GalleryDesktop]::Capture($windowThread) -ne 0) { throw 'Unexpected initial Gallery capture' }
+    $rect = (Get-ItemById 'Slider').Current.BoundingRectangle
+    if ($rect.IsEmpty) { throw 'Slider has no visible bounds' }
+    $y = [int]($rect.Top + $rect.Height / 2)
+    $start = [GalleryDesktop]::ClientPoint($h, [int]($rect.Left + $rect.Width / 2), $y)
+    $end = [GalleryDesktop]::ClientPoint($h, [int]($rect.Right + 8), $y)
+    # Address only this HWND. Never move the system pointer or inject global input.
+    if (![GalleryProbe]::PostMessage($h, 0x0201, 1, $start)) { throw 'Failed to post WM_LBUTTONDOWN' }
+    try {
+        Wait-Gallery 'Gallery mouse capture' { [GalleryDesktop]::Capture($windowThread) -eq $h }
+        Start-Sleep -Milliseconds 150
+        if (![GalleryProbe]::PostMessage($h, 0x0200, 1, $end)) { throw 'Failed to post WM_MOUSEMOVE' }
+        Wait-Gallery 'drag beyond slider' { $old.Current.Value -eq 100 -and $number.Current.Value -eq '100' }
+        if ([GalleryDesktop]::Capture($windowThread) -ne $h) { throw 'Lost capture while dragging' }
+    } finally {
+        if (![GalleryProbe]::PostMessage($h, 0x0202, 0, $end)) { throw 'Failed to post WM_LBUTTONUP' }
+    }
+    Wait-Gallery 'Gallery mouse release' { [GalleryDesktop]::Capture($windowThread) -eq 0 }
+    'Verified native keyboard focus, mouse capture, slider drag and release on the private desktop'
 }
 function Open-Page([string]$Page) {
     (Get-ActionPattern "Page($Page)" 'SelectionItem').Select()
@@ -120,14 +146,30 @@ public static class GalleryProbe {
 
 if ([GalleryProbe]::FindWindow('FluentUI.Window','Fluent UI Gallery') -ne 0) { throw 'Gallery is already open' }
 # Give the child its own library, independent of the user's favorites and history.
-$profileDir = Join-Path ([IO.Path]::GetTempPath()) ("gallery-test-" + [guid]::NewGuid())
-$process = Start-Process -FilePath $binary -WindowStyle Hidden -PassThru -Environment @{LOCALAPPDATA=$profileDir}
+if ($TestDesktop) {
+    # The observer owns this directory so it can clean up even on timeout.
+    $profileDir = Join-Path ([IO.Path]::GetTempPath()) $TestDesktop
+    $original = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $profileDir
+        $process = [GalleryDesktop]::StartGallery($TestDesktop, $binary)
+    } finally {
+        $env:LOCALAPPDATA = $original
+    }
+} else {
+    $profileDir = Join-Path ([IO.Path]::GetTempPath()) ("gallery-test-" + [guid]::NewGuid())
+    $process = Start-Process -FilePath $binary -WindowStyle Hidden -PassThru -Environment @{LOCALAPPDATA=$profileDir}
+}
 try {
     $null = $process.WaitForInputIdle(5000)
     $h=[GalleryProbe]::FindWindow('FluentUI.Window','Fluent UI Gallery')
     [uint32]$owner=0
-    $null=[GalleryProbe]::GetWindowThreadProcessId($h,[ref]$owner)
+    $windowThread=[GalleryProbe]::GetWindowThreadProcessId($h,[ref]$owner)
     if($owner -ne $process.Id){throw 'Unexpected gallery window'}
+    if ($TestDesktop) {
+        [GalleryDesktop]::AssertPrivate($TestDesktop, $windowThread)
+        "Gallery PID $owner verified on the same non-input desktop"
+    }
     $null=[GalleryProbe]::ShowWindowAsync($h,4)
     for ($i=0; $i -lt 50; $i++) {
         $process.Refresh()
@@ -136,6 +178,9 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if ($h -eq 0) {throw 'Gallery did not start'}
+    if ($TestDesktop -and [GalleryProbe]::GetWindowThreadProcessId($h, [ref]$owner) -ne $windowThread) {
+        throw 'Gallery changed window threads'
+    }
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
     Wait-Selected 'Page(Home)'
     if ($PerformanceOnly) {
@@ -236,6 +281,7 @@ try {
     Set-GalleryFocus 'Slider'
     $null = [GalleryProbe]::PostMessage($h,0x0100,39,0)
     Wait-Gallery 'slider keyboard adjustment' { $old.Current.Value -eq 38 }
+    if ($TestDesktop) { Assert-IsolatedDrag }
     $language = Get-ItemById 'Language'
     $combo = Get-ActionPattern 'Language' 'ExpandCollapse'
     $combo.Expand()
@@ -312,14 +358,21 @@ try {
  } finally {
     if (!$process.HasExited) {
         $null = $process.CloseMainWindow()
-        if (!$process.WaitForExit(3000)) { $process.Kill() }
-    }
-    $dataDir = Join-Path $profileDir 'FluentUiGallery'
-    Remove-Item -LiteralPath (Join-Path $dataDir 'library.txt') -ErrorAction SilentlyContinue
-    foreach ($dir in $dataDir, $profileDir) {
-        if ([IO.Directory]::Exists($dir) -and ![IO.Directory]::GetFileSystemEntries($dir).Length) {
-            [IO.Directory]::Delete($dir)
+        if (!$process.WaitForExit(3000)) {
+            $process.Kill()
+            if (!$process.WaitForExit(3000)) { throw 'Gallery did not exit after termination' }
         }
     }
-    if ($process.ExitCode -ne 0) {throw "Gallery exit $($process.ExitCode)"}
+    if (!$TestDesktop) {
+        $dataDir = Join-Path $profileDir 'FluentUiGallery'
+        Remove-Item -LiteralPath (Join-Path $dataDir 'library.txt') -ErrorAction SilentlyContinue
+        foreach ($dir in $dataDir, $profileDir) {
+            if ([IO.Directory]::Exists($dir) -and ![IO.Directory]::GetFileSystemEntries($dir).Length) {
+                [IO.Directory]::Delete($dir)
+            }
+        }
+    }
+    $exitCode = $process.ExitCode
+    $process.Dispose()
+    if ($exitCode -ne 0) {throw "Gallery exit $exitCode"}
 }
