@@ -266,6 +266,9 @@ try {
     (Get-ActionPattern 'Back' 'Invoke').Invoke()
     Wait-Gallery 'restored search query after Back' { $query.Current.Value -eq 'button' }
     Open-Page 'Home'
+    (Get-ActionPattern 'HomeTab(false)' 'SelectionItem').Select()
+    Wait-Selected 'HomeTab(false)'
+    if ((Get-ItemById 'Open(0)').Current.Name -ne 'Button') {throw 'Recent control missing'}
     (Get-ActionPattern 'HomeTab(true)' 'SelectionItem').Select()
     Wait-Selected 'HomeTab(true)'
     if ((Get-ItemById 'Open(0)').Current.Name -ne 'Button') {throw 'Favorite missing'}
@@ -278,6 +281,11 @@ try {
         throw 'Remounted counter reused the retired UIA identity'
     }
     Open-Page 'All'
+    foreach ($mode in 'ListMode(true)', 'ListMode(false)') {
+        (Get-ActionPattern $mode 'SelectionItem').Select()
+        Wait-Selected $mode
+        if ((Get-ItemById 'Open(0)').Current.Name -ne 'Button') { throw "Missing control in $mode" }
+    }
     $links=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
         ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '^Open\(\d+\)$' }
     if ($links.Count -lt 28) {throw 'Missing control pages'}

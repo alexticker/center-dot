@@ -54,10 +54,9 @@ impl Plate {
 }
 
 impl Banner {
-    pub(super) fn paint(&mut self, ui: &super::View<'_>, y: f32) {
+    pub(super) fn paint(&mut self, ui: &super::View<'_>, y: f32, height: f32) {
         let x = ui.left - ui.padding;
         let width = ui.width - x;
-        let height = render::HEIGHT;
         if width <= 0. || y >= ui.height || y + height <= 0. {
             return;
         }
@@ -69,13 +68,16 @@ impl Banner {
             fill_rect(ui.rt, background, ui.pal.window_bg);
             return;
         }
-        // A small width bucket lets adjacent resize frames share a bitmap.
-        let art_width = (width * 0.69 - 66.).clamp(288., 650.).min(width);
-        let bucket = (art_width / 32.5).round().max(1.) * 32.5;
+        // Keep one raster per DPI and theme. Resizing only changes its destination.
+        // Keep the illustration's aspect ratio even with the navigation
+        // pane pinned open. The existing body viewport clips the right edge.
+        let art_width = height * 520. / render::HEIGHT;
+        let reserved = if ui.card_width() < 635. { 244. } else { 332. };
+        let visible = (width - reserved).clamp(0., art_width);
         let density = ui.scale.clamp(1., 3.);
         let size = (
-            (bucket * density).round() as u32,
-            (height * density).round() as u32,
+            (520. * density).round() as u32,
+            (render::HEIGHT * density).round() as u32,
         );
         let dark = ui.pal.is_dark;
         if self
@@ -89,7 +91,7 @@ impl Banner {
             fill_rect(ui.rt, background, ui.pal.window_bg);
             return;
         };
-        let seam = ui.width - art_width;
+        let seam = ui.width - visible;
         let sample = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
         unsafe {
             if seam > x {

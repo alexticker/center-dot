@@ -7,7 +7,7 @@ use super::{
 use fluent_ui::{draw::*, motion::Track, rgb, uia::Kind};
 
 pub(super) const TOP: f32 = 48.;
-const PANE: f32 = 254.;
+const PANE: f32 = 238.;
 
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
@@ -172,7 +172,7 @@ impl Gallery {
             &self.search,
         );
         let pane = layout.pane;
-        let pitch = ((ui.height - TOP - 130.) / 11.).clamp(30., 40.);
+        let pitch = ((ui.height - TOP - 164.) / 10.).clamp(30., 40.);
         let mut y = TOP + 3.;
         let selected = if let Page::Details(i) = self.page {
             Page::Group(SAMPLES[i].family)
@@ -202,8 +202,8 @@ impl Gallery {
         };
         ui.selection_group(true, |ui| {
             link(ui, &mut y, Page::Home, "\u{E80F}");
-            section(ui, &mut y, "Controls");
-            link(ui, &mut y, Page::All, "\u{ECA5}");
+            link(ui, &mut y, Page::All, "\u{E71D}");
+            section(ui, &mut y, "Control categories");
             for (family, _, glyph) in FAMILIES {
                 link(ui, &mut y, Page::Group(family), glyph);
             }
@@ -212,14 +212,22 @@ impl Gallery {
                 (Page::Basics, "\u{E8A5}"),
                 (Page::Picker, "\u{E790}"),
                 (Page::More, "\u{E74C}"),
-                (Page::Performance, "\u{E9D9}"),
             ] {
                 link(ui, &mut y, page, glyph);
             }
             fill_rect(
                 ui.rt,
-                rect_f(10., ui.height - 51., pane - 20., 1.),
+                rect_f(12., ui.height - 91., pane - 24., 1.),
                 p.control_border,
+            );
+            row(
+                ui,
+                Page::Performance,
+                "\u{E9D9}",
+                self.page == Page::Performance,
+                pane,
+                ui.height - 86.,
+                40.,
             );
             row(
                 ui,

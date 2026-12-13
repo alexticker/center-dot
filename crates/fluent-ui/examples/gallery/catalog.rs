@@ -4,7 +4,7 @@ use super::{
     Page,
     samples::{Family, SAMPLES},
 };
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, sync::LazyLock};
 
 pub(super) const FAMILIES: [(Family, &str, &str); 5] = [
     (Family::Basic, "Basic input", "\u{E73A}"),
@@ -27,19 +27,76 @@ pub(super) fn title(page: Page) -> &'static str {
         Page::Group(f) => family_title(f),
         Page::Details(i) => SAMPLES[i].title,
         Page::Results => "Search results",
-        Page::Basics => "Inputs",
+        Page::Basics => "Input form",
         Page::Picker => "Color picker",
-        Page::More => "Components",
+        Page::More => "Lists and feedback",
         Page::Performance => "Performance",
         Page::Settings => "Settings",
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shelf {
+    #[default]
+    Featured,
+    Recent,
+    Favorites,
+}
+
+// Normalize descriptions and sort once. Updating a query only filters the
+// immutable catalog, then ranks matches without allocating a key per sample.
+struct Entry {
+    index: usize,
+    title: String,
+    words: String,
+}
+
+static INDEX: LazyLock<Vec<Entry>> = LazyLock::new(|| {
+    let mut entries: Vec<_> = SAMPLES
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| {
+            let title = sample.title.to_lowercase();
+            let words = format!(
+                "{} {} {}",
+                sample.title,
+                sample.description,
+                family_title(sample.family)
+            )
+            .to_lowercase();
+            Entry {
+                index,
+                title,
+                words,
+            }
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| a.title.cmp(&b.title));
+    entries
+});
+
+static FEATURED: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    [
+        "Button",
+        "Slider",
+        "ToggleSwitch",
+        "ColorSpectrum",
+        "RatingControl",
+        "SplitButton",
+        "GridView",
+        "InfoBar",
+        "CheckBox",
+    ]
+    .iter()
+    .filter_map(|name| SAMPLES.iter().position(|s| s.title == *name))
+    .collect()
+});
+
 #[derive(Default)]
 pub(super) struct Library {
     pub favorites: Vec<usize>,
     pub recent: Vec<usize>,
-    pub starred: bool,
+    pub shelf: Shelf,
     path: Option<PathBuf>,
 }
 impl Library {
@@ -93,6 +150,9 @@ impl Library {
         }
     }
     pub fn visit(&mut self, index: usize) {
+        if self.recent.first() == Some(&index) {
+            return;
+        }
         self.recent.retain(|&i| i != index);
         self.recent.insert(0, index);
         self.recent.truncate(9);
@@ -107,48 +167,31 @@ impl Library {
         self.save();
     }
     pub fn items(&self, page: Page, query: &str) -> Vec<usize> {
-        if page == Page::Home {
-            if self.starred {
-                return self.favorites.clone();
+        match page {
+            Page::Home => match self.shelf {
+                Shelf::Featured => FEATURED.clone(),
+                Shelf::Recent => self.recent.clone(),
+                Shelf::Favorites => self.favorites.clone(),
+            },
+            Page::All => INDEX.iter().map(|e| e.index).collect(),
+            Page::Group(family) => INDEX
+                .iter()
+                .filter(|e| SAMPLES[e.index].family == family)
+                .map(|e| e.index)
+                .collect(),
+            Page::Results => {
+                let keyword = query.trim().to_lowercase();
+                let words: Vec<_> = keyword.split_whitespace().collect();
+                let mut matches: Vec<_> = INDEX
+                    .iter()
+                    .filter(|e| words.iter().all(|word| e.words.contains(word)))
+                    .collect();
+                matches
+                    .sort_by_key(|e| (!e.title.starts_with(&keyword), !e.title.contains(&keyword)));
+                matches.into_iter().map(|e| e.index).collect()
             }
-            if !self.recent.is_empty() {
-                return self.recent.clone();
-            }
-            return [
-                "Button",
-                "ColorSpectrum",
-                "ComboBox",
-                "GridView",
-                "InfoBar",
-                "NumberBox",
-                "RatingControl",
-                "Slider",
-                "ToggleSwitch",
-            ]
-            .iter()
-            .filter_map(|name| SAMPLES.iter().position(|s| s.title == *name))
-            .collect();
+            _ => Vec::new(),
         }
-        let keyword = query.trim().to_lowercase();
-        let mut result: Vec<_> = SAMPLES
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| match page {
-                Page::Group(f) => s.family == f,
-                Page::Results => {
-                    let name = format!("{} {} {}", s.title, s.description, family_title(s.family))
-                        .to_lowercase();
-                    keyword.split_whitespace().all(|word| name.contains(word))
-                }
-                _ => true,
-            })
-            .map(|(i, _)| i)
-            .collect();
-        result.sort_by_cached_key(|i| {
-            let name = SAMPLES[*i].title.to_lowercase();
-            (!name.starts_with(&keyword), !name.contains(&keyword), name)
-        });
-        result
     }
 }
 
@@ -167,6 +210,21 @@ mod tests {
             assert!(!library.items(Page::Group(family), "").is_empty());
         }
     }
+    #[test]
+    fn shelves_do_not_displace_each_other_and_search_matches_categories() {
+        let mut lib = Library::default();
+        let featured = lib.items(Page::Home, "");
+        lib.visit(7);
+        lib.toggle(2);
+        assert_eq!(lib.items(Page::Home, ""), featured);
+        lib.shelf = Shelf::Recent;
+        assert_eq!(lib.items(Page::Home, ""), [7]);
+        lib.shelf = Shelf::Favorites;
+        assert_eq!(lib.items(Page::Home, ""), [2]);
+        assert!(lib.items(Page::Results, "basic   button").contains(&0));
+        assert!(lib.items(Page::Details(0), "").is_empty());
+    }
+
     #[test]
     fn library_ignores_unknown_entries_and_tracks_recency() {
         let mut lib = Library::default();

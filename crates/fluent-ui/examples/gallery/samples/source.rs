@@ -36,83 +36,90 @@ pub(super) fn show(ui: &mut View<'_>, top: f32, code: &str, open: bool, copied: 
     let width = ui.card_width();
     let p = ui.pal;
     let header = rect_f(x + 1., top, width - 2., HEADER - 1.);
-    let caption = if open {
-        "Hide source code"
-    } else {
-        "Show source code"
-    };
+    let caption = "Source code";
     let (over, down) = ui.input.register(header, Demo(Command::Source), || {
         (caption.into(), Kind::Expander(open))
     });
-    let bg = if down {
+    let highlighted = p.high_contrast && (down || over > 0.5);
+    let bg = if highlighted {
+        p.accent
+    } else if down {
         p.control_pressed
-    } else if over > 0.5 {
-        p.subtle_hover
     } else {
-        p.control_recessed
+        lerp_color(p.card_bg, p.card_bg_hover, over)
     };
-    fill_rounded_rect(ui.rt, header, 6., bg);
+    let ink = if highlighted {
+        p.accent_text
+    } else {
+        p.text_primary
+    };
+    if open {
+        fill_rect(ui.rt, header, bg);
+    } else {
+        // The source disclosure and example share an outer 8 DIP corner.
+        ui.viewport(0., 0., header, |ui| {
+            fill_rounded_rect(
+                ui.rt,
+                rect_f(x + 1., top - 8., width - 2., HEADER + 7.),
+                7.,
+                bg,
+            );
+        });
+    }
     fill_rect(ui.rt, rect_f(x + 1., top, width - 2., 1.), p.card_border);
-    draw_fluent_icon(
-        ui.rt,
-        ui.dw,
-        "\u{E943}",
-        rect_f(x + 16., top, 20., HEADER),
-        16.,
-        p.text_secondary,
-    );
-    ui.label(
-        caption,
-        rect_f(x + 48., top, width - 92., HEADER),
-        14.,
-        p.text_primary,
-    );
+    ui.label(caption, rect_f(x + 16., top, width - 64., HEADER), 14., ink);
     draw_fluent_icon(
         ui.rt,
         ui.dw,
         if open { "\u{E70E}" } else { "\u{E70D}" },
         rect_f(ui.right() - 38., top, 24., HEADER),
         12.,
-        p.text_secondary,
+        ink,
     );
     if !open {
         return;
     }
     let y = top + HEADER;
+    fill_rect(ui.rt, rect_f(x + 1., y - 1., width - 2., 1.), p.card_border);
     draw_text(
         ui.rt,
         ui.dw,
         "Rust",
-        rect_f(x + 18., y, 80., TOOLS),
+        rect_f(x + 16., y, 80., TOOLS),
         14.,
         WEIGHT_SEMIBOLD,
         p.text_primary,
         ALIGN_LEFT,
     );
+    fill_rounded_rect(ui.rt, rect_f(x + 16., y + 38., 29., 3.), 1.5, p.accent);
     let label = match copied {
         Some(true) => "Copied",
         Some(false) => "Retry copy",
         None => "Copy",
     };
-    ui.button(
-        rect_f(ui.right() - 120., y + 10., 104., 32.),
+    ui.named_button(
+        rect_f(ui.right() - 100., y + 10., 84., 32.),
         label,
         Demo(Command::Copy),
         false,
+        || (format!("{label} Rust source code"), Kind::Button),
     );
     let bounds = rect_f(
-        x + 18.,
+        x + 16.,
         y + TOOLS,
-        width - 36.,
+        width - 32.,
         LINE * code.lines().count() as f32,
     );
     ui.input
         .passive(bounds, Demo(Command::Code), || (code.into(), Kind::Label));
+    if !ui.input.needs_paint(bounds) {
+        return;
+    }
     if monospace(ui, code, bounds).is_err() {
         for (i, line) in code.lines().enumerate() {
             ui.label(
                 line,
-                rect_f(bounds.left, bounds.top + i as f32 * LINE, width - 36., LINE),
+                rect_f(bounds.left, bounds.top + i as f32 * LINE, width - 32., LINE),
                 13.,
                 p.text_primary,
             );

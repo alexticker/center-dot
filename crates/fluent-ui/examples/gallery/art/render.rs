@@ -1,7 +1,7 @@
 //! Original procedural art. All dimensions are DIPs on a 520-wide stage.
 //! The sheet and controls share one projective transform. Distance fields
 //! give their rims and shadows antialiased coverage at fractional DPI.
-pub(super) const HEIGHT: f32 = 302.;
+pub(super) const HEIGHT: f32 = 220.;
 
 #[derive(Copy, Clone)]
 struct Ink(f32, f32, f32);
@@ -312,7 +312,7 @@ pub(super) fn generate(w: usize, h: usize, dark: bool) -> Vec<u32> {
         let dip = (j as f32 + 0.5) * HEIGHT / h as f32;
         let y = origin + (j as f32 + 0.5) * px;
         let base = top.mix(sky, dip / 220.);
-        let fade = soft((dip - 240.) / 62.);
+        let fade = soft((dip - (HEIGHT - 52.)) / 52.);
         for (i, p) in row.iter_mut().enumerate() {
             let x = (i as f32 + 0.5) * px;
             let strips = &sections[i + h - j];

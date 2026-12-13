@@ -4,7 +4,7 @@ mod preview;
 mod source;
 
 use super::{Action, View};
-use catalog::Example;
+pub(super) use catalog::Example;
 use fluent_ui::{
     draw::*,
     number::NumberEdit,
@@ -30,7 +30,7 @@ pub(super) struct Sample {
     pub description: &'static str,
     pub family: Family,
     pub icon: &'static str,
-    kind: Example,
+    pub kind: Example,
     heading: &'static str,
     body: f32,
     code: &'static str,
@@ -177,17 +177,15 @@ impl Demo {
             ALIGN_LEFT,
         );
         let bottom = TOP + self.body_height(sample);
-        draw_fluent_card(
+        let height = bottom - TOP + source::height(sample.code, self.opened);
+        let frame = rect_f(x, TOP, w, height);
+        fill_rounded_rect(ui.rt, frame, 8., ui.pal.window_bg);
+        stroke_rounded_rect(
             ui.rt,
-            rect_f(
-                x,
-                TOP,
-                w,
-                bottom - TOP + source::height(sample.code, self.opened),
-            ),
-            0.,
-            false,
-            ui.pal,
+            rect_f(x + 0.5, TOP + 0.5, w - 1., height - 1.),
+            7.5,
+            1.,
+            ui.pal.card_border,
         );
         self.preview(ui, sample.kind);
         source::show(ui, bottom, sample.code, self.opened, self.copied);

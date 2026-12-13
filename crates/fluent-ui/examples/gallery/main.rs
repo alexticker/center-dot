@@ -48,7 +48,9 @@ enum Action {
     Pane,
     Back,
     Link(Page),
+    Featured,
     HomeTab(bool),
+    ListMode(bool),
     Open(usize),
     Star(usize),
     Demo(samples::Command),
@@ -91,6 +93,7 @@ struct Gallery {
     results: Vec<usize>,
     cursor: Option<usize>,
     library: catalog::Library,
+    list_mode: bool,
     banner: art::Banner,
     demo: samples::Demo,
     inputs: Inputs,
@@ -105,9 +108,23 @@ impl Gallery {
         match action {
             Action::Page(page) | Action::Link(page) => self.go(c, page),
             Action::Open(index) => self.go(c, Page::Details(index)),
-            Action::HomeTab(favorites) => {
-                self.library.starred = favorites;
+            Action::Featured | Action::HomeTab(_) => {
+                self.library.shelf = match action {
+                    Action::HomeTab(true) => catalog::Shelf::Favorites,
+                    Action::HomeTab(false) => catalog::Shelf::Recent,
+                    _ => catalog::Shelf::Featured,
+                };
                 self.refresh();
+                c.scroll = 0.;
+            }
+            Action::ListMode(list) => {
+                if self.list_mode != list {
+                    self.list_mode = list;
+                    c.scroll = 0.;
+                    if let Some(pos) = self.cursor {
+                        self.reveal_result(c, pos);
+                    }
+                }
             }
             Action::Star(index) => self.library.toggle(index),
             Action::Pane => {
@@ -226,6 +243,8 @@ impl Application for Gallery {
                 }
             }
             Action::Page(p) => catalog::title(p),
+            Action::ListMode(false) => "Grid view",
+            Action::ListMode(true) => "List view",
             Action::Add => "Increase the click count",
             Action::Clear => "Reset the click count to zero",
             Action::Rename => "Rename the current profile",

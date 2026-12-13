@@ -1,7 +1,9 @@
-//! Responsive directory, home page and the shell around each live example.
+//! Directory geometry is shared by card rendering, scrolling and keyboard search.
+mod preview;
 use super::{
-    Action, Gallery, Page, View, catalog,
-    samples::{Family, SAMPLES},
+    Action, Gallery, Page, View,
+    catalog::{self, Shelf},
+    samples::SAMPLES,
     shell::icon_button,
 };
 use fluent_ui::{draw::*, rgb, uia::Kind};
@@ -17,422 +19,386 @@ pub(super) fn background(ui: &View<'_>) -> Color {
     }
 }
 
-const QUICK: [(Page, &str, &str, &str, u32); 4] = [
-    (
-        Page::Basics,
-        "Getting started",
-        "Try buttons, text input and sliders.",
-        "\u{E943}",
-        0x087dc5,
-    ),
-    (
-        Page::Picker,
-        "Color picker",
-        "Explore RGB, HSV and opacity.",
-        "\u{E790}",
-        0x7454c8,
-    ),
-    (
-        Page::More,
-        "Components",
-        "Try lists, trees and progress indicators.",
-        "\u{E8A9}",
-        0x0e9189,
-    ),
-    (
-        Page::Settings,
-        "Appearance",
-        "Change the theme and motion settings.",
-        "\u{E771}",
-        0xcd5c26,
-    ),
-];
+const GAP: f32 = 12.;
+const BANNER: f32 = 204.;
+const TOOLBAR: f32 = BANNER + 6.;
 
 #[derive(Clone, Copy)]
-struct Grid {
-    columns: usize,
+struct Directory {
+    cols: usize,
     width: f32,
     top: f32,
+    height: f32,
+    gap: f32,
 }
-impl Grid {
-    fn new(width: f32, home: bool) -> Self {
-        let columns = ((width + 12.) / 274.).floor().clamp(1., 6.) as usize;
-        let top = if home {
-            if width < 780. { 484. } else { 448. }
+impl Directory {
+    fn new(width: f32, home: bool, list: bool) -> Self {
+        let cols = if list {
+            1
         } else {
-            80.
+            ((width + GAP) / 242.).floor().clamp(1., 6.) as usize
         };
+        let width = ((width + GAP) / cols as f32 - GAP).max(1.);
         Self {
-            columns,
-            width: (width + 12.) / columns as f32 - 12.,
-            top,
+            cols,
+            width,
+            top: if home { BANNER + 64. } else { 76. },
+            height: if list {
+                56.
+            } else if width < 264. {
+                156.
+            } else {
+                140.
+            },
+            gap: if list { 4. } else { GAP },
         }
     }
-    fn height(self, len: usize) -> f32 {
-        self.top + (len.max(1).div_ceil(self.columns) as f32) * 108. + 20.
+    fn extent(self, count: usize) -> f32 {
+        if count == 0 {
+            return self.top + 128.;
+        }
+        self.top + count.div_ceil(self.cols) as f32 * (self.height + self.gap) - self.gap + 20.
     }
-    fn rect(self, x: f32, index: usize) -> Rect {
+    fn rect(self, x: f32, i: usize) -> Rect {
         rect_f(
-            x + (index % self.columns) as f32 * (self.width + 12.),
-            self.top + (index / self.columns) as f32 * 108.,
+            x + (i % self.cols) as f32 * (self.width + GAP),
+            self.top + (i / self.cols) as f32 * (self.height + self.gap),
             self.width,
-            96.,
+            self.height,
         )
     }
 }
 
-fn text(ui: &View<'_>, s: &str, r: Rect, size: f32, bold: bool) {
+fn label(ui: &View<'_>, s: &str, area: Rect, size: f32, ink: Color) {
+    draw_ellipsized_text(ui.rt, ui.dw, s, area, size, WEIGHT_SEMIBOLD, ink);
+}
+
+fn description(ui: &View<'_>, s: &str, r: Rect) {
+    let width = r.right - r.left;
+    let mut line = s;
+    if r.bottom - r.top > 24. && measure_text(ui.dw, s, 13., WEIGHT_NORMAL).0 > width {
+        let mut split = s.len();
+        while let Some(space) = s[..split].rfind(' ') {
+            split = space;
+            if measure_text(ui.dw, &s[..space], 13., WEIGHT_NORMAL).0 <= width {
+                break;
+            }
+        }
+        if split < s.len() {
+            ui.label(
+                &s[..split],
+                rect_f(r.left, r.top, width, 18.),
+                13.,
+                ui.pal.text_secondary,
+            );
+            line = &s[split + 1..];
+        }
+    }
+    let y = if line.len() != s.len() {
+        r.top + 18.
+    } else {
+        r.top
+    };
     draw_ellipsized_text(
         ui.rt,
         ui.dw,
-        s,
-        r,
-        size,
-        if bold { WEIGHT_SEMIBOLD } else { WEIGHT_NORMAL },
-        ui.pal.text_primary,
-    );
-}
-fn description(ui: &View<'_>, s: &str, x: f32, y: f32, width: f32) {
-    let mut tail = s;
-    for line in 0..2 {
-        if tail.is_empty() {
-            break;
-        }
-        let mut end = tail.len();
-        if line == 0 {
-            while measure_text(ui.dw, &tail[..end], 12., WEIGHT_NORMAL).0 > width - 2. {
-                let Some(prev) = tail[..end].rfind(' ') else {
-                    break;
-                };
-                end = prev;
-            }
-        }
-        draw_ellipsized_text(
-            ui.rt,
-            ui.dw,
-            &tail[..end],
-            rect_f(x, y + line as f32 * 16., width, 17.),
-            12.,
-            WEIGHT_NORMAL,
-            ui.pal.text_secondary,
-        );
-        tail = tail[end..].trim_start();
-    }
-}
-
-fn card(ui: &mut View<'_>, r: Rect, a: Action, label: &str, selected: bool) -> bool {
-    let (over, down) = ui.input.register(r, a, || (label.into(), Kind::Button));
-    // Retain keyboard and UIA targets even for cards outside the viewport.
-    if !ui.input.needs_paint(r) {
-        return false;
-    }
-    let p = ui.pal;
-    let base = if p.high_contrast {
-        p.window_bg
-    } else if p.is_dark {
-        rgb(0x323235)
-    } else {
-        rgb(0xffffff)
-    };
-    let mut fill = if p.high_contrast {
-        base
-    } else {
-        lerp_color(
-            base,
-            if p.is_dark {
-                rgb(0x414145)
-            } else {
-                rgb(0xf4f8fe)
-            },
-            over,
-        )
-    };
-    if !p.high_contrast {
-        fill.a = if down { 0.65 } else { 0.9 };
-        let mut shadow = rgb(0);
-        shadow.a = if down { 0. } else { 0.03 + 0.04 * over };
-        fill_rounded_rect(
-            ui.rt,
-            Rect {
-                top: r.top + 1.,
-                bottom: r.bottom + 1. + over,
-                ..r
-            },
-            8.,
-            shadow,
-        );
-    }
-    fill_rounded_rect(ui.rt, r, 8., fill);
-    let border = if selected || (p.high_contrast && over > 0.) {
-        p.accent
-    } else {
-        p.card_border
-    };
-    stroke_rounded_rect(ui.rt, r, 8., if selected { 2. } else { 1. }, border);
-    true
-}
-fn tile_icon(ui: &View<'_>, x: f32, y: f32, glyph: &str, hue: u32) {
-    let c = if ui.pal.high_contrast {
-        ui.pal.accent
-    } else {
-        rgb(hue)
-    };
-    let light = if ui.pal.high_contrast {
-        c
-    } else {
-        lerp_color(c, rgb(0xffffff), 0.36)
-    };
-    fill_rounded_rect(ui.rt, rect_f(x + 4., y, 27., 27.), 6., light);
-    fill_rounded_rect(ui.rt, rect_f(x, y + 4., 27., 27.), 5., c);
-    draw_fluent_icon(
-        ui.rt,
-        ui.dw,
-        glyph,
-        rect_f(x, y + 4., 27., 27.),
-        15.,
-        if ui.pal.high_contrast {
-            ui.pal.accent_text
-        } else {
-            rgb(0xffffff)
-        },
+        line,
+        rect_f(r.left, y, width, 19.),
+        13.,
+        WEIGHT_NORMAL,
+        ui.pal.text_secondary,
     );
 }
 
 impl Gallery {
+    fn directory_layout(&self, width: f32) -> Directory {
+        Directory::new(width, self.page == Page::Home, self.list_mode)
+    }
     pub(super) fn reveal_result(&self, c: &mut fluent_ui::window::Context<Self>, index: usize) {
-        let grid = Grid::new(self.layout(c.width).content(c.width), false);
+        let grid = self.directory_layout(self.layout(c.width).content(c.width));
         let r = grid.rect(0., index);
         let bottom = (r.bottom + 12. - (c.height - super::shell::TOP)).max(0.);
         c.scroll = c.scroll.min(r.top - 12.).max(bottom);
     }
     pub(super) fn directory_height(&self, width: f32) -> f32 {
-        Grid::new(width, self.page == Page::Home).height(self.results.len())
+        self.directory_layout(width).extent(self.results.len())
     }
-    fn home(&mut self, ui: &mut View<'_>, grid: Grid) {
-        self.banner.paint(ui, 0.);
-        let w = ui.card_width();
+    fn home(&mut self, ui: &mut View<'_>) {
         let x = ui.left;
-        let compact = w < 780.;
-        let title_size = if w < 650. {
-            28.
-        } else if compact {
-            33.
-        } else {
-            38.
-        };
-        text(
-            ui,
-            "Rust for Windows",
-            rect_f(x, 33., 245., 26.),
-            17.,
-            false,
-        );
-        text(
+        let p = ui.pal;
+        let compact = ui.card_width() < 635.;
+        self.banner.paint(ui, 0., BANNER);
+        label(
             ui,
             "Fluent UI Gallery",
-            rect_f(x, 59., w.min(420.), 58.),
-            title_size,
-            true,
+            rect_f(x, 26., 330., 50.),
+            if compact { 29. } else { 34. },
+            p.text_primary,
         );
-        let cols = if compact { 2 } else { 4 };
-        let cw = (w + 12.) / cols as f32 - 12.;
-        for (i, (page, name, desc, glyph, color)) in QUICK.into_iter().enumerate() {
-            let left = x + (i % cols) as f32 * (cw + 12.);
-            let top = if compact {
-                154. + (i / cols) as f32 * 101.
-            } else {
-                162.
-            };
-            let h = if compact { 89. } else { 148. };
-            if !card(
-                ui,
-                rect_f(left, top, cw, h),
-                Action::Link(page),
-                name,
-                false,
-            ) {
-                continue;
-            }
-            tile_icon(ui, left + 17., top + 18., glyph, color);
-            let dx = if compact { 59. } else { 18. };
-            let dy = if compact { 14. } else { 59. };
-            text(
-                ui,
-                name,
-                rect_f(left + dx, top + dy, cw - dx - 8., 21.),
-                14.,
-                true,
-            );
-            description(ui, desc, left + dx, top + dy + 23., cw - dx - 12.);
-            if !compact {
-                draw_fluent_icon(
-                    ui.rt,
-                    ui.dw,
-                    "\u{E72A}",
-                    rect_f(left + cw - 30., top + h - 27., 20., 20.),
-                    12.,
-                    ui.pal.text_secondary,
-                );
-            }
-        }
-        let middle = x + w / 2.;
-        ui.selection_group(false, |ui| {
-            for (i, (title, glyph)) in [("Recent", "\u{E81C}"), ("Favorites", "\u{E734}")]
-                .into_iter()
-                .enumerate()
-            {
-                let active = self.library.starred == (i == 1);
-                let pill = rect_f(middle - 126. + i as f32 * 130., grid.top - 104., 122., 33.);
-                let (over, down) = ui.input.register(pill, Action::HomeTab(i == 1), || {
-                    (title.into(), Kind::TabItem(active))
-                });
-                let (bg, fg) = if active {
-                    (
-                        if down {
-                            ui.pal.accent_pressed
-                        } else {
-                            lerp_color(ui.pal.accent, ui.pal.accent_hover, over)
-                        },
-                        ui.pal.accent_text,
-                    )
-                } else {
-                    (
-                        lerp_color(ui.pal.control_fill, ui.pal.control_hover, over),
-                        ui.pal.text_primary,
-                    )
-                };
-                fill_rounded_rect(ui.rt, pill, 16.5, bg);
-                if !active {
-                    stroke_rounded_rect(ui.rt, pill, 16.5, 1., ui.pal.control_border);
-                }
-                draw_fluent_icon(
-                    ui.rt,
-                    ui.dw,
-                    glyph,
-                    rect_f(pill.left + 17., pill.top, 18., 33.),
-                    14.,
-                    fg,
-                );
-                ui.centered(title, rect_f(pill.left + 33., pill.top, 77., 33.), 13., fg);
-            }
-        });
-        let title = if self.library.starred {
-            "Favorites"
-        } else if self.library.recent.is_empty() {
-            "Featured controls"
+        let subtitle = if compact {
+            format!("{} controls with Rust examples", SAMPLES.len())
         } else {
-            "Recently viewed"
+            format!(
+                "Explore {} interactive controls with Rust examples.",
+                SAMPLES.len()
+            )
         };
-        text(
-            ui,
-            title,
-            rect_f(x, grid.top - 42., w - 150., 34.),
-            16.,
+        ui.label(&subtitle, rect_f(x, 78., 360., 24.), 14., p.text_secondary);
+        ui.button(
+            rect_f(x, 123., 150., 34.),
+            "Browse all controls",
+            Action::Link(Page::All),
             true,
         );
-        ui.hyperlink(
-            rect_f(ui.right() - 124., grid.top - 42., 124., 32.),
-            "All controls  →",
-            Action::Link(Page::All),
+        ui.selector_bar(
+            rect_f(x, TOOLBAR, ui.card_width() - 94., 40.),
+            "Library",
+            &[
+                ("Featured", Action::Featured),
+                ("Recent", Action::HomeTab(false)),
+                ("Favorites", Action::HomeTab(true)),
+            ],
+            match self.library.shelf {
+                Shelf::Featured => Action::Featured,
+                Shelf::Recent => Action::HomeTab(false),
+                Shelf::Favorites => Action::HomeTab(true),
+            },
         );
     }
 
     pub(super) fn heading(&self, ui: &mut View<'_>) {
-        let width = ui.card_width();
         let title = catalog::title(self.page);
-        text(ui, title, rect_f(ui.left, 10., width - 48., 50.), 28., true);
-        if let Page::Details(index) = self.page {
-            let saved = self.library.favorites.contains(&index);
+        let mut x = ui.left;
+        if let Page::Details(i) = self.page {
+            let family = SAMPLES[i].family;
+            let name = catalog::family_title(family);
+            let size = if ui.card_width() < 585. { 19. } else { 24. };
+            let width = measure_text(ui.dw, name, size, WEIGHT_SEMIBOLD).0.ceil() + 2.;
+            let link = rect_f(x, 14., width, 40.);
+            let (hover, down) = ui
+                .input
+                .register(link, Action::Link(Page::Group(family)), || {
+                    (name.to_owned(), Kind::Link)
+                });
+            label(
+                ui,
+                name,
+                link,
+                size,
+                lerp_color(
+                    ui.pal.text_secondary,
+                    ui.pal.text_primary,
+                    if down { 0.3 } else { hover },
+                ),
+            );
+            draw_fluent_icon(
+                ui.rt,
+                ui.dw,
+                "\u{E76C}",
+                rect_f(x + width + 4., 14., 24., 40.),
+                14.,
+                ui.pal.text_secondary,
+            );
+            x += width + 34.;
+            let saved = self.library.favorites.contains(&i);
             icon_button(
                 ui,
-                (ui.right() - 36., 19.),
+                (ui.right() - 36., 18.),
                 if saved { "\u{E735}" } else { "\u{E734}" },
                 if saved {
                     "Remove from favorites"
                 } else {
                     "Add to favorites"
                 },
-                Action::Star(index),
+                Action::Star(i),
                 Kind::ToggleButton(saved),
+            );
+            label(
+                ui,
+                title,
+                rect_f(x, 14., ui.right() - x - 40., 40.),
+                size,
+                ui.pal.text_primary,
+            );
+        } else {
+            label(
+                ui,
+                title,
+                rect_f(x, 10., ui.card_width() - 48., 50.),
+                28.,
+                ui.pal.text_primary,
             );
         }
     }
-
     pub(super) fn directory(&mut self, ui: &mut View<'_>) {
+        let grid = self.directory_layout(ui.card_width());
         let home = self.page == Page::Home;
-        let grid = Grid::new(ui.card_width(), home);
         if home {
-            self.home(ui, grid)
+            self.home(ui);
         } else {
             self.heading(ui);
             let n = self.results.len();
-            let label = if n == 1 {
+            let count = if n == 1 {
                 "1 control".to_owned()
             } else {
                 format!("{n} controls")
             };
-            draw_text(
+            let width = measure_text(ui.dw, catalog::title(self.page), 28., WEIGHT_SEMIBOLD).0;
+            if width + 184. < ui.card_width() {
+                ui.label(
+                    &count,
+                    rect_f(ui.left + width + 16., 24., 100., 30.),
+                    13.,
+                    ui.pal.text_secondary,
+                );
+            }
+        }
+        ui.icon_selector(
+            rect_f(
+                ui.right() - 76.,
+                if home { TOOLBAR + 3. } else { 19. },
+                76.,
+                32.,
+            ),
+            "View",
+            &[
+                ("Grid view", "\u{ECA5}", Action::ListMode(false)),
+                ("List view", "\u{EA37}", Action::ListMode(true)),
+            ],
+            Action::ListMode(self.list_mode),
+        );
+        if self.results.is_empty() {
+            let (icon, hint) = match (home, self.library.shelf) {
+                (true, Shelf::Favorites) => (
+                    "\u{E734}",
+                    "Select the star on a control page to save it here.",
+                ),
+                (true, Shelf::Recent) => ("\u{E81C}", "Open a control to see it here."),
+                _ => ("\u{E721}", "No matches. Try a control name or category."),
+            };
+            draw_fluent_icon(
                 ui.rt,
                 ui.dw,
-                &label,
-                rect_f(ui.right() - 95., 20., 95., 32.),
-                13.,
-                WEIGHT_NORMAL,
+                icon,
+                rect_f(ui.left, grid.top + 12., ui.card_width(), 40.),
+                28.,
                 ui.pal.text_secondary,
-                windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
             );
-        }
-        if self.results.is_empty() {
-            let hint = if home {
-                "Select the star on a control page to save it here."
-            } else {
-                "No matches. Try a control name or category."
-            };
-            ui.label(
+            ui.centered(
                 hint,
-                rect_f(ui.left, grid.top, ui.card_width(), 40.),
+                rect_f(ui.left, grid.top + 56., ui.card_width(), 30.),
                 14.,
                 ui.pal.text_secondary,
             );
         }
-        for (i, &idx) in self.results.iter().enumerate() {
-            let s = &SAMPLES[idx];
-            let r = grid.rect(ui.left, i);
-            let color = match s.family {
-                Family::Basic => 0x0b78ce,
-                Family::Navigation => 0x3161c7,
-                Family::Settings => 0x256e82,
-                Family::Feedback => 0xb4541b,
-                Family::Collections => 0x077d75,
-            };
-            if !card(ui, r, Action::Open(idx), s.title, self.cursor == Some(i)) {
+        for (position, &index) in self.results.iter().enumerate() {
+            let sample = &SAMPLES[index];
+            let r = grid.rect(ui.left, position);
+            let (over, down) = ui.input.register(r, Action::Open(index), || {
+                (sample.title.to_owned(), Kind::Button)
+            });
+            // Preserve tab stops and the full UIA directory while skipping offscreen paint.
+            if !ui.input.needs_paint(r) {
                 continue;
             }
-            tile_icon(ui, r.left + 16., r.top + 23., s.icon, color);
-            let w = grid.width - 72.;
-            let saved = self.library.favorites.contains(&idx);
-            text(
-                ui,
-                s.title,
-                rect_f(
-                    r.left + 59.,
-                    r.top + 14.,
-                    w - if saved { 16. } else { 0. },
-                    23.,
-                ),
-                14.,
-                true,
-            );
-            description(ui, s.description, r.left + 59., r.top + 40., w);
+            let selected = self.cursor == Some(position);
+            let saved = self.library.favorites.contains(&index);
+            let p = ui.pal;
+            let ink = if selected || (p.high_contrast && over > 0.) {
+                p.accent
+            } else {
+                p.card_border
+            };
+            let base = if p.high_contrast {
+                p.window_bg
+            } else if p.is_dark {
+                rgb(0x323235)
+            } else {
+                rgb(0xffffff)
+            };
+            let fill = if p.high_contrast {
+                base
+            } else {
+                lerp_color(base, p.accent, if down { 0.10 } else { 0.035 * over })
+            };
+            let x = r.left;
+            let y = r.top;
+            let w = grid.width;
+            fill_rounded_rect(ui.rt, r, 8., fill);
+            if self.list_mode {
+                draw_fluent_icon(
+                    ui.rt,
+                    ui.dw,
+                    sample.icon,
+                    rect_f(x + 12., y, 32., grid.height),
+                    18.,
+                    p.accent,
+                );
+                label(
+                    ui,
+                    sample.title,
+                    rect_f(x + 56., y, 156., grid.height),
+                    14.,
+                    p.text_primary,
+                );
+                description(
+                    ui,
+                    sample.description,
+                    rect_f(x + 216., y + 18., w - 264., 19.),
+                );
+            } else {
+                preview::paint(ui, r, sample.kind, over, down);
+                label(
+                    ui,
+                    sample.title,
+                    rect_f(x + 16., y + 81., w - 54., 23.),
+                    15.,
+                    p.text_primary,
+                );
+                description(
+                    ui,
+                    sample.description,
+                    rect_f(x + 16., y + 105., w - 32., grid.height - 115.),
+                );
+            }
             if saved {
                 draw_fluent_icon(
                     ui.rt,
                     ui.dw,
                     "\u{E735}",
-                    rect_f(r.right - 27., r.top + 16., 17., 18.),
-                    12.,
-                    ui.pal.accent,
+                    rect_f(
+                        r.right - 35.,
+                        y + if self.list_mode { 18. } else { 83. },
+                        20.,
+                        20.,
+                    ),
+                    14.,
+                    p.accent,
                 );
+            }
+            stroke_rounded_rect(ui.rt, r, 8., if selected { 2. } else { 1. }, ink);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn measured_rows_cover_the_last_item_at_every_breakpoint() {
+        for width in [486., 628., 688., 900., 1260., 2400.] {
+            for home in [false, true] {
+                for list in [false, true] {
+                    let grid = Directory::new(width, home, list);
+                    for count in 1..=64 {
+                        let last = grid.rect(0., count - 1);
+                        assert!((grid.extent(count) - last.bottom - 20.).abs() < 0.01);
+                        assert!(last.right <= width + 0.01);
+                        if count > grid.cols {
+                            assert!(last.top > grid.rect(0., count - 1 - grid.cols).bottom);
+                        }
+                    }
+                }
             }
         }
     }
