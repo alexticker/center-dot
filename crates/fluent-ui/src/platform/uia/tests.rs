@@ -1,0 +1,310 @@
+use super::{Container, Kind, Node, Request, Snapshot, Tree};
+use std::sync::Arc;
+use windows::Win32::{
+    Foundation::E_INVALIDARG, Graphics::Direct2D::Common::D2D_RECT_F, UI::Accessibility::*,
+};
+use windows_core::{Interface, Result};
+fn button(id: &str) -> Node {
+    Node::new(
+        id.into(),
+        id,
+        Kind::Button,
+        D2D_RECT_F::default(),
+        0.,
+        false,
+    )
+}
+
+#[test]
+fn native_fragment_navigation_and_range_validation() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let mut slider = button("level");
+    slider.kind = Kind::Slider(0, 100, 52);
+    tree.data
+        .lock()
+        .unwrap()
+        .publish(vec![button("settings"), slider]);
+    let root: IRawElementProviderFragment = tree.root().into();
+    unsafe {
+        let first = root.Navigate(NavigateDirection_FirstChild)?;
+        let last = first.Navigate(NavigateDirection_NextSibling)?;
+        let provider: IRawElementProviderSimple = last.cast()?;
+        let range: IRangeValueProvider = provider
+            .GetPatternProvider(UIA_RangeValuePatternId)?
+            .cast()?;
+        assert_eq!(
+            (range.Minimum()?, range.Maximum()?, range.Value()?),
+            (0., 100., 52.)
+        );
+        for value in [-1., 101., f64::NAN] {
+            assert_eq!(range.SetValue(value).unwrap_err().code(), E_INVALIDARG);
+        }
+        tree.data.lock().unwrap().publish(vec![button("settings")]);
+        assert_eq!(
+            range.Value().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+#[test]
+fn reordering_preserves_ids_but_replaced_controls_are_detached() {
+    let mut s = Snapshot::default();
+    s.publish(vec![button("a"), button("b")]);
+    let first = s.nodes[0].id;
+    s.publish(vec![button("b"), button("a")]);
+    assert_eq!(first, s.nodes[1].id);
+    s.publish(vec![button("b")]);
+    s.publish(vec![button("a")]);
+    assert_ne!(first, s.nodes[0].id);
+}
+#[test]
+fn coalesces_frame_changes_until_events_are_consumed() {
+    let mut s = Snapshot::default();
+    assert!(s.publish(vec![button("a")]));
+    assert!(s.previous.take().unwrap().is_empty());
+    assert!(!s.publish(vec![button("a")]));
+    assert!(s.publish(vec![button("a").with_help("First")]));
+    assert!(!s.publish(vec![button("a").with_help("Latest")]));
+    assert_eq!(s.previous.take().unwrap()[0].help, "");
+    assert_eq!(s.nodes[0].help, "Latest");
+    assert!(s.publish(vec![button("a").with_help("Latest").with_focusable(false)]));
+}
+#[test]
+fn range_and_toggle_interfaces_expose_read_only_and_mixed_states() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let mut progress = button("progress").with_focusable(false);
+    progress.kind = Kind::Progress(0, 100, 37);
+    let mut mixed = button("mixed");
+    mixed.kind = Kind::Mixed;
+    tree.data.lock().unwrap().publish(vec![progress, mixed]);
+    let root: IRawElementProviderFragment = tree.root().into();
+    unsafe {
+        let first: IRawElementProviderSimple =
+            root.Navigate(NavigateDirection_FirstChild)?.cast()?;
+        let range: IRangeValueProvider =
+            first.GetPatternProvider(UIA_RangeValuePatternId)?.cast()?;
+        assert!(range.IsReadOnly()?.as_bool());
+        assert_eq!(range.Value()?, 37.);
+        assert_eq!(range.SetValue(20.).unwrap_err().code(), E_INVALIDARG);
+        let last: IRawElementProviderSimple = root.Navigate(NavigateDirection_LastChild)?.cast()?;
+        let toggle: IToggleProvider = last.GetPatternProvider(UIA_TogglePatternId)?.cast()?;
+        assert_eq!(toggle.ToggleState()?, ToggleState_Indeterminate);
+    }
+    Ok(())
+}
+
+fn region(key: &str, role: Container) -> Node {
+    Node::container(key.to_string(), key, role, D2D_RECT_F::default(), 0.)
+}
+
+fn row(key: &str, selected: bool, top: f32) -> Node {
+    Node::new(
+        key.into(),
+        key,
+        Kind::TreeItem(selected),
+        D2D_RECT_F {
+            left: 10.,
+            right: 160.,
+            top,
+            bottom: top + 30.,
+        },
+        0.,
+        false,
+    )
+}
+
+#[test]
+fn geometric_groups_are_not_input_or_focus_targets() {
+    let mut s = Snapshot::default();
+    s.publish(vec![
+        row("parent", false, 10.).with_parent(2),
+        row("nested", true, 46.).with_parent(0),
+        region("tree", Container::Tree).with_parent(3),
+        region("all", Container::Group),
+    ]);
+    let tree = &s.nodes[2];
+    assert!(!tree.focusable && !tree.focus);
+    assert!(!tree.accepts(&Request::Focus));
+    assert!(!tree.accepts(&Request::Scroll));
+    assert_eq!(tree.rect, s.nodes[3].rect);
+    assert_eq!(tree.rect.bottom, 76.);
+    assert_eq!(s.nodes[0].rect.bottom, 40.);
+    assert_eq!(s.at_point(22., 65.), Some(s.nodes[1].id));
+    assert_eq!(s.at_point(22., 43.), Some(tree.id));
+    assert_eq!(s.at_point(1., 1.), None);
+}
+
+#[test]
+fn requests_follow_instances_through_projection_changes() {
+    let mut s = Snapshot::default();
+    let a = || button("same").with_identity(17);
+    let b = || button("same").with_identity(38);
+    s.publish(vec![a().with_target(0), b().with_target(1)]);
+    let id = s.nodes[0].id;
+    s.pending.push_back((id, Request::Activate, None));
+    s.publish(vec![
+        region("items", Container::Group),
+        b().with_target(0).with_parent(0),
+        a().with_target(4).with_parent(0),
+    ]);
+    let action = s.take().unwrap();
+    assert_eq!(action.identity, Some(17));
+    assert_eq!(action.target, 4);
+    assert_eq!(action.key, "same");
+    assert_eq!(action.request, Request::Activate);
+    s.pending.push_back((id, Request::Focus, None));
+    s.publish(vec![button("same").with_identity(39).with_target(4)]);
+    assert!(s.take().is_none());
+    let replacement = s.nodes[0].id;
+    assert_ne!(replacement, id);
+    s.pending.push_back((replacement, Request::Activate, None));
+    s.publish(vec![row("same", true, 0.).with_identity(39)]);
+    assert!(s.take().is_none());
+}
+
+#[test]
+fn queued_range_writes_use_current_bounds() {
+    let mut s = Snapshot::default();
+    let slider = |hi| {
+        Node::new(
+            "slider".into(),
+            "Slider",
+            Kind::Slider(0, hi, 4),
+            D2D_RECT_F::default(),
+            0.,
+            false,
+        )
+    };
+    s.publish(vec![slider(100)]);
+    s.pending.push_back((s.nodes[0].id, Request::Set(99), None));
+    s.publish(vec![slider(10)]);
+    assert!(s.take().is_none());
+}
+
+#[test]
+fn reparenting_without_reordering_is_a_structural_change() {
+    let mut s = Snapshot::default();
+    let frame = |i| {
+        vec![
+            region("one", Container::Group),
+            region("two", Container::Group),
+            button("move").with_parent(i),
+        ]
+    };
+    assert!(s.publish(frame(0)));
+    s.previous.take();
+    assert!(s.publish(frame(1)));
+    assert_eq!(s.hierarchy.parent(2), Some(1));
+}
+
+#[test]
+fn com_fragments_navigate_groups_and_return_live_selection() -> Result<()> {
+    use windows::Win32::System::{
+        Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound, SafeArrayGetVartype},
+        Variant::VT_UNKNOWN,
+    };
+    use windows_core::IUnknown;
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let frame = |selected| {
+        vec![
+            row("parent", false, 0.).with_parent(3),
+            row("nested", selected, 34.).with_parent(0),
+            button("sibling"),
+            region("tree", Container::Tree),
+        ]
+    };
+    tree.data.lock().unwrap().publish(frame(true));
+    let root: IRawElementProviderFragment = tree.root().into();
+    unsafe {
+        let parent = root.Navigate(NavigateDirection_FirstChild)?;
+        let row = parent.Navigate(NavigateDirection_LastChild)?;
+        let leaf = row.Navigate(NavigateDirection_FirstChild)?;
+        let group = leaf
+            .Navigate(NavigateDirection_Parent)?
+            .Navigate(NavigateDirection_Parent)?;
+        let sibling = group.Navigate(NavigateDirection_NextSibling)?;
+        let endpoint: IRawElementProviderSimple = sibling.cast()?;
+        endpoint.GetPatternProvider(UIA_InvokePatternId)?;
+        let provider: IRawElementProviderSimple = leaf.cast()?;
+        let item: ISelectionItemProvider = provider
+            .GetPatternProvider(UIA_SelectionItemPatternId)?
+            .cast()?;
+        assert!(item.IsSelected()?.as_bool());
+        let owner = item.SelectionContainer()?;
+        let selection: ISelectionProvider =
+            owner.GetPatternProvider(UIA_SelectionPatternId)?.cast()?;
+        assert!(!selection.CanSelectMultiple()?.as_bool());
+        let picked = selection.GetSelection()?;
+        assert_eq!(SafeArrayGetVartype(picked)?, VT_UNKNOWN);
+        assert_eq!(SafeArrayGetUBound(picked, 1)?, 0);
+        let mut member: Option<IUnknown> = None;
+        SafeArrayGetElement(picked, &0, std::ptr::from_mut(&mut member).cast())?;
+        SafeArrayDestroy(picked)?;
+        let live: IRawElementProviderSimple = member.unwrap().cast()?;
+        let live: ISelectionItemProvider = live
+            .GetPatternProvider(UIA_SelectionItemPatternId)?
+            .cast()?;
+        assert!(live.IsSelected()?.as_bool());
+        tree.data.lock().unwrap().publish(frame(false));
+        assert!(!live.IsSelected()?.as_bool());
+        let empty = selection.GetSelection()?;
+        assert_eq!(SafeArrayGetUBound(empty, 1)?, -1);
+        SafeArrayDestroy(empty)?;
+        tree.data.lock().unwrap().publish(vec![button("sibling")]);
+        assert_eq!(
+            live.IsSelected().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+        assert_eq!(
+            selection.GetSelection().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_ambiguous_automation_key_cannot_inherit_a_queued_command() {
+    let mut s = Snapshot::default();
+    s.publish(vec![button("play")]);
+    let id = s.nodes[0].id;
+    s.pending.push_back((id, Request::Activate, None));
+    s.publish(vec![button("play"), button("play")]);
+    assert!(s.take().is_none());
+    assert!(s.index(id).is_none());
+}
+
+#[test]
+fn event_batches_diff_only_live_changed_instances_and_coalesce_focus() {
+    let mut s = Snapshot::default();
+    let mut first = button("A");
+    first.focus = true;
+    s.publish(vec![first.clone(), button("B"), button("C")]);
+    let initial = s.changes().unwrap();
+    assert!(initial.structure);
+    assert_eq!(initial.focus, Some(s.nodes[0].id));
+    assert!(initial.properties.is_empty());
+    first.focus = false;
+    s.publish(vec![button("C"), first.clone(), button("D")]);
+    let mut last = button("D");
+    last.focus = true;
+    s.publish(vec![button("C"), first, last]);
+    let changes = s.changes().unwrap();
+    assert!(changes.structure);
+    assert_eq!(changes.focus, Some(s.nodes[2].id));
+    assert_eq!(changes.properties.len(), 1);
+    let (before, after) = &changes.properties[0];
+    assert_eq!(before.name, "A");
+    assert!(before.focus && !after.focus);
+    assert!(s.changes().is_none());
+}
