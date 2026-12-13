@@ -41,6 +41,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           rustup target add $env:TARGET
           cargo test --workspace --release --locked --target $env:TARGET
+          cargo test --package fluent-ui --example gallery --release --locked --target $env:TARGET
           cargo build --package center-dot --release --locked --target $env:TARGET
           Copy-Item -LiteralPath "target/$env:TARGET/release/center-dot.exe" -Destination "center-dot-$env:ARCH.exe"
       - uses: actions/upload-artifact@v4
