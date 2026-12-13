@@ -683,7 +683,7 @@ impl App {
                 NIN_SELECT | KEY_SELECT => self.action(Action::Open),
                 WM_CONTEXTMENU => {
                     self.popup = Input::default();
-                    self.slide = popup::show(self.menu, point(w.0 as isize), self.palette.is_dark);
+                    self.slide = popup::show(self.menu, self.main, point(w.0 as isize), self.palette.is_dark);
                 }
                 _ => {}
             },
