@@ -1,5 +1,6 @@
 //! Sidebar navigation, pages, scrolling, tabs and breadcrumbs.
 mod breadcrumb;
+mod selector;
 mod tabs;
 use crate::{Surface, Ui, draw::*, motion::Track, uia::Kind};
 pub use tabs::Tab;
