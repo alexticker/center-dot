@@ -9,6 +9,7 @@ pub(crate) use pointer::NativeCapture;
 pub mod popup;
 pub mod uia;
 pub(crate) mod wake;
+pub mod window;
 
 #[cfg(test)]
 mod tests;

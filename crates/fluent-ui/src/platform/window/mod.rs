@@ -1,0 +1,565 @@
+//! Optional single-window host. Apps with a tray or additional windows can
+//! use Ui and Input directly. Native commands run on the creating thread.
+
+mod frame;
+mod native;
+use crate::primitives::text::Composition;
+use crate::{
+    Input, Pointer, ScrollBar, Ui,
+    draw::*,
+    motion,
+    theme::{self, ThemePalette},
+    uia,
+};
+pub use native::run;
+use std::fmt::Debug;
+use windows::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::SystemServices::APPCOMMAND_BROWSER_BACKWARD,
+    UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+const TIP_TIMER: usize = 0x464C;
+
+pub enum Event<A> {
+    Activate(A),
+    Back,
+    Focus(Option<A>),
+    Set(A, i32),
+    Text(A, String),
+    Point(A, f32, f32),
+    Key {
+        code: u32,
+        ctrl: bool,
+        shift: bool,
+    },
+    Character(char),
+    /// Preedit is transient. Only a commit changes the backing value.
+    Composition(Composition),
+    /// A press in an editor that already has focus. Return true to retain it.
+    PlaceCaret {
+        action: A,
+        x: f32,
+        extend: bool,
+    },
+    Blur,
+}
+impl<A> Event<A> {
+    /// Raw keyboard and navigation events belong to the page. The active
+    /// layer handles its own navigation and forwards only targeted actions.
+    fn page_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Back
+                | Self::Character(_)
+                | Self::Composition(_)
+                | Self::PlaceCaret { .. }
+                | Self::Key { .. }
+        )
+    }
+}
+
+pub trait Application: Sized + 'static {
+    type Action: Copy + PartialEq + Debug;
+    type Page: Copy + PartialEq;
+    const TITLE: &'static str;
+    /// Client sizes in DIPs, including any custom title bar.
+    const INITIAL_SIZE: (i32, i32) = (860, 630);
+    const MIN_SIZE: (i32, i32) = (720, 410);
+    const LEFT: f32 = 192.;
+    /// Positive values extend the client area into the caption. Paint this
+    /// region in DIPs and leave the upper-right system buttons unobstructed.
+    const TITLE_BAR_HEIGHT: i32 = 0;
+    /// Return true over title-bar controls. Other points drag the window.
+    fn title_bar_hit(_x: f32, _y: f32, _width: f32) -> bool {
+        false
+    }
+    /// Fixed area before the scrollable page, excluded from content_height.
+    fn page_top(&self) -> f32 {
+        0.
+    }
+    /// Restrict wheel redraws to the scroll viewport (including the bar).
+    /// Return None if any other part of the window depends on the offset.
+    fn scroll_bounds(
+        &self,
+        _width: f32,
+        _height: f32,
+    ) -> Option<windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F> {
+        None
+    }
+
+    fn fixed(_a: Self::Action) -> bool {
+        false
+    }
+    fn id(a: Self::Action) -> String {
+        format!("{a:?}")
+    }
+    fn tooltip(&self, _a: Self::Action) -> Option<&str> {
+        None
+    }
+    /// Override to accept composition immediately on editor activation,
+    /// even if WM_PAINT has not yet supplied the first caret position.
+    fn editing(&self, input: &Input<Self::Action, Self::Page>) -> bool {
+        input.text_caret().is_some()
+    }
+
+    fn content_height(&self, width: f32) -> f32;
+    fn paint(&mut self, ui: &mut Ui<'_, Self::Action, Self::Page>, bar: ScrollBar, offset: f32);
+    /// Return true to consume keyboard input before default navigation.
+    fn event(&mut self, ctx: &mut Context<Self>, event: Event<Self::Action>) -> bool;
+}
+
+type Modal<T> = Box<dyn FnOnce(HWND) -> Box<dyn FnOnce(&mut T)>>;
+pub struct Context<T: Application> {
+    pub input: Input<T::Action, T::Page>,
+    pub scroll: f32,
+    pub width: f32,
+    pub height: f32,
+    pub palette: ThemePalette,
+    pub locale: String,
+    dark: Option<bool>,
+    backdrop: bool,
+    pub animate: bool,
+    system_motion: bool,
+    hwnd: HWND,
+    modal: Option<Modal<T>>,
+    bounded: bool,
+}
+impl<T: Application> Context<T> {
+    /// Opt out of the default full repaint for this event only. Use when
+    /// all changes are tracked by retained bindings or Input::invalidate.
+    pub fn repaint_from_bindings(&mut self) {
+        self.bounded = true;
+    }
+
+    pub fn set_theme(&mut self, dark: Option<bool>) {
+        self.dark = dark;
+        self.palette =
+            theme::current_palette(dark.unwrap_or_else(|| !theme::system_apps_light_theme()));
+        self.backdrop = apply_win11_backdrop(self.hwnd, self.palette.is_dark, false);
+    }
+    /// Open a native dialog only after releasing the application borrow.
+    pub fn modal<R: 'static>(
+        &mut self,
+        run: impl FnOnce(HWND) -> R + 'static,
+        complete: impl FnOnce(&mut T, R) + 'static,
+    ) {
+        self.modal = Some(Box::new(move |h| {
+            let value = run(h);
+            Box::new(move |app| complete(app, value))
+        }));
+    }
+}
+struct Host<T: Application> {
+    app: T,
+    tip: crate::tooltip::ToolTip<T::Action>,
+    ctx: Context<T>,
+    canvas: D2dCanvas,
+    frames: motion::FrameQueue,
+    ime: crate::ime::Ime,
+    high_surrogate: Option<u16>,
+    dpi: u32,
+}
+// Unicode windows receive supplementary characters in two WM_CHAR messages.
+fn character(high: &mut Option<u16>, unit: u16) -> Option<char> {
+    let previous = high.take();
+    match unit {
+        0xd800..=0xdbff => {
+            *high = Some(unit);
+            None
+        }
+        0xdc00..=0xdfff => char::decode_utf16([previous?, unit]).next()?.ok(),
+        _ => char::from_u32(u32::from(unit)),
+    }
+}
+fn repaint(h: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(h), None, false);
+    }
+}
+fn pressed(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(k.0 as i32) < 0 }
+}
+impl<T: Application> Host<T> {
+    fn dispatch(&mut self, e: Event<T::Action>) -> bool {
+        if matches!(e, Event::Back) {
+            self.cancel_composition();
+        }
+        if matches!(e, Event::Focus(_) | Event::Blur | Event::Back) {
+            self.high_surrogate = None;
+        }
+        if self.ctx.input.top_layer().is_some() && e.page_input() {
+            return true;
+        }
+        if let Event::Activate(a) = e
+            && self.ctx.input.activate_control(a)
+        {
+            repaint(self.ctx.hwnd);
+            return true;
+        }
+        let rt = self.ctx.input.reactive().clone();
+        self.ctx.bounded = false;
+        let handled = rt.batch(|| self.app.event(&mut self.ctx, e));
+        if !self.ctx.bounded {
+            repaint(self.ctx.hwnd);
+        }
+        handled
+    }
+    fn bar(&self) -> ScrollBar {
+        let top = self.app.page_top().clamp(0., self.ctx.height);
+        ScrollBar::new(
+            self.ctx.height - top,
+            self.app.content_height(self.ctx.width),
+            self.ctx.scroll,
+        )
+        .below(top)
+    }
+    fn paint(&mut self, dc: HDC, dirty: RECT) {
+        let h = self.ctx.hwnd;
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(h, &mut rc);
+        }
+        if rc.right < 1 || rc.bottom < 1 {
+            return;
+        }
+        let scale = self.dpi as f32 / 96.;
+        self.ctx.width = rc.right as f32 / scale;
+        self.ctx.height = rc.bottom as f32 / scale;
+        let bar = self.bar();
+        let offset = self.ctx.scroll.clamp(0., bar.limit);
+        self.ctx.scroll = offset;
+        self.canvas.set_locale(&self.ctx.locale);
+        let input = &mut self.ctx.input;
+        let pal = &self.ctx.palette;
+        input.motion.enabled = self.ctx.animate && self.ctx.system_motion;
+        self.tip.set_locale(&self.ctx.locale);
+        let mut delay = None;
+        let had_tip = self.tip.visible();
+        self.canvas.render_region(
+            dc,
+            (rc.right, rc.bottom),
+            self.dpi,
+            (pal.high_contrast || !self.ctx.backdrop).then_some(pal.window_bg),
+            dirty,
+            |rt, dw, _, width, height| {
+                input.begin_paint(h, self.dpi, dirty);
+                let mut ui = Ui {
+                    rt,
+                    dw,
+                    width,
+                    height,
+                    scale,
+                    pal,
+                    input,
+                    left: T::LEFT,
+                    padding: 24.,
+                };
+                self.app.paint(&mut ui, bar, offset);
+                ui.finish(T::fixed);
+                if ui.input.top_layer().is_some() || unsafe { GetFocus() } != h {
+                    self.tip.reset();
+                } else {
+                    delay = self.tip.paint(&ui, T::fixed, |a| self.app.tooltip(a));
+                }
+            },
+        );
+        unsafe {
+            if let Some(ms) = delay {
+                SetTimer(Some(h), TIP_TIMER, ms, None);
+            } else {
+                let _ = KillTimer(Some(h), TIP_TIMER);
+            }
+        }
+        if had_tip != self.tip.visible() && dirty != rc {
+            // The timer can expire during a small animation frame. Its
+            // rounded hint and shadow may extend beyond the dirty tile.
+            repaint(h);
+        }
+        input.publish_with_help(h, self.dpi, T::id, T::fixed, |a| self.app.tooltip(a));
+        input.schedule_frame(&self.frames);
+        let caret = if input.top_layer().is_none() && unsafe { GetFocus() } == h {
+            input.text_caret()
+        } else {
+            None
+        };
+        self.ime.set_caret(h, caret);
+    }
+    fn reveal(&mut self, hit: crate::Hit<T::Action>) {
+        if !T::fixed(hit.action) && self.ctx.input.top_layer().is_none() {
+            self.ctx.scroll = self
+                .bar()
+                .reveal(self.ctx.scroll, self.ctx.height, hit.area);
+        }
+    }
+    fn focus(&mut self, action: Option<T::Action>) {
+        self.ctx.input.focus = action;
+        if let Some(hit) = self.ctx.input.focused() {
+            self.reveal(hit);
+        }
+        self.dispatch(Event::Focus(action));
+    }
+    fn key(&mut self, code: u32) -> bool {
+        if code == 27 && self.tip.dismiss() {
+            repaint(self.ctx.hwnd);
+            return true;
+        }
+        use crate::input::Navigation;
+        let shift = pressed(VK_SHIFT);
+        if self.ctx.input.top_layer().is_none()
+            && self.dispatch(Event::Key {
+                code,
+                ctrl: pressed(VK_CONTROL),
+                shift,
+            })
+        {
+            return true;
+        }
+        match self.ctx.input.navigate(code, shift) {
+            Navigation::Pass => return false,
+            Navigation::Handled => {}
+            Navigation::Focus(action) => self.focus(action),
+            Navigation::Activate(a) => {
+                self.dispatch(Event::Activate(a));
+            }
+            Navigation::Select(a) => {
+                self.dispatch(Event::Activate(a));
+                self.focus(Some(a));
+            }
+            Navigation::Set(a, v) => {
+                self.dispatch(Event::Set(a, v));
+            }
+            Navigation::Page(dir) => self.ctx.scroll += dir as f32 * self.bar().page_step(),
+            Navigation::Start => self.ctx.scroll = 0.,
+            Navigation::End => self.ctx.scroll = self.bar().limit,
+        }
+        repaint(self.ctx.hwnd);
+        true
+    }
+    fn access(&mut self) {
+        let h = self.ctx.hwnd;
+        let Some((index, request)) = self.ctx.input.checked_request(h, T::id) else {
+            return;
+        };
+        if request != uia::Request::Scroll {
+            self.cancel_composition();
+        }
+        let Some((hit, request)) = self.ctx.input.apply_request(index, request, false) else {
+            return;
+        };
+        let a = hit.action;
+        let old_scroll = self.ctx.scroll;
+        self.reveal(hit);
+        if self.ctx.scroll != old_scroll {
+            repaint(h);
+        }
+        match request {
+            uia::Request::Scroll => repaint(h),
+            uia::Request::Focus => {
+                unsafe {
+                    let _ = SetFocus(Some(h));
+                }
+                self.focus(Some(a));
+            }
+            uia::Request::Set(v) => {
+                self.dispatch(Event::Set(a, v));
+            }
+            uia::Request::Text(s) => {
+                self.dispatch(Event::Text(a, s));
+            }
+            uia::Request::Activate => {
+                self.dispatch(Event::Activate(a));
+            }
+        }
+    }
+    fn cancel_composition(&mut self) {
+        if self.ime.cancel(self.ctx.hwnd) {
+            self.dispatch(Event::Composition(Composition::Cancel));
+        }
+    }
+    fn handle(&mut self, msg: u32, w: WPARAM, l: LPARAM) -> bool {
+        let h = self.ctx.hwnd;
+        match msg {
+            WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
+                if !self.ime.composing()
+                    && (self.ctx.input.top_layer().is_some() || !self.app.editing(&self.ctx.input))
+                {
+                    return false;
+                }
+                let Some(events) = self.ime.message(h, msg, w, l) else {
+                    return false;
+                };
+                self.high_surrogate = None;
+                for event in events {
+                    self.dispatch(Event::Composition(event));
+                }
+            }
+            uia::ACTION => self.access(),
+            WM_SETTINGCHANGE
+            | WM_THEMECHANGED
+            | WM_DWMCOLORIZATIONCOLORCHANGED
+            | WM_SYSCOLORCHANGE => {
+                self.ctx.set_theme(self.ctx.dark);
+                self.ctx.system_motion = motion::enabled();
+                repaint(h);
+            }
+            WM_FONTCHANGE => {
+                self.canvas.clear_resources();
+                repaint(h);
+            }
+            WM_SIZE | WM_SETFOCUS => repaint(h),
+            WM_TIMER if w.0 == TIP_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(h), TIP_TIMER);
+                }
+                repaint(h);
+            }
+            WM_MOUSEWHEEL if self.ctx.input.top_layer().is_some() => {
+                if self.ctx.input.active_combo().is_some() && !self.ctx.input.captured() {
+                    self.key(if (w.0 >> 16) as i16 > 0 { 38 } else { 40 });
+                }
+            }
+            WM_MOUSEWHEEL if !self.ctx.input.captured() => {
+                let next = (self.ctx.scroll - (w.0 >> 16) as i16 as f32 * 48. / WHEEL_DELTA as f32)
+                    .clamp(0., self.bar().limit);
+                if next != self.ctx.scroll {
+                    self.ctx.scroll = next;
+                    let input = &mut self.ctx.input;
+                    if let Some(area) = self.app.scroll_bounds(self.ctx.width, self.ctx.height)
+                        && !self.tip.visible()
+                        && !input.scroll_hover
+                    {
+                        if let Some(id) = input.hovered_node() {
+                            crate::platform::wake::invalidate(h, input.node_damage(id));
+                        }
+                        input.invalidate(area);
+                    } else {
+                        repaint(h);
+                    }
+                    input.mouse_leave();
+                }
+            }
+            WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE => {
+                let scale = self.dpi as f32 / 96.;
+                let xy = (l.0 as i16 as f32 / scale, (l.0 >> 16) as i16 as f32 / scale);
+                let open = self.ctx.input.top_layer().is_some();
+                let scroll = (!open).then(|| (self.bar(), self.ctx.width));
+                let previous = self.ctx.input.hovered_node();
+                if msg == WM_LBUTTONDOWN && !open {
+                    self.cancel_composition();
+                    if let Some(hit) = self.ctx.input.at(xy.0, xy.1, T::fixed)
+                        && self.ctx.input.focus == Some(hit.action)
+                        && self.ctx.input.text_caret().is_some()
+                        && self.dispatch(Event::PlaceCaret {
+                            action: hit.action,
+                            x: xy.0,
+                            extend: pressed(VK_SHIFT),
+                        })
+                    {
+                        return true;
+                    }
+                    self.ime.set_caret(h, None);
+                }
+                let result = self.ctx.input.mouse(h, msg, xy, scroll, T::fixed);
+                if self.tip.visible() && previous != self.ctx.input.hovered_node() {
+                    // The old hint extends outside its anchor.
+                    repaint(h);
+                }
+                if msg == WM_LBUTTONDOWN && !open && !matches!(result, Pointer::Scroll(_)) {
+                    self.dispatch(Event::Focus(None));
+                }
+                match result {
+                    Pointer::Activate(a) => {
+                        self.dispatch(Event::Activate(a));
+                    }
+                    Pointer::Set(a, v) => {
+                        self.dispatch(Event::Set(a, v));
+                    }
+                    Pointer::Point(a, x, y) => {
+                        self.dispatch(Event::Point(a, x, y));
+                    }
+                    Pointer::Scroll(s) => {
+                        self.ctx.scroll = s;
+                        repaint(h);
+                    }
+                    Pointer::Idle => {}
+                }
+            }
+            WM_MOUSELEAVE => {
+                self.ctx.input.mouse_leave();
+                repaint(h);
+            }
+            WM_CAPTURECHANGED => {
+                self.ctx.input.cancel_capture();
+                repaint(h);
+            }
+            WM_KILLFOCUS => {
+                self.cancel_composition();
+                self.ime.set_caret(h, None);
+                self.tip.reset();
+                self.ctx.input.dismiss_layers();
+                self.ctx.input.cancel_capture();
+                self.dispatch(Event::Blur);
+                return false;
+            }
+            WM_SYSKEYDOWN if pressed(VK_MENU) && self.ctx.input.combo_alt_key(w.0 as u32) => {
+                repaint(h);
+            }
+            WM_SYSKEYDOWN if w.0 == VK_LEFT.0 as usize && pressed(VK_MENU) => {
+                return self.dispatch(Event::Back);
+            }
+            WM_APPCOMMAND if (l.0 as u32 >> 16) & 0xfff == APPCOMMAND_BROWSER_BACKWARD.0 => {
+                return self.dispatch(Event::Back);
+            }
+            WM_KEYDOWN if self.ime.composing() || w.0 == VK_PROCESSKEY.0 as usize => return false,
+            WM_KEYDOWN => return self.key(w.0 as u32),
+            WM_CHAR => {
+                if self.ctx.input.top_layer().is_some() {
+                    self.high_surrogate = None;
+                    return true;
+                }
+                if let Some(ch) = character(&mut self.high_surrogate, w.0 as u16)
+                    && !ch.is_control()
+                {
+                    self.dispatch(Event::Character(ch));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, character};
+    #[test]
+    fn wm_char_combines_surrogates_and_recovers_from_incomplete_pairs() {
+        let mut high = None;
+        let text: String = [0xde00, 0xd83d, 0xde00, 0xd83d, 0x4e2d, 0xde00]
+            .into_iter()
+            .filter_map(|u| character(&mut high, u))
+            .collect();
+        assert_eq!(text, "😀中");
+        assert!(high.is_none());
+    }
+
+    #[test]
+    fn a_modal_layer_blocks_raw_page_input_but_keeps_targeted_actions() {
+        assert!(Event::<u8>::Character('a').page_input());
+        assert!(Event::<u8>::Back.page_input());
+        assert!(
+            Event::<u8>::Key {
+                code: 13,
+                ctrl: false,
+                shift: false
+            }
+            .page_input()
+        );
+        assert!(!Event::Activate(1).page_input());
+        assert!(!Event::Text(1, "a".into()).page_input());
+        assert!(!Event::Set(1, 5).page_input());
+        assert!(!Event::<u8>::Blur.page_input());
+    }
+}

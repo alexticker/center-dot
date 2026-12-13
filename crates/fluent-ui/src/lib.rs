@@ -20,7 +20,7 @@
 //! }
 //! ```
 //!
-//! Modules expose controls by purpose. For a custom
+//! Modules expose controls by purpose. [window] is optional. For a custom
 //! message loop, integrate [Input], [draw] and [uia] directly.
 pub mod accessibility;
 mod controls;
@@ -41,7 +41,7 @@ mod ui;
 pub use core::{Key, NodeId};
 pub use foundation::{layout, motion, theme, tokens};
 pub use input::{Hit, Input, Pointer, WindowRuntime};
-pub use platform::{dialog, ime, popup, uia};
+pub use platform::{dialog, ime, popup, uia, window};
 pub use ui::{Surface, Ui, rgb};
 
 pub use controls::collections::ListItem;
