@@ -125,3 +125,232 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         frames.request(self.next_frame());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        accessibility::Kind,
+        draw::rect_f,
+        layout::Track,
+        rendering::{Scene, View},
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn a_dirty_binding_paints_one_leaf_and_keeps_both_input_and_uia_nodes() {
+        let mut input = Input::<u8>::default();
+        let rt = input.reactive().clone();
+        let value = rt.signal(0);
+        let source = value.clone();
+        let mut scene = Scene::new(
+            &rt,
+            View::row(
+                20.,
+                [
+                    (Track::fixed(80.), View::button("Open", 1)),
+                    (
+                        Track::fixed(100.),
+                        View::button("Count", 2).bind_text(move || source.get().to_string()),
+                    ),
+                ],
+            ),
+        );
+        let wake = Rc::new(Cell::new(Damage::Empty));
+        rt.set_damage_waker({
+            let wake = wake.clone();
+            move |rect| wake.set(rect)
+        });
+        let draw = |input: &mut Input<u8>, scene: &mut Scene<u8>, clip| {
+            input.begin_pass(true);
+            input.scale = 2.25;
+            input.paint_clip = clip;
+            input.push_viewport(10., -30., rect_f(10., 0., 200., 100.));
+            let mut painted = Vec::new();
+            scene.replay(input, rect_f(0., 40., 200., 32.), Some(2.25), |cmd, _| {
+                painted.push(cmd.action.unwrap())
+            });
+            input.pop_viewport();
+            input.end_pass();
+            painted
+        };
+        assert_eq!(draw(&mut input, &mut scene, None), [1, 2]);
+        let first = input.node_at(0).unwrap();
+        let before = scene.stats();
+        assert!(input.focus_node(first));
+        value.set(1);
+        let Damage::Area(clip) = wake.get() else {
+            panic!("missing leaf invalidation")
+        };
+        assert_eq!(
+            clip,
+            RECT {
+                left: 234,
+                top: 9,
+                right: 486,
+                bottom: 108
+            }
+        );
+        assert_eq!(draw(&mut input, &mut scene, Some(clip)), [2]);
+        assert_eq!(input.focused_node(), Some(first));
+        assert_eq!(input.at(25., 21., |_| false).unwrap().action, 1);
+        let nodes = input.semantic_nodes(|a| a.to_string(), |_| false, |_| None);
+        assert_eq!((nodes.len(), nodes[1].name()), (2, "1"));
+        assert_eq!(
+            (scene.stats().layouts, scene.stats().updates),
+            (before.layouts, before.updates + 1)
+        );
+    }
+
+    #[test]
+    fn batches_union_moved_bounds_and_unbounded_effects_win() {
+        let mut input = Input::<u8>::default();
+        let rt = input.reactive().clone();
+        let owner = rt.scope();
+        let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+        rt.set_damage_waker({
+            let log = log.clone();
+            move |d| log.borrow_mut().push(d)
+        });
+        let a = rt.signal(0);
+        let b = rt.signal(false);
+        let bind = |source: crate::reactive::Signal<i32>, rect| {
+            let region = PaintRegion::default();
+            input.track_region(&region, rect, 1.5);
+            owner
+                .bind(move || source.get(), |_| {})
+                .in_region(region.clone());
+            region
+        };
+        let first = bind(a.clone(), rect_f(10., 10., 10., 10.));
+        bind(a.clone(), rect_f(60., 20., 12., 14.));
+        let general = b.clone();
+        owner.effect(move || {
+            general.get();
+        });
+        rt.batch(|| {
+            a.set(1);
+            a.set(2);
+        });
+        input.push_viewport(-6., -12., rect_f(0., 0., 80., 40.));
+        input.track_region(&first, rect_f(10., 10., 10., 10.), 1.5);
+        input.pop_viewport();
+        a.set(3);
+        rt.batch(|| {
+            b.set(true);
+            a.set(4);
+        });
+        assert_eq!(
+            &*log.borrow(),
+            &[
+                Damage::Area(RECT {
+                    left: 6,
+                    top: 6,
+                    right: 117,
+                    bottom: 60
+                }),
+                Damage::Area(RECT {
+                    left: -3,
+                    top: -9,
+                    right: 117,
+                    bottom: 60
+                }),
+                Damage::Full,
+            ]
+        );
+    }
+
+    #[test]
+    fn active_group_and_busy_progress_share_a_frame_without_full_invalidation() {
+        let mut input = Input::<u8>::default();
+        input.begin_pass(false);
+        input.motion.enabled = true;
+        for id in 0..3 {
+            input.register(rect_f(30. * id as f32, 5., 30., 24.), id, || {
+                ("Star".into(), Kind::Button)
+            });
+        }
+        input.set_paint_bounds(rect_f(0., 5., 90., 24.));
+        input.finish_group(0, false);
+        input.end_pass();
+        assert_eq!(input.next_frame(), Damage::Empty);
+        assert_eq!(
+            input.node_damage(input.node_at(0).unwrap()),
+            Damage::area(rect_f(0., 5., 30., 24.), 1.)
+        );
+        let id = input.node_at(2).unwrap();
+        input
+            .motion
+            .sample_node(id, crate::motion::Track::Hover(2), 1.);
+        assert_eq!(
+            input.next_frame(),
+            Damage::Area(RECT {
+                left: -6,
+                top: -1,
+                right: 96,
+                bottom: 35
+            })
+        );
+        input.animate_region(rect_f(22., 45., 140., 5.));
+        assert_eq!(
+            input.next_frame(),
+            Damage::Area(RECT {
+                left: -6,
+                top: -1,
+                right: 168,
+                bottom: 56
+            })
+        );
+        input
+            .motion
+            .sample_node(id, crate::motion::Track::Reveal(1), 0.);
+        input
+            .motion
+            .sample_node(id, crate::motion::Track::Reveal(1), 1.);
+        assert_eq!(input.next_frame(), Damage::Full);
+    }
+
+    #[test]
+    fn clipped_hover_does_not_force_full_animation_frames() {
+        let mut input = Input::<u8>::default();
+        input.begin_pass(false);
+        input.motion.enabled = true;
+        input.push_viewport(0., -50., rect_f(0., 0., 200., 100.));
+        input.register(rect_f(10., 2., 48., 32.), 1, || {
+            ("Open".into(), Kind::Button)
+        });
+        input.pop_viewport();
+        input.end_pass();
+        let id = input.node_at(0).unwrap();
+        input
+            .motion
+            .sample_node(id, crate::motion::Track::Hover(1), 1.);
+        assert!(input.motion.active);
+        assert_eq!(input.next_frame(), Damage::Empty);
+    }
+
+    #[test]
+    fn caret_uses_client_dpi_and_clips_scrolled_text_before_rounding() {
+        let mut input = Input::<u8>::default();
+        input.begin_pass(false);
+        input.scale = 1.5;
+        input.push_viewport(10., -10., rect_f(10., 3., 80., 27.));
+        input.set_text_caret(rect_f(4.5, 10., 1., 18.));
+        assert_eq!(
+            input.text_caret(),
+            Some(RECT {
+                left: 21,
+                top: 4,
+                right: 24,
+                bottom: 27
+            })
+        );
+        input.set_text_caret(rect_f(105., 10., 1., 18.));
+        assert!(input.text_caret().is_none());
+        input.pop_viewport();
+        input.set_text_caret(rect_f(14., 10., 1., 18.));
+        input.end_pass();
+        input.begin_pass(false);
+        assert!(input.text_caret().is_none());
+    }
+}

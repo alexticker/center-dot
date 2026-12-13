@@ -1,3 +1,12 @@
+//! Windows controls with a retained tree, reactive bindings and Direct2D painting.
+//!
+//! Keep one [WindowRuntime] per window. Call [WindowRuntime::begin_frame],
+//! project existing controls or [Ui::mount] a [rendering::View], then call
+//! [Ui::finish] before [WindowRuntime::publish]. Use [Key] for stable siblings
+//! and [NodeId] for focus. Application actions can be shared across controls.
+//! [primitives] handle input and semantics. [Surface] provides Fluent visuals.
+//! [testing::TestApp] drives a scene with the same input path without a window.
+//!
 //! ```
 //! use fluent_ui::{SettingsCard, ToggleLabels, Ui};
 //!
@@ -25,6 +34,8 @@ pub mod layers;
 mod platform;
 pub mod primitives;
 pub mod reactive;
+pub mod rendering;
+pub mod testing;
 mod ui;
 
 pub use core::{Key, NodeId};
