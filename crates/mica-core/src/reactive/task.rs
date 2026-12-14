@@ -1,4 +1,5 @@
 //! One outstanding asynchronous request per slot. Only owned values cross threads.
+mod pool;
 use super::Scope;
 use std::{
     cell::RefCell,
@@ -29,7 +30,7 @@ struct Request<T, E> {
 /// runs on the worker. Read the result with [Task::take] on the UI thread.
 pub struct Task<T, E> {
     slot: RefCell<Option<Arc<Request<T, E>>>>,
-    closed: std::cell::Cell<bool>,
+    pub(super) closed: std::cell::Cell<bool>,
 }
 
 impl<T, E> Default for Task<T, E> {
@@ -48,8 +49,7 @@ impl Scope {
         let owner = Rc::downgrade(&task);
         self.on_cleanup(move || {
             if let Some(task) = owner.upgrade() {
-                task.closed.set(true);
-                task.cancel();
+                task.close();
             }
         });
         task
@@ -57,24 +57,35 @@ impl Scope {
 }
 
 impl<T, E> Task<T, E> {
+    pub(super) fn close(&self) {
+        self.closed.set(true);
+        self.cancel();
+    }
+
+    /// Submit without blocking the UI thread. Returns false after unmount or
+    /// when the shared worker queue is full. A rejected request never wakes.
     pub fn start(
         &self,
         wake: impl Fn() + Send + 'static,
         work: impl FnOnce(Cancellation) -> Result<T, E> + Send + 'static,
-    ) where
+    ) -> bool
+    where
         T: Send + 'static,
         E: Send + 'static,
     {
         self.cancel();
         if self.closed.get() {
-            return;
+            return false;
         }
         let next = Arc::new(Request {
             token: Cancellation::default(),
             output: Mutex::new(None),
         });
         self.slot.replace(Some(next.clone()));
-        std::thread::spawn(move || {
+        let submitted = pool::submit(move || {
+            if next.token.is_cancelled() {
+                return;
+            }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(next.token.clone())));
             if next.token.is_cancelled() {
@@ -86,6 +97,10 @@ impl<T, E> Task<T, E> {
             }
             wake();
         });
+        if !submitted {
+            self.cancel();
+        }
+        submitted
     }
 
     /// True until the current result is taken, cancelled or the worker panics.
@@ -100,6 +115,13 @@ impl<T, E> Task<T, E> {
         let out = self.slot.borrow().as_ref()?.output.lock().unwrap().take()?;
         self.slot.take();
         Some(out)
+    }
+
+    pub(super) fn panicked(&self) -> bool {
+        self.slot
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.token.is_cancelled())
     }
 
     pub fn cancel(&self) {
@@ -124,14 +146,17 @@ mod tests {
         let task = owner.task::<u32, &str>();
         let (release, wait) = channel();
         let (cancelled, result) = channel();
+        let (started, active) = channel();
         task.start(
             || panic!("retired worker woke host"),
             move |token| {
+                started.send(()).unwrap();
                 wait.recv().unwrap();
                 cancelled.send(token.is_cancelled()).unwrap();
                 Ok(1)
             },
         );
+        active.recv().unwrap();
         let (ready, recv) = channel();
         task.start(move || ready.send(()).unwrap(), |_| Err("offline"));
         recv.recv().unwrap();

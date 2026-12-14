@@ -20,6 +20,8 @@ mod selector;
 pub use selector::{Selector, SetSelector};
 mod task;
 pub use task::{Cancellation, Task};
+mod resource;
+pub use resource::{Resource, ResourceState};
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +46,7 @@ struct Scheduler {
     waker: RefCell<Option<Waker>>,
     // None outside delivery. A nested request extends the pending region.
     pending_wake: Cell<Option<Damage>>,
+    resources: OnceCell<resource::Resources>,
 }
 
 /// Explicit tracking context. Reading a signal from another runtime does
@@ -59,18 +62,24 @@ impl Runtime {
     /// Replace the host callback requesting a frame. Called at most once
     /// per flush when an active effect runs or a binding writes a new value.
     /// Initial delivery during mounting does not request another frame.
+    /// This leaves the worker callback installed by [Self::set_task_waker] intact.
     /// Avoid capturing this runtime strongly in the callback.
     pub fn set_waker(&self, wake: impl Fn() + 'static) {
         self.set_damage_waker(move |_| wake());
     }
 
     pub(crate) fn set_damage_waker(&self, wake: impl Fn(Damage) + 'static) {
-        self.clear_waker();
+        self.clear_damage_waker();
         self.0.waker.replace(Some(Rc::new(wake)));
     }
 
-    /// Detach the host before its native window is destroyed.
+    /// Detach both frame and worker callbacks before destroying the host.
     pub fn clear_waker(&self) {
+        self.clear_damage_waker();
+        self.clear_task_waker();
+    }
+
+    fn clear_damage_waker(&self) {
         self.0.waker.take();
         if self.0.pending_wake.get().is_some() {
             self.0.pending_wake.set(Some(Damage::Empty));
@@ -140,10 +149,24 @@ impl<T> Clone for Signal<T> {
     }
 }
 
+impl<T> Signal<T> {
+    /// Subscribe to this value without cloning its contents.
+    pub fn snapshot(&self) -> Rc<T> {
+        self.runtime.track(&self.source);
+        self.value.borrow().clone()
+    }
+
+    fn commit(&self, value: T) {
+        self.value.replace(Rc::new(value));
+        self.source
+            .version
+            .set(self.source.version.get().wrapping_add(1));
+    }
+}
+
 impl<T: Clone> Signal<T> {
     pub fn get(&self) -> T {
-        self.runtime.track(&self.source);
-        self.peek()
+        (*self.snapshot()).clone()
     }
 
     /// Read without subscribing the current computation.
@@ -159,10 +182,7 @@ impl<T: PartialEq> Signal<T> {
         if *previous == value {
             return false;
         }
-        self.value.replace(Rc::new(value));
-        self.source
-            .version
-            .set(self.source.version.get().wrapping_add(1));
+        self.commit(value);
         true
     }
 

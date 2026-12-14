@@ -194,6 +194,7 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         ));
     }
     pub fn refresh(&mut self) -> bool {
+        self.input.reactive().drain_tasks();
         let painted = self.paint_pending();
         if painted && self.input.needs_follow_up() {
             // An overflow moved beyond the old paint clip. Consume the same

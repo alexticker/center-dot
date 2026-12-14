@@ -168,6 +168,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
         A: 'a,
         P: 'a,
     {
+        self.input.reactive().drain_tasks();
         let work = Work::start();
         crate::style::with_text_scale(self.pal.text_scale, || {
             if scene::update(self, fixed, scroll) {

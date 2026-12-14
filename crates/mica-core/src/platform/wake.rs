@@ -23,6 +23,7 @@ impl WindowWake {
             notifier: OnceCell::new(),
         });
         graph.set_damage_waker(move |damage| invalidate(hwnd, damage));
+        graph.set_task_waker(slot.as_ref().unwrap().notifier());
     }
 
     /// Only a redraw request crosses threads. Detachment and invalidation

@@ -77,7 +77,9 @@ impl AutoSuggestBox {
         self.message = "Searching…".to_owned();
         self.selected = None;
         self.rows.clear();
-        self.task.start(wake, move |cancel| fetch(text, cancel));
+        if !self.task.start(wake, move |cancel| fetch(text, cancel)) {
+            self.set_results(Err("Search queue busy".into()));
+        }
     }
 
     pub fn poll(&mut self) {
@@ -316,16 +318,21 @@ mod tests {
         use std::sync::mpsc::channel;
         let mut s = AutoSuggestBox::default();
         let (start, wait) = channel();
+        let (started, active) = channel();
         let (done, end) = channel();
         s.query.set_text("b");
         s.start(
             || {},
             move |text, stop| {
+                started.send(()).unwrap();
                 wait.recv().unwrap();
                 done.send(stop.is_cancelled()).unwrap();
                 Ok(vec![text])
             },
         );
+        // Exercise cancellation of an in-flight search. A queued search may
+        // legitimately be discarded before the worker invokes its closure.
+        active.recv().unwrap();
         let (wake, ready) = channel();
         s.query.set_text("bu");
         s.start(move || wake.send(()).unwrap(), |_, _| Err("Offline".into()));
