@@ -59,7 +59,8 @@ impl App {
                     .is_some_and(|hit| hit.action == Action::Number(*field))
                 && edit.place_caret(x, pressed(VK_SHIFT))
             {
-                repaint(h);
+                let field = *field;
+                self.repaint_editor(field);
                 return;
             }
         }
@@ -74,10 +75,7 @@ impl App {
                     self.action(a);
                 }
             }
-            Pointer::Set(Action::Slide(f), value) if value != f.get(&self.cfg) => {
-                f.set(&mut self.cfg, value);
-                self.changed();
-            }
+            Pointer::Set(Action::Slide(field), value) => self.set_field(field, value),
             _ => {}
         }
     }
@@ -90,6 +88,8 @@ impl App {
                 &fluent_ui::primitives::text::Composition::Cancel,
                 field.bounds(),
             );
+            let field = *field;
+            self.repaint_editor(field);
         }
     }
 
@@ -102,15 +102,17 @@ impl App {
         let current = field.get(&self.cfg);
         let value = draft.finish(current, field.bounds(), apply);
         if value != current {
-            field.set(&mut self.cfg, value);
-            self.changed();
+            self.set_field(field, value);
+        } else {
+            self.repaint_editor(field);
         }
     }
 
     pub(super) fn type_text(&mut self, text: &str) {
         if let Some((field, e)) = &mut self.view.number {
             e.number(text, field.bounds());
-            repaint(self.main);
+            let field = *field;
+            self.repaint_editor(field);
         }
     }
 
@@ -125,7 +127,11 @@ impl App {
             f.get(&self.cfg),
             f.bounds(),
         );
-        EditResult::dispatch(result, |apply| self.finish_number(apply))
+        if result == EditResult::Editing {
+            let field = *f;
+            self.repaint_editor(field);
+        }
+        result.dispatch(|apply| self.finish_number(apply))
     }
 
     pub(super) fn reveal_hit(&mut self, hit: ui::Hit) {
@@ -141,7 +147,6 @@ impl App {
 
     pub(super) fn key(&mut self, h: HWND, key: u32) -> bool {
         if h == self.main && self.edit_key(key) {
-            repaint(h);
             return true;
         }
         if self.view.recording && h == self.main {
@@ -179,10 +184,8 @@ impl App {
                 }
             }
             Navigation::Set(Action::Slide(f), v) => {
-                if f.get(&self.cfg) != v {
-                    f.set(&mut self.cfg, v);
-                    self.changed();
-                }
+                self.set_field(f, v);
+                return true;
             }
             Navigation::Focus(focus) => {
                 let target = self.input(h).focused();
@@ -196,10 +199,17 @@ impl App {
             Navigation::Page(dir) if !menu => {
                 let (width, height) = self.viewport();
                 let step = self.view.scrollbar(&self.cfg, height, width).page_step();
-                self.scroll_to(self.view.scroll + dir as f32 * step)
+                self.scroll_to(self.view.scroll + dir as f32 * step);
+                return true;
             }
-            Navigation::Start if !menu => self.scroll_to(0.),
-            Navigation::End if !menu => self.scroll_to(f32::INFINITY),
+            Navigation::Start | Navigation::End if !menu => {
+                self.scroll_to(if matches!(result, Navigation::Start) {
+                    0.
+                } else {
+                    f32::INFINITY
+                });
+                return true;
+            }
             Navigation::Pass if key == 27 => {
                 hide(h);
                 self.save();

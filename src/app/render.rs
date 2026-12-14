@@ -42,6 +42,55 @@ fn client(hwnd: HWND) -> RECT {
     r
 }
 
+// The last input projection already includes scroll offsets and viewport
+// translations. Input::invalidate applies the frame's actual raster DPI.
+fn target(input: &Input, action: Action) -> Option<ui::Hit> {
+    (0..)
+        .map_while(|i| input.get(i))
+        .find(|hit| hit.action == action)
+}
+
+pub(crate) fn invalidate_field(
+    input: &Input,
+    field: Field,
+    width: f32,
+    monitor: &super::Screen,
+    old: i32,
+    new: i32,
+) -> Option<()> {
+    let slider = target(input, Action::Slide(field))?;
+    let number = target(input, Action::Number(field))?;
+    // The Mark preview is pinned. The display preview scrolls with the
+    // offsets, immediately above the first slider.
+    let bottom = match field {
+        Field::X | Field::Y => {
+            let extent = if field == Field::X {
+                monitor.width()
+            } else {
+                monitor.height()
+            };
+            let axis = -extent / 2..(extent + 1) / 2;
+            if axis.contains(&old) != axis.contains(&new) {
+                // The off-screen warning shares its row with the Recenter button.
+                let button = target(input, Action::Center)?.area;
+                input.invalidate(rect_f(
+                    ui::LEFT,
+                    button.top,
+                    button.left - ui::LEFT,
+                    button.bottom - button.top,
+                ));
+            }
+            target(input, Action::Slide(Field::X))?.area.top
+        }
+        _ if input.clip_top > 0. => input.clip_top,
+        _ => return None,
+    };
+    input.invalidate(rect_f(ui::LEFT, 0., width - ui::LEFT, bottom));
+    input.invalidate(slider.area);
+    input.invalidate(number.area);
+    Some(())
+}
+
 impl App {
     pub(super) fn draw_dpi(&self, h: HWND) -> u32 {
         let r = client(h);
@@ -65,12 +114,57 @@ impl App {
         repaint(self.main);
     }
 
+    pub(super) fn repaint_status(&self) {
+        let (_, height) = self.viewport();
+        self.user
+            .invalidate(rect_f(0., height - 72., ui::LEFT, 72.));
+    }
+
+    pub(super) fn repaint_editor(&self, field: Field) {
+        if let Some(hit) = target(&self.user, Action::Number(field)) {
+            self.user.invalidate(hit.area);
+        } else {
+            repaint(self.main);
+        }
+    }
+
+    pub(super) fn set_field(&mut self, field: Field, value: i32) {
+        let old = field.get(&self.cfg);
+        field.set(&mut self.cfg, value);
+        let new = field.get(&self.cfg);
+        if new == old {
+            return;
+        }
+        self.apply_config();
+        let monitor = super::selected(&self.screens, &self.cfg);
+        if invalidate_field(&self.user, field, self.viewport().0, monitor, old, new).is_none() {
+            repaint(self.main);
+        }
+    }
+
     pub(super) fn scroll_to(&mut self, offset: f32) {
         let (width, height) = self.viewport();
         let bar = self.view.scrollbar(&self.cfg, height, width);
-        self.view.scroll = offset.clamp(0., bar.limit);
-        self.user.mouse_leave();
-        repaint(self.main);
+        let next = offset.clamp(0., bar.limit);
+        if next == self.view.scroll {
+            return;
+        }
+        self.view.scroll = next;
+        if !self.user.scrolling() {
+            if let Some(action) = self.user.hover.filter(|action| action.fixed())
+                && let Some(hit) = target(&self.user, action)
+            {
+                self.user.invalidate(hit.area);
+            }
+            self.user.mouse_leave();
+        }
+        let top = self.user.clip_top;
+        self.user.invalidate(rect_f(
+            ui::LEFT - 4.,
+            top,
+            width - ui::LEFT + 4.,
+            height - top,
+        ));
     }
 
     pub(super) fn paint(&mut self, h: HWND, dc: HDC, dirty: RECT) {

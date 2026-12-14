@@ -7,6 +7,8 @@ mod preset_dialogs;
 mod render;
 mod startup;
 
+#[cfg(test)]
+pub(crate) use render::invalidate_field;
 pub(super) use startup::run;
 
 use crate::{
@@ -115,14 +117,17 @@ impl App {
     }
 
     fn overlay(&mut self) {
-        self.view.overlay_ok = desktop::overlay(
+        let ok = desktop::overlay(
             self.dot,
             selected(&self.screens, &self.cfg),
             &self.cfg,
             self.view.visible,
         )
         .is_ok();
-        repaint(self.main);
+        if self.view.overlay_ok != ok {
+            self.view.overlay_ok = ok;
+            self.repaint_status();
+        }
     }
 
     fn save(&mut self) {
@@ -130,13 +135,21 @@ impl App {
             let _ = KillTimer(Some(self.main), SAVE_TIMER);
         }
         if self.dirty {
-            self.view.saved = self.cfg.save().is_ok();
-            self.dirty = !self.view.saved;
-            repaint(self.main);
+            let saved = self.cfg.save().is_ok();
+            self.dirty = !saved;
+            if self.view.saved != saved {
+                self.view.saved = saved;
+                self.repaint_status();
+            }
         }
     }
 
     fn changed(&mut self) {
+        self.apply_config();
+        repaint(self.main);
+    }
+
+    fn apply_config(&mut self) {
         self.dirty = true;
         unsafe {
             SetTimer(Some(self.main), SAVE_TIMER, 250, None);

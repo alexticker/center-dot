@@ -139,8 +139,9 @@ impl App {
                 self.view.reveal_group(a, &self.cfg, self.viewport());
             }
             self.changed();
+        } else {
+            repaint(self.main);
         }
-        repaint(self.main);
     }
 }
 

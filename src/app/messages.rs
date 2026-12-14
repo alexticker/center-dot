@@ -144,8 +144,9 @@ impl App {
                     for event in events {
                         edit.composition(&event, field.bounds());
                     }
+                    let field = *field;
+                    self.repaint_editor(field);
                 }
-                repaint(h);
             }
             WM_KILLFOCUS if h == self.main => {
                 self.cancel_composition();

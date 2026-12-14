@@ -24,6 +24,7 @@ pub(super) fn publish(h: HWND, dpi: u32, input: &Input, c: &Config) {
 
 impl App {
     pub(super) fn access(&mut self, h: HWND) {
+        let previous_focus = self.input(h).focused_node();
         let request = if h == self.main {
             self.user.take_focusing_request(h, |a| key(a, &self.cfg))
         } else {
@@ -52,8 +53,10 @@ impl App {
             }
             Request::Set(value) => {
                 if let Action::Slide(f) | Action::Number(f) = a {
-                    f.set(&mut self.cfg, value);
-                    self.changed();
+                    self.set_field(f, value);
+                    if previous_focus == self.input(h).focused_node() {
+                        return;
+                    }
                 }
             }
             Request::Focus => {

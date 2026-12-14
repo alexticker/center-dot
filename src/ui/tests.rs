@@ -8,8 +8,8 @@ use fluent_ui::{
 use windows::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{
-        CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetPixel, HBITMAP, HDC, HGDIOBJ,
-        SelectObject,
+        CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetBitmapBits, GetPixel, HBITMAP,
+        HDC, HGDIOBJ, SelectObject,
     },
 };
 
@@ -106,15 +106,28 @@ impl SettingsFixture {
         }
     }
     fn draw(&self, canvas: &mut D2dCanvas, input: &mut Input, accessible: bool) {
-        let (w, h) = self.pixels;
+        let dirty = RECT {
+            right: self.pixels.0,
+            bottom: self.pixels.1,
+            ..Default::default()
+        };
+        self.draw_region(canvas, input, accessible, dirty);
+    }
+    fn draw_region(
+        &self,
+        canvas: &mut D2dCanvas,
+        input: &mut Input,
+        accessible: bool,
+        dirty: RECT,
+    ) {
         let scale = self.dpi as f32 / 96.;
-        input.begin_pass(accessible);
-        canvas.render_with_background(
+        input.begin_offscreen(accessible, self.dpi, dirty);
+        assert!(canvas.render_region(
             self.surface.dc,
-            w,
-            h,
+            self.pixels,
             self.dpi,
             Some(self.pal.window_bg),
+            dirty,
             |rt, dw, _, width, height| {
                 let bar = self.view.scrollbar(&self.config, height, width);
                 fluent_ui::Frame::new(
@@ -133,8 +146,85 @@ impl SettingsFixture {
                     settings(env, &self.config, &self.view, &self.screens)
                 });
             },
-        );
+        ));
     }
+    fn snapshot(&self) -> Vec<u32> {
+        let mut pixels = vec![0u32; (self.pixels.0 * self.pixels.1) as usize];
+        let size = size_of_val(pixels.as_slice()) as i32;
+        let copied =
+            unsafe { GetBitmapBits(self.surface.bitmap, size, pixels.as_mut_ptr().cast()) };
+        assert_eq!(copied, size);
+        pixels
+    }
+}
+
+#[test]
+fn field_damage_matches_a_full_frame_for_pinned_and_scrolled_previews() -> windows_core::Result<()>
+{
+    use std::{cell::RefCell, rc::Rc};
+    let mut canvas = D2dCanvas::new()?;
+    for (page, size, dpi, field, values) in [
+        (Page::Mark, (WIDTH, HEIGHT), 96, Field::Size, [12, 3]),
+        (Page::Mark, (WIDTH, HEIGHT), 120, Field::Size, [7, 19]),
+        (Page::Mark, (WIDTH, HEIGHT), 144, Field::Opacity, [20, 80]),
+        (Page::Mark, (WIDTH, HEIGHT), 168, Field::Opacity, [10, 100]),
+        (
+            Page::Display,
+            (MIN_WIDTH, MIN_HEIGHT),
+            216,
+            Field::X,
+            [-2200, 80],
+        ),
+        (Page::Display, (WIDTH, HEIGHT), 144, Field::Y, [130, 1080]),
+    ] {
+        let mut fixture = SettingsFixture::new(page, size, dpi);
+        let mut input = Input::default();
+        input.motion.enabled = false;
+        fixture.draw(&mut canvas, &mut input, true);
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        input.set_offscreen_waker({
+            let requests = requests.clone();
+            move |area| {
+                requests
+                    .borrow_mut()
+                    .push(area.expect("unexpected full repaint"))
+            }
+        });
+        for value in values {
+            let previous = field.get(&fixture.config);
+            field.set(&mut fixture.config, value);
+            crate::app::invalidate_field(
+                &input,
+                field,
+                size.0 as f32,
+                &fixture.screens[0],
+                previous,
+                value,
+            )
+            .unwrap();
+            let regions = requests.take();
+            assert!(!regions.is_empty());
+            for area in regions {
+                assert!(
+                    area.left > 0,
+                    "a field adjustment should not touch the rail"
+                );
+                fixture.draw_region(&mut canvas, &mut input, true, area);
+            }
+            let partial = fixture.snapshot();
+            fixture.draw(&mut canvas, &mut input, true);
+            let full = fixture.snapshot();
+            if let Some(i) = partial.iter().zip(full).position(|(a, b)| *a != b) {
+                let width = fixture.pixels.0 as usize;
+                panic!(
+                    "{field:?} = {value}, {dpi} DPI, stale pixel at ({}, {})",
+                    i % width,
+                    i / width
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // Benchmark complete, warmed Direct2D frames into an opaque memory DC.
