@@ -1,8 +1,17 @@
-use crate::draw::{WEIGHT_NORMAL, draw_text, fill_rounded_rect, rect_f, stroke_rounded_rect};
+//! Fluent visuals built on the engine's drawing primitives.
 use crate::{
     theme::{ThemePalette, rgba},
     tokens::*,
 };
+pub use mica_core::draw::*;
+use windows::Win32::Graphics::{
+    Direct2D::{
+        Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
+        ID2D1RenderTarget,
+    },
+    DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, IDWriteFactory},
+};
+
 /// Draw the Windows 11 icon font with the same cache as application text.
 pub fn draw_fluent_icon(
     rt: &ID2D1RenderTarget,
@@ -12,15 +21,8 @@ pub fn draw_fluent_icon(
     size: f32,
     color: Color,
 ) {
-    mica_core::draw::draw_icon_glyph(rt, dwrite, "Segoe Fluent Icons", glyph, rect, size, color);
+    draw_icon_glyph(rt, dwrite, "Segoe Fluent Icons", glyph, rect, size, color);
 }
-use windows::Win32::Graphics::{
-    Direct2D::{
-        Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
-        ID2D1RenderTarget,
-    },
-    DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, IDWriteFactory},
-};
 
 fn inset(r: D2D_RECT_F, p: f32) -> D2D_RECT_F {
     D2D_RECT_F {

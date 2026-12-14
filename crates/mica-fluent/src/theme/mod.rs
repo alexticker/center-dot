@@ -1,4 +1,7 @@
 //! Fluent Design system colors. High contrast always uses the user's OS colors.
+pub mod style;
+pub mod tokens;
+
 pub use mica_core::theme::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Color;
 pub fn current_palette(dark: bool) -> ThemePalette {

@@ -1,7 +1,13 @@
 //! Fluent painting for primitives. These methods never register controls.
 //! [crate::Element] combines drawing with input and accessibility.
-pub use crate::Surface;
+pub mod draw;
+
+pub use crate::controls::buttons::ButtonsPaint;
+pub use crate::controls::feedback::progress::ProgressPaint;
+pub use crate::controls::selection::SelectionPaint;
+pub use crate::controls::toggle::TogglePaint;
 use crate::{
+    Surface,
     draw::{draw_fluent_button, draw_fluent_slider, draw_fluent_toggle_animated},
     primitives::{ButtonState, SliderState, ToggleState},
     tokens::SLIDER_GEOMETRY,

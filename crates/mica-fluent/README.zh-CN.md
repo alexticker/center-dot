@@ -57,7 +57,7 @@ pwsh -File crates/coverage.ps1 -IncludeDesktop
 mica-fluent = { path = "crates/mica-fluent" }
 ```
 
-Fluent 入口 `window::run` 配置[主题色板](src/theme.rs)和工具提示绘制逻辑。[窗口宿主](../mica-core/src/platform/window/mod.rs)负责 Win32 消息、DPI 变化、绘制和 UIA。`view` 根据当前状态声明整个窗口，`event` 处理操作并更新状态。滚动页面在布局时自动测量内容高度。
+Fluent 入口 `window::run` 配置[主题色板](src/theme/mod.rs)和工具提示绘制逻辑。[窗口宿主](../mica-core/src/platform/window/mod.rs)负责 Win32 消息、DPI 变化、绘制和 UIA。`view` 根据当前状态声明整个窗口，`event` 处理操作并更新状态。滚动页面在布局时自动测量内容高度。
 
 ```rust
 use mica_fluent::{
@@ -103,7 +103,7 @@ fn main() {
 
 ## 迁移现有应用
 
-导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/builders.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
+导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/widget/builders.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
 
 | 原有接口 | 当前写法 |
 | --- | --- |
@@ -111,7 +111,7 @@ fn main() {
 | `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
 | `Element::slider(...)` | `slider().name("音量").range(0, 100).value(volume).on_change(Action::Volume)` |
 | `Element::text_box(id, hint, edit)` | `widget::text_box(id, hint, edit)`。其他专用控件也可从 [`widget`](src/widget/mod.rs) 导入。 |
-| `rendering::View`、`Scene`、`Element::scene` | 直接返回 `Element`。派生子树用 [`Element::observe`](../mica-core/src/element/observe.rs)，单个属性用 [`bind`](src/builders.rs)。 |
+| `rendering::View`、`Scene`、`Element::scene` | 直接返回 `Element`。派生子树用 [`Element::observe`](../mica-core/src/element/observe.rs)，单个属性用 [`bind`](src/widget/builders.rs)。 |
 | `View::keyed_column`、`keyed_row` | 垂直集合用 `Element::keyed_stack`，传入 `Signal<Vec<u64>>`。其他方向可在 `observe` 中按 ID 创建带键的子项，放进 `row`、`grid` 或 `wrap`。 |
 | `Application::page_top`、`content_height`、`ViewContext::bar` | 删除重复的高度计算，使用 `body.scrolling(page, fixed, header_height, env.scroll, chrome)` 或 `body.page(page, fixed, &env, title, rail, header)`。 |
 | `Frame::show(bar, scroll, …)` | 调用 `frame.show(scroll, fixed, view)`。呈现后读取 `input.scroll_position()`，处理输入时调用 `input.scrollbar(client_height, scroll)`。 |
@@ -132,7 +132,7 @@ fn main() {
 
 - 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
 - `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
-- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/bindings.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
+- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/bindings.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
 - 根节点为绑定行组成的栈时，运行时可只更新属性发生变化的行，复用其余几何信息与输入目标。结构变化、文字高度变化、鼠标捕获和环境变化都可能触发完整布局。普通组合树局部重绘时仍可能执行 `view` 和输入投影。可以用帧统计确认实际工作量。
 - 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
@@ -240,6 +240,6 @@ pwsh -File crates/mica-gallery/tests/gallery-isolated.ps1 -Binary target/release
 
 ## 设计参考
 
-视觉设计只参考微软资源。优先核对 [WinUI 控件模板和主题资源](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev)，交互用法参照 [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) 和 [Windows 设计指南](https://learn.microsoft.com/windows/apps/design/)。自定义组合控件的布局尺寸由本项目定义。通用尺寸、颜色和动画时长分别见[设计参数](src/tokens.rs)、[主题](src/theme.rs)和[动画](../mica-core/src/runtime/motion.rs)。
+视觉设计只参考微软资源。优先核对 [WinUI 控件模板和主题资源](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev)，交互用法参照 [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) 和 [Windows 设计指南](https://learn.microsoft.com/windows/apps/design/)。自定义组合控件的布局尺寸由本项目定义。通用尺寸、颜色和动画时长分别见[设计参数](src/theme/tokens.rs)、[主题](src/theme/mod.rs)和[动画](../mica-core/src/runtime/motion.rs)。
 
 [MIT 许可证](../../LICENSE)

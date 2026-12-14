@@ -12,7 +12,7 @@ The navigation indicator exercises compositor motion. A 16 MiB per-window budget
 
 A keyed single selection among 1,000 bindings recomputes two rows when the selected key changes. Repeated equal writes do no work. Multi-selection computes the set difference. The [selector tests](../mica-core/src/reactive/selector.rs) also check synchronous reads from a memo inside a batch.
 
-In the [bound column test](src/bindings/tests.rs), one update performs zero element builds, zero sibling measurements, zero arrangements and one input projection for both 100 and 1,000 rows. Replay visits at most three rows to include antialiasing bleed. The CPU probe below includes the signal update, projection and software painting in a 140 × 320 DIP viewport. It omits reference snapshots and profiler instrumentation. Each of 101 samples averages 100 updates after 16 warm-up batches.
+In the [bound column test](src/widget/bindings/tests.rs), one update performs zero element builds, zero sibling measurements, zero arrangements and one input projection for both 100 and 1,000 rows. Replay visits at most three rows to include antialiasing bleed. The CPU probe below includes the signal update, projection and software painting in a 140 × 320 DIP viewport. It omits reference snapshots and profiler instrumentation. Each of 101 samples averages 100 updates after 16 warm-up batches.
 
 | Mounted buttons | P50, µs | P95, µs |
 |---:|---:|---:|

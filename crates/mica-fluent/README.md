@@ -57,7 +57,7 @@ This package inherits workspace dependencies and is marked `publish = false`. Us
 mica-fluent = { path = "crates/mica-fluent" }
 ```
 
-The Fluent entry point `window::run` installs the [palette](src/theme.rs) and tooltip painter. The [window host](../mica-core/src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. The root page measures its scrollable content during layout.
+The Fluent entry point `window::run` installs the [palette](src/theme/mod.rs) and tooltip painter. The [window host](../mica-core/src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. The root page measures its scrollable content during layout.
 
 ```rust
 use mica_fluent::{
@@ -103,7 +103,7 @@ fn main() {
 
 ## Migrating an existing application
 
-Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/builders.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
+Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/widget/builders.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
 
 | Previous API | Current API |
 | --- | --- |
@@ -111,7 +111,7 @@ Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/bui
 | `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
 | `Element::slider(...)` | `slider().name("Volume").range(0, 100).value(volume).on_change(Action::Volume)` |
 | `Element::text_box(id, hint, edit)` | `widget::text_box(id, hint, edit)`. Find other specialized controls in [`widget`](src/widget/mod.rs). |
-| `rendering::View`, `Scene`, `Element::scene` | Return `Element` directly. Use [`Element::observe`](../mica-core/src/element/observe.rs) for derived subtrees and [`bind`](src/builders.rs) for individual properties. |
+| `rendering::View`, `Scene`, `Element::scene` | Return `Element` directly. Use [`Element::observe`](../mica-core/src/element/observe.rs) for derived subtrees and [`bind`](src/widget/builders.rs) for individual properties. |
 | `View::keyed_column` or `keyed_row` | Supply `Signal<Vec<u64>>` to `Element::keyed_stack` for a vertical collection. For other layouts map the IDs to keyed children in an observed `row`, `grid` or `wrap`. |
 | `Application::page_top`, `content_height`, `ViewContext::bar` | Remove the extra extent calculations. Use `body.scrolling(page, fixed, header_height, env.scroll, chrome)` or `body.page(page, fixed, &env, title, rail, header)`. |
 | `Frame::show(bar, scroll, …)` | Call `frame.show(scroll, fixed, view)`. Read `input.scroll_position()` after presentation and `input.scrollbar(client_height, scroll)` for input routing. |
@@ -132,7 +132,7 @@ Create signals through `env.runtime` on the UI thread and keep them in your mode
 
 - Give movable siblings stable, unique keys. A [`NodeId`](../mica-core/src/runtime/tree.rs) identifies a live instance, even when multiple controls share an action. Removing the node retires its subscriptions. Store drafts that should survive removal outside the view.
 - Use `Element::observe(key, read, build)` to derive a measured child. The child is built once per declaration, even when the parent measures it more than once. Keep `read` pure because measurement and subscription can both read the value. A fresh declaration reconnects the current captures.
-- Use `bind(key, read)` for button labels, slider values, toggle state and checkboxes, e.g. `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`. A checkbox value of `None` displays a mixed selection. See [`widget::button_enabled`, `widget::text_value` and `widget::progress_value`](src/bindings.rs) for further bindings and the [Gallery previews](../mica-gallery/src/samples/preview.rs) for usage.
+- Use `bind(key, read)` for button labels, slider values, toggle state and checkboxes, e.g. `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`. A checkbox value of `None` displays a mixed selection. See [`widget::button_enabled`, `widget::text_value` and `widget::progress_value`](src/widget/bindings.rs) for further bindings and the [Gallery previews](../mica-gallery/src/samples/preview.rs) for usage.
 - A root stack of bound rows can update changed values and reuse unaffected geometry and input targets. Structural changes, changed text height, active capture and changes to the environment can trigger a full pass. Mixed trees can still run `view` and project input during a partial repaint. A small dirty rectangle alone does not guarantee a small layout pass.
 - For application-owned fields, mark each dependent with `.invalidate_on(key)` and call `input.invalidate_keys([field, preview])`. The runtime maps dependencies through scrolling, clipping and DPI. Multiple regions can be repainted in one frame. A missing key returns `false` so the host can request a full repaint. See the [CenterDot field](../../src/ui/fields.rs) and [host](../../src/app/render.rs).
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) runs work outside the UI thread. Starting a new request cancels the previous token. Check `is_cancelled()` inside long tasks and use the window's repaint notifier to wake the UI. Read results on the UI thread with `take()`.
@@ -240,6 +240,6 @@ pwsh -File crates/mica-gallery/tests/gallery-isolated.ps1 -Binary target/release
 
 ## Design references
 
-Use only Microsoft resources for visual design. Start with [WinUI templates and theme resources](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev), check the [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) for usage, and follow [Windows design guidance](https://learn.microsoft.com/windows/apps/design/). Local composite controls have their own layout choices. Shared dimensions, colors and animation timings live in [tokens](src/tokens.rs), [theme](src/theme.rs) and [motion](../mica-core/src/runtime/motion.rs).
+Use only Microsoft resources for visual design. Start with [WinUI templates and theme resources](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev), check the [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) for usage, and follow [Windows design guidance](https://learn.microsoft.com/windows/apps/design/). Local composite controls have their own layout choices. Shared dimensions, colors and animation timings live in [tokens](src/theme/tokens.rs), [theme](src/theme/mod.rs) and [motion](../mica-core/src/runtime/motion.rs).
 
 [MIT license](../../LICENSE)
