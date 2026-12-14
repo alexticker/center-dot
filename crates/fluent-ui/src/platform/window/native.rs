@@ -5,24 +5,39 @@ use crate::{
     draw::{D2dCanvas, apply_win11_backdrop},
     motion, theme, uia,
 };
-use std::cell::RefCell;
+use std::{
+    any::{Any, TypeId},
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+};
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{HiDpi::*, WindowsAndMessaging::*},
 };
-use windows_core::{HSTRING, Result, w};
+use windows_core::{HSTRING, Result};
 
-// Only one top-level window runs on this UI thread. Its class is private to
-// this process. Nested window messages never borrow an already-borrowed model.
-thread_local! {static WINDOW:RefCell<Option<Box<dyn std::any::Any>>>=RefCell::new(None);}
-fn with_host<T: Application, R>(f: impl FnOnce(&mut Host<T>) -> R) -> Option<R> {
-    WINDOW.with(|cell| {
-        let mut state = cell.try_borrow_mut().ok()?;
-        let host = state.as_mut()?.downcast_mut::<Host<T>>()?;
-        Some(f(host))
-    })
+const SHOW: u32 = WM_APP + 92;
+
+#[derive(Default)]
+struct Windows {
+    classes: HashMap<TypeId, HSTRING>,
+    hosts: HashMap<isize, Rc<dyn Any>>,
+    pumping: bool,
+}
+thread_local! { static WINDOWS: RefCell<Windows> = RefCell::default(); }
+
+// Never hold the registry borrow across a callback. A nested message to
+// another HWND must still be delivered while this window processes an event.
+fn with_host<T: Application, R>(h: HWND, f: impl FnOnce(&mut Host<T>) -> R) -> Option<R> {
+    let entry = WINDOWS.with_borrow(|ui| ui.hosts.get(&(h.0 as isize)).cloned())?;
+    let mut host = entry
+        .downcast_ref::<RefCell<Host<T>>>()?
+        .try_borrow_mut()
+        .ok()?;
+    Some(f(&mut host))
 }
 unsafe extern "system" fn procedure<T: Application>(
     h: HWND,
@@ -40,13 +55,24 @@ unsafe extern "system" fn procedure<T: Application>(
             return result;
         }
         match msg {
+            SHOW => {
+                let _ = ShowWindow(h, SW_SHOW);
+                return LRESULT(0);
+            }
             WM_IME_SETCONTEXT => {
                 return DefWindowProcW(h, msg, w, crate::ime::set_context_lparam(l));
             }
             WM_DESTROY => {
-                with_host::<T, _>(|host| host.ctx.input.detach_window());
-                PostQuitMessage(0);
+                with_host::<T, _>(h, |host| host.ctx.input.detach_window());
                 return LRESULT(0);
+            }
+            WM_NCDESTROY => {
+                let retired = WINDOWS.with_borrow_mut(|ui| ui.hosts.remove(&(h.0 as isize)));
+                if retired.is_some() && WINDOWS.with_borrow(|ui| ui.pumping && ui.hosts.is_empty())
+                {
+                    PostQuitMessage(0);
+                }
+                return DefWindowProcW(h, msg, w, l);
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_GETMINMAXINFO => {
@@ -57,7 +83,7 @@ unsafe extern "system" fn procedure<T: Application>(
                 return result;
             }
             WM_DPICHANGED => {
-                with_host::<T, _>(|host| host.dpi = w.0 as u16 as u32);
+                with_host::<T, _>(h, |host| host.dpi = w.0 as u16 as u32);
                 let r = *(l.0 as *const RECT);
                 let _ = SetWindowPos(
                     h,
@@ -74,20 +100,21 @@ unsafe extern "system" fn procedure<T: Application>(
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(h, &mut ps);
-                with_host::<T, _>(|host| host.paint(dc, ps.rcPaint));
+                with_host::<T, _>(h, |host| host.paint(dc, ps.rcPaint));
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
             }
             _ => {}
         }
-        if let Some((handled, modal)) = with_host::<T, _>(|host| {
+        if let Some((handled, modal)) = with_host::<T, _>(h, |host| {
             let handled = host.handle(msg, w, l);
             (handled, host.ctx.modal.take())
         }) {
             if let Some(run) = modal {
                 let complete = run(h);
-                with_host::<T, _>(|host| complete(&mut host.app));
-                repaint(h);
+                if with_host::<T, _>(h, |host| complete(&mut host.app)).is_some() {
+                    repaint(h);
+                }
             }
             if handled {
                 return LRESULT(isize::from(msg == WM_APPCOMMAND));
@@ -116,17 +143,21 @@ fn window_size<T: Application>((w, h): (i32, i32), dpi: u32) -> POINT {
         },
     }
 }
-/// Run on a fresh UI thread. The model and graphics resources are released on return.
-pub fn run<T: Application>(app: T) -> Result<()> {
-    assert!(WINDOW.with_borrow(|s| s.is_none()), "nested UI thread host");
+// The class carries T's window procedure (including custom non-client hit
+// testing), so instances of one application type share it for the whole pump.
+fn class_for<T: Application>(instance: HINSTANCE) -> Result<HSTRING> {
+    let id = TypeId::of::<T>();
+    if let Some(name) = WINDOWS.with_borrow(|ui| ui.classes.get(&id).cloned()) {
+        return Ok(name);
+    }
+    let name = match WINDOWS.with_borrow(|ui| ui.classes.len()) {
+        0 => HSTRING::from("FluentUI.Window"),
+        n => HSTRING::from(format!("FluentUI.Window.{n}")),
+    };
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let canvas = D2dCanvas::for_window()?;
-        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let name = w!("FluentUI.Window");
         let class = WNDCLASSW {
             hInstance: instance,
-            lpszClassName: name,
+            lpszClassName: windows_core::PCWSTR(name.as_ptr()),
             lpfnWndProc: Some(procedure::<T>),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             ..Default::default()
@@ -134,31 +165,35 @@ pub fn run<T: Application>(app: T) -> Result<()> {
         if RegisterClassW(&class) == 0 {
             return Err(windows_core::Error::from_thread());
         }
+    }
+    WINDOWS.with_borrow_mut(|ui| ui.classes.insert(id, name.clone()));
+    Ok(name)
+}
+
+fn create<T: Application>(app: T) -> Result<HWND> {
+    unsafe {
+        let canvas = D2dCanvas::for_window()?;
+        let instance = GetModuleHandleW(None)?.into();
+        let name = class_for::<T>(instance)?;
         let (work, dpi) = crate::popup::workarea(POINT::default());
         let size = window_size::<T>(T::INITIAL_SIZE, dpi);
         let w = size.x.min(work.right - work.left);
         let h = size.y.min(work.bottom - work.top);
-        let result = CreateWindowExW(
+        let offset = WINDOWS.with_borrow(|ui| ui.hosts.len() as i32 % 8) * 24 * dpi as i32 / 96;
+        let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW,
-            name,
+            &name,
             &HSTRING::from(T::TITLE),
             WS_OVERLAPPEDWINDOW,
-            (work.right + work.left - w) / 2,
-            (work.bottom + work.top - h) / 2,
+            ((work.right + work.left - w) / 2 + offset).min(work.right - w),
+            ((work.bottom + work.top - h) / 2 + offset).min(work.bottom - h),
             w,
             h,
             None,
             None,
             Some(instance),
             None,
-        );
-        let hwnd = match result {
-            Ok(h) => h,
-            Err(e) => {
-                let _ = UnregisterClassW(name, Some(instance));
-                return Err(e);
-            }
-        };
+        )?;
         let input = Input::default();
 
         let palette = theme::current_palette(!theme::system_apps_light_theme());
@@ -187,10 +222,52 @@ pub fn run<T: Application>(app: T) -> Result<()> {
             high_surrogate: None,
             dpi: GetDpiForWindow(hwnd).max(96),
         };
-        WINDOW.with_borrow_mut(|cell| *cell = Some(Box::new(host)));
-        let _ = ShowWindow(hwnd, SW_SHOW);
+        WINDOWS.with_borrow_mut(|ui| {
+            ui.hosts
+                .insert(hwnd.0 as isize, Rc::new(RefCell::new(host)));
+        });
+        // Showing a window synchronously transfers focus and sends WM_KILLFOCUS
+        // to the caller. Defer that until the app's event borrow is released.
+        if let Err(e) = PostMessageW(Some(hwnd), SHOW, WPARAM(0), LPARAM(0)) {
+            let _ = DestroyWindow(hwnd);
+            return Err(e);
+        }
+        Ok(hwnd)
+    }
+}
+
+impl<T: Application> Context<T> {
+    /// Open an independent window on this message pump. It may have a
+    /// different model and action type, and outlive the window opening it.
+    pub fn open_window<U: Application>(&self, app: U) -> Result<HWND> {
+        create(app)
+    }
+
+    /// Request closure after the current callback returns.
+    pub fn close_window(&self) -> Result<()> {
+        unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+    }
+}
+
+/// Run the initial window and any windows it opens until the last one closes.
+pub fn run<T: Application>(app: T) -> Result<()> {
+    run_many([app])
+}
+
+/// Start peer windows on one UI thread. Use [Context::open_window] for
+/// additional windows from an event handler, without a nested message pump.
+pub fn run_many<T: Application>(apps: impl IntoIterator<Item = T>) -> Result<()> {
+    let _session = Session::start()?;
+    for app in apps {
+        create(app)?;
+    }
+    if WINDOWS.with_borrow(|ui| ui.hosts.is_empty()) {
+        return Ok(());
+    }
+    WINDOWS.with_borrow_mut(|ui| ui.pumping = true);
+    unsafe {
         let mut msg = MSG::default();
-        let result = loop {
+        loop {
             match GetMessageW(&mut msg, None, 0, 0).0 {
                 -1 => break Err(windows_core::Error::from_thread()),
                 0 => break Ok(()),
@@ -199,12 +276,122 @@ pub fn run<T: Application>(app: T) -> Result<()> {
                     DispatchMessageW(&msg);
                 }
             }
-        };
-        if IsWindow(Some(hwnd)).as_bool() {
-            let _ = DestroyWindow(hwnd);
         }
-        WINDOW.with_borrow_mut(|cell| *cell = None);
-        let _ = UnregisterClassW(name, Some(instance));
-        result
+    }
+}
+
+struct Session(HINSTANCE);
+impl Session {
+    fn start() -> Result<Self> {
+        if WINDOWS.with_borrow(|ui| !ui.classes.is_empty()) {
+            return Err(ERROR_ALREADY_INITIALIZED.to_hresult().into());
+        }
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            Ok(Self(GetModuleHandleW(None)?.into()))
+        }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Clean up a partial startup or an external WM_QUIT as well.
+        let remaining = WINDOWS.with_borrow_mut(|ui| {
+            ui.pumping = false;
+            ui.hosts.keys().copied().collect::<Vec<_>>()
+        });
+        unsafe {
+            for h in remaining {
+                let _ = DestroyWindow(HWND(h as _));
+            }
+            for name in WINDOWS.take().classes.into_values() {
+                let _ = UnregisterClassW(&name, Some(self.0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Element, ViewContext, window::Event};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+
+    #[derive(Default)]
+    struct Model<const DETAIL: bool>(String);
+    impl<const DETAIL: bool> Application for Model<DETAIL> {
+        type Action = ();
+        type Page = ();
+        const TITLE: &'static str = if DETAIL { "Detail" } else { "Document" };
+        fn content_height(&self, _: f32) -> f32 {
+            0.
+        }
+        fn view(&mut self, _: ViewContext<()>) -> Element<'_, ()> {
+            Element::empty()
+        }
+        fn event(&mut self, _: &mut Context<Self>, event: Event<()>) -> bool {
+            if let Event::Character(c) = event {
+                self.0.push(c);
+            }
+            false
+        }
+    }
+    type Document = Model<false>;
+    type Detail = Model<true>;
+
+    #[test]
+    #[ignore = "creates and focuses peer windows on the isolated desktop"]
+    fn native_window_routes_nested_messages_and_quits_only_after_last_close() -> Result<()> {
+        let session = Session::start()?;
+        let first = create(Document::default())?;
+        let peer = create(Document::default())?;
+        let send = |h, c: char| unsafe { SendMessageW(h, WM_CHAR, Some(WPARAM(c as usize)), None) };
+        let child = with_host::<Document, _>(first, |host| {
+            send(peer, 'b');
+            host.ctx.open_window(Detail::default())
+        })
+        .unwrap()?;
+        WINDOWS.with_borrow_mut(|ui| ui.pumping = true);
+        let mut message = MSG::default();
+        unsafe {
+            for hwnd in [first, peer, child] {
+                assert!(PeekMessageW(&mut message, Some(hwnd), SHOW, SHOW, PM_REMOVE).as_bool());
+                DispatchMessageW(&message);
+            }
+            // SetFocus returns the previous HWND, which may be null.
+            let _ = SetFocus(Some(first));
+            assert_eq!(GetFocus(), first);
+            send(first, 'a');
+            let _ = SetFocus(Some(peer));
+            assert_eq!(GetFocus(), peer);
+            assert_eq!(
+                with_host::<Document, _>(first, |w| w.app.0.clone()).as_deref(),
+                Some("a")
+            );
+            DestroyWindow(first)?;
+            assert!(with_host::<Document, _>(first, |_| ()).is_none());
+            assert_eq!(GetFocus(), peer);
+            send(peer, 'c');
+            assert_eq!(
+                with_host::<Document, _>(peer, |w| w.app.0.clone()).as_deref(),
+                Some("bc")
+            );
+            DestroyWindow(peer)?;
+            assert!(!PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+            send(child, 'd');
+            let value = with_host::<Detail, _>(child, |host| {
+                host.ctx.close_window()?;
+                Ok::<_, windows_core::Error>(host.app.0.clone())
+            })
+            .unwrap()?;
+            assert_eq!(value, "d");
+            assert!(
+                PeekMessageW(&mut message, Some(child), WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool()
+            );
+            DispatchMessageW(&message);
+            assert!(PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+        }
+        drop(session);
+        assert!(WINDOWS.with_borrow(|ui| ui.hosts.is_empty() && ui.classes.is_empty()));
+        Ok(())
     }
 }

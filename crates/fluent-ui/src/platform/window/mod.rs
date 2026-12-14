@@ -1,5 +1,5 @@
-//! Optional single-window host. Apps with a tray or additional windows can
-//! use Ui and Input directly. Native commands run on the creating thread.
+//! Native windows sharing one UI thread. Each top-level window owns its
+//! application, input state, rendering resources and accessibility tree.
 
 mod frame;
 mod native;
@@ -11,7 +11,7 @@ use crate::{
     theme::{self, ThemePalette},
     uia,
 };
-pub use native::run;
+pub use native::{run, run_many};
 use std::fmt::Debug;
 use windows::Win32::{
     Foundation::*,
