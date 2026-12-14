@@ -137,7 +137,7 @@ fn create_app() -> Result<App> {
             palette: palette(cfg.theme),
             backdrop: false,
             cfg,
-            canvas: D2dCanvas::new()?,
+            canvas: D2dCanvas::for_window()?,
             caption_icon: None,
             task_icon: None,
             taskbar: desktop::taskbar_message(),

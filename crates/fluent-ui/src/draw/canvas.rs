@@ -7,7 +7,8 @@ use windows::Win32::{
             Common::{D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT},
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND,
             D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-            D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE,
+            D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1_RENDER_TARGET_USAGE_NONE, D2D1_STROKE_STYLE_PROPERTIES,
             D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget,
             ID2D1Factory, ID2D1StrokeStyle,
@@ -50,7 +51,13 @@ enum Recovery {
     Retried,
 }
 
-/// Reusable 32bpp premultiplied offscreen DIB + Software Direct2D RenderTarget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderBackend {
+    Hardware,
+    Software,
+}
+
+/// Direct2D DC target with a reusable 32bpp premultiplied DIB for transparent tiles.
 pub struct D2dCanvas {
     pub(super) cache: cache::Cache,
     #[allow(dead_code)]
@@ -72,31 +79,46 @@ impl D2dCanvas {
         self.mem_dc
     }
 
-    fn create_target(factory: &ID2D1Factory) -> windows_core::Result<ID2D1DCRenderTarget> {
+    fn properties(kind: D2D1_RENDER_TARGET_TYPE) -> D2D1_RENDER_TARGET_PROPERTIES {
+        D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: kind,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        }
+    }
+    fn create_target(
+        factory: &ID2D1Factory,
+        kind: D2D1_RENDER_TARGET_TYPE,
+    ) -> windows_core::Result<ID2D1DCRenderTarget> {
         unsafe {
-            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-            };
-            let rt = factory.CreateDCRenderTarget(&rt_props)?;
+            let rt = factory.CreateDCRenderTarget(&Self::properties(kind))?;
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             Ok(rt)
         }
     }
+    /// Query the current render target, including after device recovery.
+    pub fn backend(&self) -> RenderBackend {
+        let hardware = Self::properties(D2D1_RENDER_TARGET_TYPE_HARDWARE);
+        if unsafe { self.rt.IsSupported(&hardware) }.as_bool() {
+            RenderBackend::Hardware
+        } else {
+            RenderBackend::Software
+        }
+    }
     fn draw_error(&mut self, error: windows_core::Error) {
-        if error.code() == D2DERR_RECREATE_TARGET {
+        if error.code() == D2DERR_RECREATE_TARGET || self.backend() == RenderBackend::Hardware {
             // Brush and bitmap resources belong to the previous target.
             // Text formats, layouts and stroke styles belong to the factories.
             self.cache.clear_target();
-            if let Ok(next) = Self::create_target(&self.factory) {
+            // A failing GPU should not be selected again on every paint.
+            if let Ok(next) = Self::create_target(&self.factory, D2D1_RENDER_TARGET_TYPE_SOFTWARE) {
                 self.rt = next;
                 if matches!(self.recovery, Recovery::Ready) {
                     self.recovery = Recovery::Redraw;
@@ -115,11 +137,27 @@ impl D2dCanvas {
             false
         }
     }
+    /// Software rasterization for reproducible offscreen draws and benchmarks.
     pub fn new() -> windows_core::Result<Self> {
+        Self::build(RenderBackend::Software)
+    }
+    /// Prefer hardware rasterization for interactive surfaces, falling back
+    /// to software when no accelerated target can be created or the GPU fails.
+    pub fn for_window() -> windows_core::Result<Self> {
+        Self::build(RenderBackend::Hardware)
+    }
+    fn build(preferred: RenderBackend) -> windows_core::Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let rt = Self::create_target(&factory)?;
+            let software = || Self::create_target(&factory, D2D1_RENDER_TARGET_TYPE_SOFTWARE);
+            let rt = match preferred {
+                RenderBackend::Hardware => {
+                    Self::create_target(&factory, D2D1_RENDER_TARGET_TYPE_HARDWARE)
+                        .or_else(|_| software())?
+                }
+                RenderBackend::Software => software()?,
+            };
 
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -221,7 +259,7 @@ impl D2dCanvas {
         );
     }
 
-    /// Bind only the physical update rectangle. The draw callback still sees
+    /// Present only the physical update rectangle. The draw callback still sees
     /// the full logical client size and origin, including in nested viewports.
     /// Returns false for an empty update or a failed draw or presentation.
     /// Window hosts can then check [Self::take_recovery_redraw].
@@ -253,12 +291,24 @@ impl D2dCanvas {
         let scale = (dpi.max(1) as f32) / 96.0;
         let dip_w = px_w as f32 / scale;
         let dip_h = px_h as f32 / scale;
-        let w = rc.right - rc.left;
-        let h = rc.bottom - rc.top;
+        // DirectWrite can round a glyph baseline differently when the tile
+        // starts at a fractional DIP. Pad back to an integral DIP in scratch
+        // space, then copy exactly the requested pixels into the destination.
+        let (mut a, mut b) = (dpi.max(1), 96);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let step = dpi.max(1) / a;
+        let dx = (rc.left as u32 % step) as i32;
+        let dy = (rc.top as u32 % step) as i32;
+        let w = rc.right - rc.left + dx;
+        let h = rc.bottom - rc.top + dy;
 
         unsafe {
             self.rt.SetDpi(dpi.max(1) as f32, dpi.max(1) as f32);
             let direct = clear.a == 1.
+                && dx == 0
+                && dy == 0
                 && match self.rt.BindDC(dst_hdc, &rc) {
                     Ok(()) => true,
                     Err(error) if error.code() == D2DERR_RECREATE_TARGET => {
@@ -288,8 +338,8 @@ impl D2dCanvas {
             let mut drawing = Drawing(Some(&self.rt));
             self.rt.Clear(Some(&clear));
             self.rt.SetTransform(&Matrix3x2::translation(
-                -(rc.left as f32) / scale,
-                -(rc.top as f32) / scale,
+                ((dx - rc.left) as f32) / scale,
+                ((dy - rc.top) as f32) / scale,
             ));
             // A two-pixel guard keeps antialias coverage and fractional
             // baselines conservative. Full frames do no per-label culling.
@@ -315,11 +365,11 @@ impl D2dCanvas {
                     dst_hdc,
                     rc.left,
                     rc.top,
-                    w,
-                    h,
+                    w - dx,
+                    h - dy,
                     Some(self.mem_dc),
-                    0,
-                    0,
+                    dx,
+                    dy,
                     SRCCOPY,
                 )
                 .is_ok();
@@ -364,6 +414,64 @@ mod tests {
     };
     use windows::Win32::Graphics::Gdi::{GdiFlush, GetPixel};
     use windows_numerics::Matrix3x2;
+
+    #[test]
+    fn window_target_preserves_dirty_bounds_and_recovers_on_software() {
+        let mut canvas = D2dCanvas::for_window().unwrap();
+        let mut target = D2dCanvas::new().unwrap();
+        assert_eq!(target.backend(), RenderBackend::Software);
+        assert!(target.ensure_size(48, 32));
+        let accelerated =
+            D2dCanvas::create_target(&canvas.factory, D2D1_RENDER_TARGET_TYPE_HARDWARE).is_ok();
+        assert_eq!(canvas.backend() == RenderBackend::Hardware, accelerated);
+        eprintln!("window target: {:?}", canvas.backend());
+        let tile = RECT {
+            left: 12,
+            top: 8,
+            right: 30,
+            bottom: 24,
+        };
+        for background in [None, Some(rgb(0x123456))] {
+            canvas.render_with_background(
+                target.mem_dc,
+                48,
+                32,
+                144,
+                Some(rgb(0xff0000)),
+                |_, _, _, _, _| {},
+            );
+            assert!(canvas.render_region(
+                target.mem_dc,
+                (48, 32),
+                144,
+                background,
+                tile,
+                |rt, _, _, _, _| fill_rect(rt, rect_f(8., 6., 8., 8.), rgb(0x00ff00))
+            ));
+            unsafe {
+                let _ = GdiFlush();
+                assert_eq!(GetPixel(target.mem_dc, 11, 14).0, 0x0000ff);
+                assert_eq!(GetPixel(target.mem_dc, 16, 14).0, 0x00ff00);
+            }
+        }
+        canvas.draw_error(D2DERR_RECREATE_TARGET.into());
+        assert_eq!(canvas.backend(), RenderBackend::Software);
+        assert!(canvas.take_recovery_redraw());
+        assert!(canvas.render_region(
+            target.mem_dc,
+            (48, 32),
+            144,
+            None,
+            tile,
+            |rt, _, _, _, _| {
+                fill_rect(rt, rect_f(8., 6., 8., 8.), rgb(0x0000ff));
+            }
+        ));
+        unsafe {
+            let _ = GdiFlush();
+            assert_eq!(GetPixel(target.mem_dc, 16, 14).0, 0xff0000);
+        }
+    }
 
     #[test]
     fn small_transparent_updates_reuse_scratch_and_observe_in_place_pixel_changes() {
@@ -558,7 +666,7 @@ mod tests {
             right: 83,
             bottom: 67,
         };
-        for dpi in [96, 144, 216] {
+        for dpi in [96, 120, 144, 168, 216] {
             let scale = dpi as f32 / 96.;
             for background in [None, Some(rgb(0x123456))] {
                 let paint = |rt: &ID2D1DCRenderTarget,

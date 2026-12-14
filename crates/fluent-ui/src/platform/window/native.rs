@@ -121,7 +121,7 @@ pub fn run<T: Application>(app: T) -> Result<()> {
     assert!(WINDOW.with_borrow(|s| s.is_none()), "nested UI thread host");
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let canvas = D2dCanvas::new()?;
+        let canvas = D2dCanvas::for_window()?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let name = w!("FluentUI.Window");
         let class = WNDCLASSW {
