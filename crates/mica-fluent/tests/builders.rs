@@ -39,7 +39,7 @@ fn switches_share_one_minimum_size_for_paint_hit_testing_and_semantics() {
 fn centered_settings_cards_arrange_at_the_width_used_for_measuring() {
     let mut app = TestApp::new(400., 360., |_| {
         column()
-            .align_center()
+            .align(Align::Center)
             .child(settings_card("Keyboard").content(button("Save").on_click(1u8)))
             .child(button("Next").on_click(2))
             .child(widget::described_setting(
@@ -126,7 +126,7 @@ fn nested_builders_reflow_cards_and_deliver_typed_actions() {
             .child(
                 row()
                     .gap(8.)
-                    .align_center()
+                    .align(Align::Center)
                     .child(
                         button("Save")
                             .accent()

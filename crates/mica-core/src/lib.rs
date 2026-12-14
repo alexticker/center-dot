@@ -35,7 +35,7 @@ pub mod prelude {
     pub use crate::{
         Element, Key, ViewContext,
         builders::*,
-        layout::Track,
+        layout::{Align, Justify, Track},
         reactive::{Runtime, Signal},
     };
 }

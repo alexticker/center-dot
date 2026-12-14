@@ -1,5 +1,5 @@
 use super::*;
-use crate::layout::{self, Grid, GridCell, Track};
+use crate::layout::{self, Align, Grid, GridCell, Track};
 
 use std::cell::Cell;
 
@@ -386,29 +386,8 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// Natural-height vertical stack. The same measurement drives the
     /// scrollbar and the child offsets, including conditionally present rows.
     pub fn stack(gap: f32, items: impl IntoIterator<Item = Self>) -> Self {
-        let items: Vec<_> = items.into_iter().collect();
-        Self::panel(items, move |c, nodes| {
-            let mut size = Size::default();
-            let max = c.max_size();
-            let mut cells = Vec::with_capacity(nodes.len());
-            let height = if max.height == 0. { 0. } else { f32::INFINITY };
-            let limits = Constraints::new(
-                Size::new(c.min_size().width, 0.),
-                Size::new(max.width, height),
-            );
-            let mut stack = layout::Stack::new(0., gap);
-            for child in nodes {
-                let child_size = child.measure(limits);
-                cells.push(child_size.at(0., stack.push(child_size.height)));
-                size.width = size.width.max(child_size.width);
-            }
-            size.height = stack.bottom();
-            size = c.constrain(size);
-            for r in &mut cells {
-                r.right = size.width;
-            }
-            (size, cells)
-        })
+        use super::builders::{IntoElement, column};
+        column().gap(gap).children(items).into_element()
     }
     pub fn wrap(gap: Size, items: impl IntoIterator<Item = Self>) -> Self {
         Self::panel(items.into_iter().collect(), move |limits, nodes| {
@@ -420,6 +399,27 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             )
         })
     }
+    /// Position this child at its measured size in the parent's slot. Stretch
+    /// forwards the parent's minimum, so wrapped content sees its final width.
+    pub fn align(self, horizontal: Align, vertical: Align) -> Self {
+        if horizontal == Align::Stretch && vertical == Align::Stretch {
+            return self;
+        }
+        Self::panel(vec![self], move |limits, nodes| {
+            let min = limits.min_size();
+            let child = nodes[0].measure(Constraints::new(
+                Size::new(horizontal.minimum(min.width), vertical.minimum(min.height)),
+                limits.max_size(),
+            ));
+            let size = limits.constrain(child);
+            let slot = child.at(
+                horizontal.offset(size.width - child.width),
+                vertical.offset(size.height - child.height),
+            );
+            (size, vec![slot])
+        })
+    }
+
     pub fn inset(self, padding: [f32; 4]) -> Self {
         let [l, t, r, b] = padding.map(|value| value.max(0.));
         Self::panel(vec![self], move |c, nodes| {

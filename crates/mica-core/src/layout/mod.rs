@@ -13,8 +13,10 @@
 //! assert_eq!(label.right, 272.);
 //! assert_eq!(control.left, 280.);
 //! ```
+mod flow;
 mod grid;
 mod wrap;
+pub use flow::{Align, Justify};
 pub use grid::{Constraints, Grid, GridCell, GridLayout, MeasuredGrid, Size};
 pub use wrap::wrap;
 

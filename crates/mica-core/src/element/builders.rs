@@ -3,7 +3,7 @@
 use crate::{
     Element,
     element::Rect,
-    layout::{Constraints, Size, Stack},
+    layout::{Align, Constraints, Justify, Size},
 };
 
 /// A component can return `impl IntoElement<'a, Action>` to hide its builder.
@@ -34,7 +34,8 @@ pub fn row<'a, A, P>() -> Flow<'a, A, P> {
 #[must_use = "add the flow to a parent or call into_element"]
 pub struct Flow<'a, A, P> {
     vertical: bool,
-    center: bool,
+    align: Align,
+    justify: Justify,
     gap: f32,
     padding: f32,
     children: Vec<Element<'a, A, P>>,
@@ -44,7 +45,8 @@ impl<'a, A, P> Flow<'a, A, P> {
     fn new(vertical: bool) -> Self {
         Self {
             vertical,
-            center: false,
+            align: Align::Stretch,
+            justify: Justify::Start,
             gap: 0.,
             padding: 0.,
             children: Vec::new(),
@@ -75,9 +77,15 @@ impl<'a, A, P> Flow<'a, A, P> {
         self
     }
 
-    /// Center children along the cross axis instead of stretching them.
-    pub fn align_center(mut self) -> Self {
-        self.center = true;
+    /// Position or stretch each child along the cross axis.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Distribute extra space along the main axis, preserving the minimum gap.
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.justify = justify;
         self
     }
 }
@@ -88,36 +96,19 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> IntoElement<'a, A, 
     fn into_element(self) -> Element<'a, A, P> {
         let Self {
             vertical,
-            center,
+            align,
+            justify,
             gap,
             padding,
             children,
         } = self;
-        let flow = match (vertical, center) {
-            (true, false) => Element::stack(gap, children),
-            (true, true) => Element::custom_panel(children, move |c, nodes| {
-                let max = c.max_size();
-                let height = if max.height == 0. { 0. } else { f32::INFINITY };
-                let limits = Constraints::new(Size::default(), Size::new(max.width, height));
-                let mut stack = Stack::new(0., gap);
-                let mut width = 0f32;
-                let mut cells = Vec::with_capacity(nodes.len());
-                for node in nodes {
-                    let size = node.measure(limits);
-                    width = width.max(size.width);
-                    cells.push(size.at(0., stack.push(size.height)));
-                }
-                let size = c.constrain(Size::new(width, stack.bottom()));
-                for cell in &mut cells {
-                    cell.left = (size.width - cell.right) * 0.5;
-                    cell.right += cell.left;
-                }
-                (size, cells)
-            }),
-            (false, _) => {
-                Element::custom_panel(children, move |c, nodes| horizontal(c, nodes, gap, center))
+        let flow = Element::panel(children, move |c, nodes| {
+            if vertical {
+                stack(c, nodes, gap, align, justify)
+            } else {
+                horizontal(c, nodes, gap, align, justify)
             }
-        };
+        });
         if padding > 0. {
             flow.inset([padding; 4])
         } else {
@@ -126,11 +117,54 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> IntoElement<'a, A, 
     }
 }
 
+fn stack<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    c: Constraints,
+    nodes: &[Element<'a, A, P>],
+    gap: f32,
+    align: Align,
+    justify: Justify,
+) -> (Size, Vec<Rect>) {
+    let max = c.max_size();
+    let height = if max.height == 0. { 0. } else { f32::INFINITY };
+    let limits = Constraints::new(
+        Size::new(align.minimum(c.min_size().width), 0.),
+        Size::new(max.width, height),
+    );
+    let mut natural = Size::default();
+    let mut cells = Vec::with_capacity(nodes.len());
+    let mut count: usize = 0;
+    for child in nodes {
+        let size = child.measure(limits);
+        count += usize::from(size.height > 0.);
+        natural.width = natural.width.max(size.width);
+        natural.height += size.height;
+        cells.push(size.at(0., 0.));
+    }
+    natural.height += gap * count.saturating_sub(1) as f32;
+    let size = c.constrain(natural);
+    let (mut y, gap) = justify.spacing(size.height - natural.height, gap, count);
+    for cell in &mut cells {
+        if align == Align::Stretch {
+            cell.right = size.width;
+        } else {
+            cell.left = align.offset(size.width - cell.right);
+            cell.right += cell.left;
+        }
+        cell.top = y;
+        cell.bottom += y;
+        if cell.bottom > cell.top {
+            y = cell.bottom + gap;
+        }
+    }
+    (size, cells)
+}
+
 fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     c: Constraints,
     nodes: &[Element<'a, A, P>],
     gap: f32,
-    center: bool,
+    align: Align,
+    justify: Justify,
 ) -> (Size, Vec<Rect>) {
     let max = c.max_size();
     let limits = Constraints::new(Size::default(), max);
@@ -146,7 +180,8 @@ fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
         required += size.width;
         cells.push(size.at(0., 0.));
     }
-    let gaps = nodes.len().saturating_sub(1) as f32;
+    let count = cells.iter().filter(|cell| cell.right > 0.).count();
+    let gaps = count.saturating_sub(1) as f32;
     let gap = gap.min(max.width / gaps.max(1.));
     let width = (required + gap * gaps).clamp(c.min_size().width, max.width);
     let available = (width - gap * gaps).max(0.);
@@ -155,23 +190,28 @@ fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     } else {
         1.
     };
-    let mut x = 0.;
+    let (mut x, gap) = justify.spacing(available - required, gap, count);
     let mut height = c.min_size().height;
     for (node, cell) in nodes.iter().zip(&mut cells) {
         let w = (cell.right * scale).min((width - x).max(0.));
-        if max.height > 0. && (center || height < max.height) && (defer(node) || w < cell.right) {
+        if max.height > 0.
+            && (align != Align::Stretch || height < max.height)
+            && (defer(node) || w < cell.right)
+        {
             cell.bottom = node
                 .measure(Constraints::new(Size::new(w, 0.), Size::new(w, max.height)))
                 .height;
         }
         cell.left = x;
         cell.right = (x + w).min(width);
-        x = (cell.right + gap).min(width);
+        if w > 0. {
+            x = (cell.right + gap).min(width);
+        }
         height = height.max(cell.bottom);
     }
     for cell in &mut cells {
-        if center {
-            cell.top = (height - cell.bottom) * 0.5;
+        if align != Align::Stretch {
+            cell.top = align.offset(height - cell.bottom);
             cell.bottom += cell.top;
         } else {
             cell.bottom = height;
@@ -188,6 +228,81 @@ mod tests {
     type View = Element<'static, u8>;
 
     #[test]
+    fn flow_alignment_and_justification_skip_collapsed_items_on_both_axes() {
+        let cells = || {
+            [
+                View::empty().sized(40., 20.).key("first"),
+                View::empty(),
+                View::empty().sized(20., 30.).key("last"),
+            ]
+        };
+        let frame = rect_f(18., 12., 120., 96.);
+        let buttons = row()
+            .align(Align::End)
+            .justify(Justify::SpaceBetween)
+            .gap(8.)
+            .children(cells())
+            .into_element();
+        assert_eq!(
+            buttons.section("first".into(), frame),
+            Some(rect_f(18., 88., 40., 20.))
+        );
+        assert_eq!(
+            buttons.section("last".into(), frame),
+            Some(rect_f(118., 78., 20., 30.))
+        );
+        assert_eq!(
+            buttons.measure(Constraints::new(Size::default(), Size::new(200., 200.))),
+            Size::new(68., 30.)
+        );
+
+        let list = column()
+            .align(Align::End)
+            .justify(Justify::SpaceEvenly)
+            .gap(4.)
+            .children(cells())
+            .into_element();
+        assert_eq!(
+            list.section("first".into(), frame),
+            Some(rect_f(98., 26., 40., 20.))
+        );
+        assert_eq!(
+            list.section("last".into(), frame),
+            Some(rect_f(118., 64., 20., 30.))
+        );
+    }
+
+    #[test]
+    fn aligned_content_reflows_and_never_shrinks_past_the_parent() {
+        let paragraph = View::empty()
+            .measured(|c| Size::new(110., if c.max_size().width < 100. { 60. } else { 30. }))
+            .key("paragraph")
+            .align(Align::Stretch, Align::Center);
+        let area = rect_f(12., 8., 80., 100.);
+        assert_eq!(paragraph.height_for(80.), 60.);
+        assert_eq!(
+            paragraph.section("paragraph".into(), area),
+            Some(rect_f(12., 28., 80., 60.))
+        );
+        let short = rect_f(12., 8., 80., 20.);
+        assert_eq!(paragraph.section("paragraph".into(), short), Some(short));
+        for (justify, x) in [
+            (Justify::Center, 30.),
+            (Justify::End, 60.),
+            (Justify::SpaceBetween, 0.),
+        ] {
+            let button = row()
+                .justify(justify)
+                .child(View::empty().sized(40., 12.).key("one"))
+                .into_element();
+            assert_eq!(
+                button.section("one".into(), rect_f(0., 0., 100., 20.)),
+                Some(rect_f(x, 0., 40., 20.))
+            );
+        }
+    }
+
+    #[test]
     fn nested_shrinking_rows_defer_height_until_width_is_known() {
         let visits = std::cell::Cell::new(0);
         let mut child = Element::<u8>::empty().measured(|c| {
@@ -196,7 +311,7 @@ mod tests {
         });
         for _ in 0..10 {
             child = row()
-                .child(column().align_center().child(child))
+                .child(column().align(Align::Center).child(child))
                 .child(Element::empty().sized(256., 8.))
                 .into_element();
         }
@@ -209,7 +324,13 @@ mod tests {
         let wrap = View::empty()
             .measured(|c| Size::new(120., if c.max_size().width >= 100. { 20. } else { 40. }));
         let children = [wrap, View::empty().sized(80., 20.)];
-        let (size, cells) = horizontal(Constraints::for_width(160.), &children, 10., true);
+        let (size, cells) = horizontal(
+            Constraints::for_width(160.),
+            &children,
+            10.,
+            Align::Center,
+            Justify::Start,
+        );
         assert_eq!(size, Size::new(160., 40.));
         assert_eq!(
             cells,
@@ -226,7 +347,7 @@ mod tests {
         }
         let view = column()
             .padding(10.)
-            .align_center()
+            .align(Align::Center)
             .gap(8.)
             .child(pair())
             .child(View::empty())
