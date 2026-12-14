@@ -1,6 +1,6 @@
 //! Command menus use the same layer, dismissal and capture behavior as ComboBox.
 //! Their children invoke actions without exposing a selection pattern.
-use super::{Combos, Entry, Input, Kind, NodeId, Rect, Ui};
+use super::{Input, Kind, NodeId, Options, Rect, Ui};
 use crate::{CommandItem, draw::*, tokens::*};
 
 #[derive(Clone, Copy)]
@@ -54,15 +54,10 @@ impl Menu {
     }
 }
 
-impl<A: Copy + PartialEq> Combos<A> {
-    fn menu(&self, owner: NodeId) -> &Menu {
-        self.entry(owner)
-            .and_then(|e| e.menu.as_ref())
-            .expect("command flyout")
-    }
-}
-
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+    fn menu(&self, owner: NodeId) -> &Menu {
+        self.options(owner).menu.as_ref().expect("command flyout")
+    }
     pub(crate) fn command_menu(
         &mut self,
         r: Rect,
@@ -82,40 +77,38 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             return None;
         };
         let index = self.cursor();
-        let owner = self.combos.owner;
+        let owner = self.pending_trigger::<Options>();
         let state = self.register_node(r, trigger.action, |node| {
             (name.to_owned(), Kind::Expander(owner == Some(node)))
         });
         let trigger = self.node_at(index).expect("registered flyout trigger");
-        let mut icons = vec![];
+        let proxy = match anchor {
+            Anchor::Split(main) => Some(main),
+            _ => None,
+        };
+        let actions = self.record_actions(items.iter().map(|item| item.action));
+        let options = self.bind_behavior::<Options>(trigger, proxy);
+        options.actions = actions;
+        options.selected = selected;
+        options.labels.clear();
+        let menu = options.menu.get_or_insert_with(|| Menu {
+            anchor,
+            icons: Vec::new(),
+            enabled: Vec::new(),
+        });
+        menu.anchor = anchor;
+        menu.enabled.clear();
+        menu.enabled.extend(items.iter().map(|item| item.enabled));
+        menu.icons.clear();
         if owner == Some(trigger) {
-            self.combos
+            options
                 .labels
                 .extend(items.iter().map(|item| item.label.to_owned()));
-            icons.extend(items.iter().map(|item| item.icon.map(str::to_owned)));
+            menu.icons
+                .extend(items.iter().map(|item| item.icon.map(str::to_owned)));
         }
-        self.combos.entries.push(Entry {
-            trigger,
-            selected,
-            actions: items.iter().map(|v| v.action).collect(),
-            menu: Some(Menu {
-                anchor,
-                icons,
-                enabled: items.iter().map(|v| v.enabled).collect(),
-            }),
-        });
         Some(state)
     }
-    pub(crate) fn finish_commands(&mut self, start: usize) {
-        let group: Vec<_> = (start..self.cursor())
-            .filter_map(|i| self.node_at(i))
-            .filter(|&id| self.can_open(id))
-            .collect();
-        if !group.is_empty() {
-            self.combos.command_groups.push(group);
-        }
-    }
-
     fn menu_item(
         &mut self,
         owner: NodeId,
@@ -126,46 +119,14 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         focused: bool,
     ) -> Option<(f32, bool)> {
         let index = self.cursor();
-        let entry = self.combos.entry(owner).expect("open command flyout");
-        let item =
-            CommandItem::new(label, entry.actions[i]).enabled(self.combos.menu(owner).enabled[i]);
+        let item = CommandItem::new(label, self.option_actions(owner)[i])
+            .enabled(self.menu(owner).enabled[i]);
         let state = self.command_state(area, item, Kind::Menu);
         self.set_semantic_parent(index, parent);
         if state.is_some() && focused && self.top_layer() == Some(owner) {
             self.focus_node(self.node_at(index).expect("registered command"));
         }
         state
-    }
-
-    pub(super) fn split_menu(&self) -> Option<NodeId> {
-        let focused = self.focused_node()?;
-        self.combos.entries.iter().find_map(|entry| {
-            matches!(entry.menu.as_ref()?.anchor, Anchor::Split(main) if main==focused)
-                .then_some(entry.trigger)
-        })
-    }
-
-    pub(super) fn command_arrow(&mut self, code: u32) -> Option<A> {
-        if !matches!(code, 35 | 36 | 37 | 39) {
-            return None;
-        }
-        let focused = self.focused_node()?;
-        let (group, i) = self
-            .combos
-            .command_groups
-            .iter()
-            .find_map(|g| g.iter().position(|&node| node == focused).map(|i| (g, i)))?;
-        let next = match code {
-            35 => group.len() - 1,
-            36 => 0,
-            37 => (i + group.len() - 1) % group.len(),
-            _ => (i + 1) % group.len(),
-        };
-        let id = group[next];
-        if !self.focus_node(id) {
-            return None;
-        }
-        self.command(id)
     }
 }
 
@@ -219,24 +180,23 @@ fn place(
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     pub(super) fn command_flyout(&mut self, owner: NodeId, parent: usize, mut anchor: Rect) {
-        let e = self.input.combos.entry(owner).expect("open command flyout");
-        let menu = self.input.combos.menu(owner);
+        let e = self.input.options(owner);
+        let menu = self.input.menu(owner);
         if let Anchor::Split(id) = menu.anchor
             && let Some(primary) = self.input.index_of(id).and_then(|i| self.input.get(i))
         {
             anchor.left = primary.area.left;
         }
-        let at = e
-            .actions
+        let at = self
+            .input
+            .option_actions(owner)
             .iter()
             .position(|a| Some(*a) == self.input.focus)
             .filter(|&i| menu.enabled[i])
             .unwrap_or(e.selected);
         let icons = menu.icons.iter().any(|icon| icon.is_some());
         let inset = if icons { 40. } else { 12. };
-        let width = self
-            .input
-            .combos
+        let width = e
             .labels
             .iter()
             .map(|s| measure_text(self.dw, s, BODY, WEIGHT_NORMAL).0.ceil() + inset + 24.)
@@ -248,14 +208,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             width,
             e.actions.len(),
             at,
-            self.input.combos.first,
+            e.first,
         );
         if !self.input.begin_layer(owner) {
             return;
         }
-        self.input.combos.first = first;
-        self.input.combos.rows = rows;
-        self.input.combos.panel = Some(area);
+        let state = self.input.behavior_mut::<Options>(owner);
+        state.first = first;
+        state.rows = rows;
+        self.input.set_layer_panel(area);
         let p = self.pal;
         let mut fill = p.window_bg;
         fill.a = 1.;
@@ -273,7 +234,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         }
         fill_rounded_rect(self.rt, area, 8., fill);
         stroke_rounded_rect(self.rt, area, 8., 1., p.control_border);
-        let labels = std::mem::take(&mut self.input.combos.labels);
+        let labels = std::mem::take(&mut self.input.behavior_mut::<Options>(owner).labels);
         let row_height = ((area.bottom - area.top - 8.) / rows as f32).max(0.);
         for (i, label) in labels.iter().enumerate().skip(first).take(rows) {
             let r = rect_f(
@@ -284,7 +245,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             );
             let state = self.input.menu_item(owner, parent, r, label, i, i == at);
             let color = super::super::commands::subtle(self.surface(), r, state);
-            if let Some(icon) = &self.input.combos.menu(owner).icons[i]
+            if let Some(icon) = &self.input.menu(owner).icons[i]
                 && r.right - r.left >= 32.
             {
                 draw_fluent_icon(
@@ -313,7 +274,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             }
         }
         self.input.end_layer();
-        self.input.combos.labels = labels;
+        self.input.behavior_mut::<Options>(owner).labels = labels;
     }
 }
 
@@ -346,12 +307,12 @@ mod tests {
         input.finish_commands(0);
         input.pop_viewport();
         if let Some(owner) = input.active_combo()
-            && input.combos.entry(owner).is_some()
+            && input.route_kind(owner).is_some()
         {
             let anchor = input.get(1).unwrap().area;
             let panel = rect_f(anchor.left, anchor.bottom + 4., 160., 136.);
-            input.combos.panel = Some(panel);
             assert!(input.begin_layer(owner));
+            input.set_layer_panel(panel);
             for (i, item) in items.iter().enumerate() {
                 let area = rect_f(panel.left + 4., panel.top + 4. + 32. * i as f32, 152., 32.);
                 input.menu_item(
@@ -421,7 +382,7 @@ mod tests {
         );
         assert!(!input.activate_control(6));
         assert!(input.top_layer().is_none());
-        assert!(!input.in_flyout(180., 170.));
+        assert!(!input.in_layer_panel(180., 170.));
         assert!(input.activate_control(2));
         frame(&mut input, &ITEMS);
         input.pointer(Phase::Down, (2., 4.), None, |_| false);

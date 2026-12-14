@@ -1,6 +1,8 @@
 //! Window-local stack of anchored, modal input scopes. Overlay controls own
 //! their content. The window runtime owns dismissal, focus and hit isolation.
 use crate::{Input, NodeId, Ui};
+use std::any::TypeId;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -21,6 +23,8 @@ struct Entry {
     anchor: NodeId,
     policy: Policy,
     first: Option<usize>,
+    behavior: Option<TypeId>,
+    panel: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -30,6 +34,13 @@ pub(crate) struct Stack {
     scopes: Vec<(Option<NodeId>, Option<NodeId>)>,
 }
 impl Stack {
+    pub(crate) fn depth(&self) -> usize {
+        self.entries.len()
+    }
+    pub(crate) fn trigger_at(&self, index: usize) -> Option<(NodeId, TypeId)> {
+        let layer = self.entries.get(index)?;
+        Some((layer.anchor, layer.behavior?))
+    }
     pub fn top(&self) -> Option<NodeId> {
         self.entries.last().map(|l| l.anchor)
     }
@@ -39,6 +50,7 @@ impl Stack {
     pub fn begin(&mut self) {
         for layer in &mut self.entries {
             layer.first = None;
+            layer.panel = None;
         }
         self.projecting = None;
         self.scopes.clear();
@@ -48,7 +60,46 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub fn top_layer(&self) -> Option<NodeId> {
         self.layers.top()
     }
+    // A dialog can cover an expanded trigger. Projection follows the layer
+    // stack bottom-up, while input is routed exclusively to the top.
+    pub(crate) fn pending_trigger<B: 'static>(&self) -> Option<NodeId> {
+        let entry = self.layers.entries.iter().find(|e| e.first.is_none())?;
+        (entry.behavior == Some(TypeId::of::<B>())).then_some(entry.anchor)
+    }
+    pub(crate) fn active_trigger(&self) -> Option<NodeId> {
+        self.layers
+            .entries
+            .last()
+            .filter(|entry| entry.behavior.is_some())
+            .map(|e| e.anchor)
+    }
+    pub(crate) fn in_layer_panel(&self, x: f32, y: f32) -> bool {
+        self.layers
+            .entries
+            .last()
+            .and_then(|e| e.panel)
+            .is_some_and(|rect| crate::draw::hit_test(rect, x, y))
+    }
+    pub(crate) fn set_layer_panel(&mut self, area: Rect) {
+        if let Some(entry) = self
+            .layers
+            .entries
+            .iter_mut()
+            .find(|e| Some(e.anchor) == self.layers.projecting)
+        {
+            entry.panel = Some(area);
+        }
+    }
+    pub(crate) fn open_control_layer(&mut self, anchor: NodeId, policy: Policy) -> bool {
+        let Some(kind) = self.route_kind(anchor) else {
+            return false;
+        };
+        self.push_layer(anchor, policy, Some(kind))
+    }
     pub fn open_layer(&mut self, anchor: NodeId, policy: Policy) -> bool {
+        self.push_layer(anchor, policy, None)
+    }
+    fn push_layer(&mut self, anchor: NodeId, policy: Policy, behavior: Option<TypeId>) -> bool {
         if self.layers.entries.iter().any(|l| l.anchor == anchor) || !self.can_open(anchor) {
             return false;
         }
@@ -56,6 +107,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             anchor,
             policy,
             first: None,
+            behavior,
+            panel: None,
         });
         self.clear_focus();
         self.mouse_leave();
@@ -68,7 +121,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         let Some(layer) = self.layers.entries.pop() else {
             return false;
         };
-        self.combos.closed(layer.anchor);
+        if layer.behavior.is_some() && layer.behavior == self.route_kind(layer.anchor) {
+            self.route_closed(layer.anchor);
+        }
         if let Some(first) = layer.first {
             self.remove_overlay(first);
         }
@@ -92,11 +147,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub(crate) fn retain_layers(&mut self) {
         // If an owner disappears, every layer opened from its content goes
         // with it. A new widget with the same command cannot inherit the layer.
-        if let Some(first) =
-            self.layers.entries.iter().position(|e| {
-                self.index_of(e.anchor).is_none() || !self.combos.valid_owner(e.anchor)
-            })
-        {
+        if let Some(first) = self.layers.entries.iter().position(|e| {
+            self.index_of(e.anchor).is_none()
+                || (e.behavior.is_some() && self.route_kind(e.anchor) != e.behavior)
+        }) {
             while self.layers.entries.len() > first {
                 self.close_layer();
             }
@@ -146,7 +200,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     }
     /// Finish the frame in the same order for standard and custom hosts.
     pub fn finish(&mut self, fixed: impl Fn(A) -> bool) {
-        self.combo_flyout();
+        self.finish_layers();
         self.input.end_pass();
         self.focus_ring(fixed);
     }
@@ -250,5 +304,37 @@ mod tests {
         assert!(!input.tree().contains(nested));
         assert!(input.can_open(replacement));
         assert!(!input.open_layer(owner, Policy::DIALOG));
+    }
+
+    #[test]
+    fn a_flyout_owns_navigation_until_escape_then_the_page_resumes() {
+        use crate::input::Navigation;
+        let mut input = Input::default();
+        input.begin_pass(false);
+        let owner = button(&mut input, "menu", 0.);
+        assert!(input.layer(owner, |_| unreachable!()).is_none());
+        assert!(input.open_layer(owner, Policy::FLYOUT));
+        input
+            .layer(owner, |input| {
+                let start = input.cursor();
+                for action in 2..=4 {
+                    input.register(Default::default(), action, || unreachable!());
+                }
+                input.finish_group(start, true);
+            })
+            .unwrap();
+        assert!(input.layer(owner, |_| unreachable!()).is_none());
+        input.end_pass();
+
+        assert_eq!(input.navigate(9, true), Navigation::Focus(Some(4)));
+        assert_eq!(input.navigate(38, false), Navigation::Select(3));
+        assert_eq!(input.navigate(36, false), Navigation::Select(2));
+        assert_eq!(input.navigate(34, false), Navigation::Handled);
+        assert_eq!(input.navigate(27, false), Navigation::Handled);
+        assert_eq!(input.focused_node(), Some(owner));
+        assert_eq!(input.navigate(33, false), Navigation::Page(-1));
+        assert_eq!(input.navigate(34, false), Navigation::Page(1));
+        assert_eq!(input.navigate(36, false), Navigation::Start);
+        assert_eq!(input.navigate(35, false), Navigation::End);
     }
 }

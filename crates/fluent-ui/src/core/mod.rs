@@ -171,6 +171,12 @@ impl<A> Tree<A> {
             .as_mut()
             .filter(|entry| entry.id == id)
     }
+    pub(crate) fn state<T: 'static>(&self, id: NodeId) -> Option<&T> {
+        self.entry(id)?.state.as_ref()?.downcast_ref()
+    }
+    pub(crate) fn state_mut<T: 'static>(&mut self, id: NodeId) -> Option<&mut T> {
+        self.entry_mut(id)?.state.as_mut()?.downcast_mut()
+    }
     pub(crate) fn take_state<T: 'static>(&mut self, id: NodeId) -> Option<Box<T>> {
         self.entry_mut(id)?.state.take()?.downcast().ok()
     }

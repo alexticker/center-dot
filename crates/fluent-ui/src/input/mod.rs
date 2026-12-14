@@ -3,6 +3,8 @@ mod geometry;
 mod keyboard;
 mod mount;
 mod regions;
+mod routing;
+pub(crate) use routing::{Behavior, ControlEvent};
 mod semantics;
 #[cfg(test)]
 mod tests;
@@ -84,7 +86,7 @@ struct Target<A> {
 }
 
 /// A keyboard choice is already committed when the host receives it. It
-/// need not have a projected row (the combo may have been closed throughout).
+/// need not have a projected row (the originating control may be closed).
 enum Activation<A> {
     Node(NodeId),
     Choice(A),
@@ -107,14 +109,15 @@ pub struct WindowRuntime<A, P = ()> {
     viewports: Vec<Viewport>,
     regions: Vec<semantics::Region>,
     region: Option<usize>,
-    pub(crate) combos: crate::controls::combo::Combos<A>,
+    routes: Vec<routing::Route<A, P>>,
+    actions: Vec<A>,
     pub clip_top: f32,
     targets: Vec<Target<A>>,
     // The last projection index for each arena slot. Entries survive a pass
     // reset or overlay truncation. index_of checks the full live identity.
     target_by_slot: Vec<u32>,
     accessible: bool,
-    groups: Vec<(std::ops::Range<usize>, bool)>,
+    groups: Vec<(std::ops::Range<usize>, keyboard::Group)>,
     thumb_offset: f32,
     thumb_start: Option<f32>,
     custom_focus: Option<NodeId>,
@@ -147,7 +150,8 @@ impl<A, P> Default for WindowRuntime<A, P> {
             viewports: vec![],
             regions: vec![],
             region: None,
-            combos: Default::default(),
+            routes: vec![],
+            actions: vec![],
             clip_top: 0.,
             targets: vec![],
             target_by_slot: vec![],
@@ -223,7 +227,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.region = None;
         self.regions.clear();
         self.viewports.clear();
-        self.combos.begin();
+        self.routes.clear();
+        self.actions.clear();
         if self
             .focus_id
             .is_some_and(|id| self.command(id) != self.focus)
@@ -401,6 +406,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.targets.len()
     }
     pub(crate) fn remove_overlay(&mut self, start: usize) {
+        self.routes.retain(|route| route.index < start);
         self.targets.truncate(start);
         self.groups.retain(|(range, _)| range.end <= start);
     }

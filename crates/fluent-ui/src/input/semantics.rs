@@ -123,9 +123,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         Some((index, request))
     }
     fn admits_request(&self, c: super::Control<A>, request: &uia::Request) -> bool {
-        // A combo's Collapse action can address its trigger outside the top layer.
+        // A control-owned layer can be collapsed by activating its trigger.
         self.layers.admits(c.layer)
-            || (*request == uia::Request::Activate && self.active_combo() == Some(c.id))
+            || (*request == uia::Request::Activate && self.active_trigger() == Some(c.id))
     }
     pub(crate) fn apply_request(
         &mut self,
@@ -179,7 +179,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             .with_target(i)
             .with_identity(c.id.bits())
             .with_focusable(
-                !t.passive && (self.layers.admits(c.layer) || self.active_combo() == Some(c.id)),
+                !t.passive && (self.layers.admits(c.layer) || self.active_trigger() == Some(c.id)),
             )
             .with_help(help(a).unwrap_or_default());
             if let Some(index) = t.semantic_parent.or_else(|| t.group.map(|i| base + i)) {

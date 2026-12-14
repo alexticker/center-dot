@@ -1,5 +1,10 @@
 //! Tab traversal, arrow-key groups and numeric range navigation.
 use super::{Activation, Drag, Input, Pointer};
+pub(super) enum Group {
+    Row,
+    Column,
+    Focus,
+}
 /// Commands emitted by the shared keyboard router after the active editor
 /// has been given a chance to consume keys.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,16 +60,21 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         }
     }
     pub fn navigate(&mut self, code: u32, shift: bool) -> Navigation<A> {
-        use crate::controls::combo::Key;
         self.activation = None;
-        match self.combo_key(code) {
-            Key::Handled => return Navigation::Handled,
-            Key::Focus(action) => return Navigation::Focus(Some(action)),
-            Key::Select(a) => {
+        if let Some(next) = self
+            .focused_index()
+            .and_then(|i| self.group_target(i, code, true))
+        {
+            self.focus_node(self.targets[next].control.id);
+            return Navigation::Focus(self.focus);
+        }
+        match self.control_key(code) {
+            Navigation::Pass => {}
+            Navigation::Activate(a) => {
                 self.activation = Some(Activation::Choice(a));
                 return Navigation::Activate(a);
             }
-            Key::Pass => {}
+            handled => return handled,
         }
         if code == 27 && self.layer_escape() {
             return Navigation::Handled;
@@ -101,7 +111,37 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         }
     }
     pub(crate) fn finish_group(&mut self, start: usize, vertical: bool) {
-        self.groups.push((start..self.cursor(), vertical));
+        self.groups.push((
+            start..self.cursor(),
+            if vertical { Group::Column } else { Group::Row },
+        ));
+    }
+    /// A toolbar moves focus without activating its members.
+    pub(crate) fn finish_commands(&mut self, start: usize) {
+        self.groups.push((start..self.cursor(), Group::Focus));
+    }
+    fn group_target(&self, i: usize, code: u32, focus_only: bool) -> Option<usize> {
+        let (range, mode) = self.groups.iter().find(|(range, mode)| {
+            matches!(mode, Group::Focus) == focus_only && range.contains(&i)
+        })?;
+        let (previous, next) = if matches!(mode, Group::Column) {
+            (38, 40)
+        } else {
+            (37, 39)
+        };
+        let eligible = |&n: &usize| {
+            !self.targets[n].passive && self.layers.admits(self.targets[n].control.layer)
+        };
+        match code {
+            35 => range.clone().rev().find(eligible),
+            36 => range.clone().find(eligible),
+            c if c == previous => (range.start..i)
+                .rev()
+                .chain((i..range.end).rev())
+                .find(eligible),
+            c if c == next => (i + 1..range.end).chain(range.start..=i).find(eligible),
+            _ => None,
+        }
     }
     /// Translate arrows, Page Up/Down, Home and End using the focused
     /// control's own range or group. The host applies the returned action.
@@ -127,40 +167,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 Pointer::Set(control.hit.action, next.clamp(lo, hi)),
             ));
         }
-        let (range, vertical) = self.groups.iter().find(|(range, _)| range.contains(&i))?;
-        let next = match code {
-            35 => range.end - 1,
-            36 => range.start,
-            37 if !vertical => {
-                if i == range.start {
-                    range.end - 1
-                } else {
-                    i - 1
-                }
-            }
-            38 if *vertical => {
-                if i == range.start {
-                    range.end - 1
-                } else {
-                    i - 1
-                }
-            }
-            39 if !vertical => {
-                if i + 1 >= range.end {
-                    range.start
-                } else {
-                    i + 1
-                }
-            }
-            40 if *vertical => {
-                if i + 1 >= range.end {
-                    range.start
-                } else {
-                    i + 1
-                }
-            }
-            _ => return None,
-        };
+        let next = self.group_target(i, code, false)?;
         let target = self.targets[next].control;
         Some((target.id, Pointer::Activate(target.hit.action)))
     }
@@ -238,5 +245,22 @@ mod tests {
         assert_eq!(input.focused().unwrap().action, 1);
         input.advance(1);
         assert_eq!(input.focus_ring_target().unwrap().action, 2);
+    }
+
+    #[test]
+    fn slider_page_keys_saturate_at_integer_limits_before_clamping() {
+        let mut input = Input::<u8>::default();
+        for (value, page, boundary, expected) in [
+            (i32::MAX - 1, 33, 35, i32::MAX),
+            (i32::MIN + 1, 34, 36, i32::MIN),
+        ] {
+            input.begin_pass(false);
+            input.slider_base(Default::default(), 1, "Offset", value, (i32::MIN, i32::MAX));
+            input.end_pass();
+            input.focus_action(1);
+            for code in [page, boundary] {
+                assert_eq!(input.navigate(code, false), Navigation::Set(1, expected));
+            }
+        }
     }
 }

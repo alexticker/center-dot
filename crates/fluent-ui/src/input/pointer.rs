@@ -104,7 +104,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             Phase::Down => {
                 if open && hit.is_none() {
                     // Disabled commands and menu padding do not own targets.
-                    if !self.in_flyout(x, y) {
+                    if !self.in_layer_panel(x, y) {
                         self.outside_press();
                     }
                     return Pointer::Idle;

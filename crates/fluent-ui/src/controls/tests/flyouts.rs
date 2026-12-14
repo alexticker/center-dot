@@ -28,15 +28,42 @@ fn combo_virtualizes_rows_and_preserves_the_uncommitted_value_until_enter() {
     let (x, y) = (selected.left as i32 + 1, selected.top as i32 + 16);
     assert_ne!(before.pixel(x, y), expanded.pixel(x, y));
     assert_eq!(expanded.pixel(x, y), 0x005fb8);
-    assert_eq!(input.navigate(36, false), Navigation::Handled);
-    paint(&mut input, draw);
+    // Page Up/Down move by eight visible rows. Only Enter commits a change.
+    for (key, action) in [(33, 10), (34, 18), (35, 19), (36, 10)] {
+        assert_eq!(input.navigate(key, false), Navigation::Handled);
+        paint(&mut input, draw);
+        assert_eq!(input.focused().unwrap().action, action);
+        let tree = semantics(&input);
+        let focused = tree.iter().find(|node| node.focused()).unwrap();
+        assert_eq!(focused.kind(), &Kind::ListItem(action == 18));
+    }
     assert_eq!(input.get(2).unwrap().action, 10);
-    assert!(semantics(&input)[2].focused());
-    assert_eq!(semantics(&input)[2].kind(), &Kind::ListItem(false));
     assert_eq!(input.navigate(13, false), Navigation::Activate(10));
     assert!(!input.activate_control(10));
     assert_eq!(input.focused_node(), Some(trigger));
     assert!(input.get(2).is_none());
+}
+
+#[test]
+fn paged_menu_skips_disabled_commands_and_wraps_to_the_last_enabled_row() {
+    let mut input = Window::default();
+    let items = std::array::from_fn::<_, 11, _>(|i| {
+        Item::new("Command", i as u8).enabled(!matches!(i, 0 | 7 | 10))
+    });
+    let draw = |ui: &mut View<'_>| {
+        ui.drop_down_button(rect_f(16., 16., 120., 32.), Item::new("More", 12), &items);
+    };
+    paint(&mut input, draw);
+    assert!(input.activate_control(12));
+    paint(&mut input, draw);
+    // With six visible rows, Page Down from 1 must skip disabled row 7.
+    for (key, expected) in [(34, 8), (33, 2), (33, 1), (38, 9), (34, 9), (36, 1)] {
+        assert_eq!(input.navigate(key, false), Navigation::Handled);
+        paint(&mut input, draw);
+        assert_eq!(input.focused().unwrap().action, expected);
+    }
+    assert_eq!(input.navigate(13, false), Navigation::Activate(1));
+    assert!(input.top_layer().is_none());
 }
 
 #[test]

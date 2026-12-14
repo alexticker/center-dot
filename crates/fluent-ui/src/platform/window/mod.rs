@@ -422,8 +422,8 @@ impl<T: Application> Host<T> {
                 repaint(h);
             }
             WM_MOUSEWHEEL if self.ctx.input.top_layer().is_some() => {
-                if self.ctx.input.active_combo().is_some() && !self.ctx.input.captured() {
-                    self.key(if (w.0 >> 16) as i16 > 0 { 38 } else { 40 });
+                if !self.ctx.input.captured() && self.ctx.input.layer_wheel((w.0 >> 16) as i16) {
+                    repaint(h);
                 }
             }
             WM_MOUSEWHEEL if !self.ctx.input.captured() => {
@@ -509,7 +509,7 @@ impl<T: Application> Host<T> {
                 self.dispatch(Event::Blur);
                 return false;
             }
-            WM_SYSKEYDOWN if pressed(VK_MENU) && self.ctx.input.combo_alt_key(w.0 as u32) => {
+            WM_SYSKEYDOWN if pressed(VK_MENU) && self.ctx.input.alt_key(w.0 as u32) => {
                 repaint(h);
             }
             WM_SYSKEYDOWN if w.0 == VK_LEFT.0 as usize && pressed(VK_MENU) => {

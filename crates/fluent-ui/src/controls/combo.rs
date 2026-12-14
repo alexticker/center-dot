@@ -1,68 +1,78 @@
 //! Single-selection and command flyouts share the window's modal input path.
 //! A command list never selects a value on a closed trigger's arrow key.
 mod menu;
-use crate::{Input, NodeId, Ui, draw::*, rgb, tokens::*, uia::Kind};
+use crate::{
+    Input, NodeId, Ui,
+    draw::*,
+    input::{Behavior, ControlEvent, Navigation},
+    rgb,
+    tokens::*,
+    uia::Kind,
+};
 pub(super) use menu::Anchor;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
-struct Entry<A> {
-    trigger: NodeId,
+// Each trigger retains its own scroll position and reuses its label buffer.
+// Only the current frame's actions are borrowed from the projection.
+#[derive(Default)]
+struct Options {
     selected: usize,
-    actions: Vec<A>,
+    actions: std::ops::Range<usize>,
     menu: Option<menu::Menu>,
-}
-pub(crate) struct Combos<A> {
-    entries: Vec<Entry<A>>,
-    owner: Option<NodeId>,
     labels: Vec<String>,
     first: usize,
     rows: usize,
-    panel: Option<Rect>,
-    command_groups: Vec<Vec<NodeId>>,
 }
-impl<A> Default for Combos<A> {
-    fn default() -> Self {
-        Self {
-            entries: vec![],
-            owner: None,
-            labels: vec![],
-            first: 0,
-            rows: 0,
-            panel: None,
-            command_groups: vec![],
+
+impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Options {
+    fn event(input: &mut Input<A, P>, owner: NodeId, event: ControlEvent<A>) -> Navigation<A> {
+        let open = input.active_trigger() == Some(owner);
+        match event {
+            ControlEvent::Key(code) => input.combo_key(owner, open, code),
+            ControlEvent::Alt(40) if open || input.open_combo(owner) => Navigation::Handled,
+            ControlEvent::Alt(38) if open => {
+                input.close_layer();
+                Navigation::Handled
+            }
+            ControlEvent::Alt(_) => Navigation::Pass,
+            ControlEvent::Wheel(delta) => {
+                input.combo_key(owner, open, if delta > 0 { 38 } else { 40 })
+            }
+            ControlEvent::Activate(origin, action) => {
+                let consumed = if open {
+                    let collapse = origin == Some(owner)
+                        || (origin.is_none() && input.command(owner) == Some(action));
+                    input.close_layer();
+                    collapse
+                } else {
+                    input.open_combo(owner)
+                };
+                if consumed {
+                    Navigation::Handled
+                } else {
+                    Navigation::Pass
+                }
+            }
+            ControlEvent::Closed => {
+                let state = input.behavior_mut::<Self>(owner);
+                state.labels.clear();
+                state.rows = 0;
+                Navigation::Handled
+            }
         }
     }
-}
-impl<A: Copy + PartialEq> Combos<A> {
-    pub fn begin(&mut self) {
-        self.entries.clear();
-        self.labels.clear();
-        self.command_groups.clear();
-        self.panel = None;
+    fn paint_layer(ui: &mut Ui<'_, A, P>, owner: NodeId) {
+        ui.combo_flyout(owner);
     }
-    fn entry(&self, trigger: NodeId) -> Option<&Entry<A>> {
-        self.entries.iter().find(|e| e.trigger == trigger)
-    }
-    pub(crate) fn closed(&mut self, trigger: NodeId) {
-        if self.owner == Some(trigger) {
-            self.owner = None;
-            self.labels.clear();
-            self.rows = 0;
-            self.panel = None;
-        }
-    }
-    pub(crate) fn valid_owner(&self, trigger: NodeId) -> bool {
-        self.owner != Some(trigger) || self.entry(trigger).is_some()
-    }
-}
-pub(crate) enum Key<A> {
-    Pass,
-    Handled,
-    Select(A),
-    Focus(A),
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+    fn options(&self, owner: NodeId) -> &Options {
+        self.tree().state(owner).expect("registered flyout")
+    }
+    fn option_actions(&self, owner: NodeId) -> &[A] {
+        self.actions(self.options(owner).actions.clone())
+    }
     fn register_combo(
         &mut self,
         r: Rect,
@@ -71,7 +81,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         items: &[(&str, A)],
         selected: usize,
     ) -> (f32, bool) {
-        let owner = self.combos.owner;
+        let owner = self.pending_trigger::<Options>();
         let index = self.cursor();
         let state = self.register_node(r, action, |trigger| {
             (
@@ -80,108 +90,62 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             )
         });
         let trigger = self.node_at(index).expect("registered combo trigger");
+        let actions = self.record_actions(items.iter().map(|item| item.1));
+        let options = self.bind_behavior::<Options>(trigger, None);
+        options.actions = actions;
+        options.selected = selected;
+        options.menu = None;
+        options.labels.clear();
         if owner == Some(trigger) {
-            self.combos
+            options
                 .labels
                 .extend(items.iter().map(|item| item.0.to_owned()));
         }
-        self.combos.entries.push(Entry {
-            trigger,
-            selected,
-            actions: items.iter().map(|item| item.1).collect(),
-            menu: None,
-        });
         state
     }
-    // A dialog above a combo owns its own keyboard navigation.
-    pub(crate) fn active_combo(&self) -> Option<NodeId> {
-        self.combos
-            .owner
-            .filter(|owner| self.top_layer() == Some(*owner))
-    }
-    pub(crate) fn in_flyout(&self, x: f32, y: f32) -> bool {
-        self.active_combo().is_some() && self.combos.panel.is_some_and(|area| hit_test(area, x, y))
-    }
-    fn focused_combo(&self) -> Option<NodeId> {
-        self.active_combo().or_else(|| {
-            self.focused_node()
-                .filter(|id| self.can_open(*id) && self.combos.entry(*id).is_some())
-        })
+    fn active_combo(&self) -> Option<NodeId> {
+        self.active_trigger()
+            .filter(|&owner| self.tree().state::<Options>(owner).is_some())
     }
     pub fn combo_focused(&self) -> bool {
-        self.focused_combo().is_some()
+        self.active_combo().is_some()
+            || self.focused_node().is_some_and(|node| {
+                self.route_kind(node) == Some(std::any::TypeId::of::<Options>())
+            })
     }
-    /// Handle an Alt-modified virtual key. Keep Alt+F4 and unrelated system
-    /// shortcuts with the window manager. A repeated Down must not toggle.
+    /// Handle Alt+Up/Down. New hosts can use Input::alt_key for all controls.
     pub fn combo_alt_key(&mut self, code: u32) -> bool {
-        match code {
-            40 => {
-                self.active_combo().is_some()
-                    || self
-                        .focused_combo()
-                        .or_else(|| self.split_menu())
-                        .is_some_and(|id| self.open_combo(id))
-            }
-            38 if self.active_combo().is_some() => self.close_layer(),
-            _ => false,
-        }
-    }
-    /// Consume ComboBox and command-menu triggers, forwarding committed actions.
-    /// Commands can be reused by other controls. Resolve the originating node
-    /// before closing a layer changes focus, hover and the active target list.
-    pub fn activate_control(&mut self, action: A) -> bool {
-        let trigger = self.targets_for(action);
-        if let Some(owner) = self.active_combo() {
-            let collapse = trigger == Some(owner)
-                || (trigger.is_none() && self.command(owner) == Some(action));
-            self.close_layer();
-            return collapse;
-        }
-        trigger.is_some_and(|id| self.open_combo(id))
+        self.alt_key(code)
     }
     fn open_combo(&mut self, trigger: NodeId) -> bool {
-        let Some(e) = self.combos.entry(trigger) else {
-            return false;
-        };
-        let selected = e.selected;
-        let choice = e.actions[selected];
-        if self.combos.owner.is_some() || !self.open_layer(trigger, crate::layers::Policy::FLYOUT) {
+        let selected = self.options(trigger).selected;
+        let choice = self.option_actions(trigger)[selected];
+        if !self.open_control_layer(trigger, crate::layers::Policy::FLYOUT) {
             return false;
         }
         self.focus = Some(choice);
-        self.combos.first = selected.saturating_sub(3);
-        self.combos.owner = Some(trigger);
+        self.behavior_mut::<Options>(trigger).first = selected.saturating_sub(3);
         true
     }
-    pub(crate) fn combo_key(&mut self, code: u32) -> Key<A> {
-        let open = self.active_combo().is_some();
-        if !open && let Some(action) = self.command_arrow(code) {
-            return Key::Focus(action);
+    fn combo_key(&mut self, id: NodeId, open: bool, code: u32) -> Navigation<A> {
+        // Split buttons forward only opening gestures from the primary half.
+        if !open && self.focused_node() != Some(id) && !matches!(code, 38 | 40 | 115) {
+            return Navigation::Pass;
         }
-        let Some(id) = self.focused_combo().or_else(|| {
-            if matches!(code, 38 | 40 | 115) {
-                self.split_menu()
-            } else {
-                None
-            }
-        }) else {
-            return Key::Pass;
-        };
-        let Some(e) = self.combos.entry(id) else {
-            return Key::Pass;
-        };
+        let e = self.options(id);
+        let actions = self.option_actions(id);
         if !open && let Some(menu) = &e.menu {
             if !matches!(code, 13 | 32 | 38 | 40 | 115) {
-                return Key::Pass;
+                return Navigation::Pass;
             }
-            let last = e.actions[menu.last()];
+            let last = actions[menu.last()];
             if self.open_combo(id) && code == 38 {
                 self.focus = Some(last);
             }
-            return Key::Handled;
+            return Navigation::Handled;
         }
         let i = if open {
-            e.actions
+            actions
                 .iter()
                 .position(|&a| Some(a) == self.focus)
                 .filter(|&i| e.menu.as_ref().is_none_or(|menu| menu.enabled[i]))
@@ -189,16 +153,20 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         } else {
             e.selected
         };
-        let end = e.actions.len() - 1;
+        let end = actions.len() - 1;
         let next = match (code, &e.menu) {
             (9 | 27, _) if open => {
                 self.close_layer();
-                return if code == 9 { Key::Pass } else { Key::Handled };
+                return if code == 9 {
+                    Navigation::Pass
+                } else {
+                    Navigation::Handled
+                };
             }
             (13 | 32, _) if open => {
-                let a = e.actions[i];
+                let a = actions[i];
                 self.close_layer();
-                return Key::Select(a);
+                return Navigation::Activate(a);
             }
             (13 | 32 | 115, _) => {
                 if open {
@@ -206,28 +174,34 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 } else {
                     self.open_combo(id);
                 }
-                return Key::Handled;
+                return Navigation::Handled;
             }
-            (_, Some(menu)) => match menu.navigate(i, code, self.combos.rows) {
+            (_, Some(menu)) => match menu.navigate(i, code, e.rows) {
                 Some(next) => next,
-                None => return Key::Handled,
+                None => return Navigation::Handled,
             },
             (36, _) => 0,
             (35, _) => end,
             (38, _) => i.saturating_sub(1),
             (40, _) => (i + 1).min(end),
-            (33, _) if open => i.saturating_sub(self.combos.rows.max(1)),
-            (34, _) if open => (i + self.combos.rows.max(1)).min(end),
-            _ => return if open { Key::Handled } else { Key::Pass },
+            (33, _) if open => i.saturating_sub(e.rows.max(1)),
+            (34, _) if open => (i + e.rows.max(1)).min(end),
+            _ => {
+                return if open {
+                    Navigation::Handled
+                } else {
+                    Navigation::Pass
+                };
+            }
         };
-        let a = e.actions[next];
+        let a = actions[next];
         if open {
             self.clear_focus();
             self.focus = Some(a);
             self.mouse_leave();
-            Key::Handled
+            Navigation::Handled
         } else {
-            Key::Select(a)
+            Navigation::Activate(a)
         }
     }
 }
@@ -298,25 +272,21 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             fg,
         );
     }
-    pub(crate) fn combo_flyout(&mut self) {
-        let Some(owner) = self.input.combos.owner else {
-            return;
-        };
+    fn combo_flyout(&mut self, owner: NodeId) {
         let Some(parent) = self.input.index_of(owner) else {
             return;
         };
         let Some(trigger) = self.input.get(parent) else {
             return;
         };
-        let Some(e) = self.input.combos.entry(owner) else {
-            return;
-        };
+        let e = self.input.options(owner);
         if e.menu.is_some() {
             self.command_flyout(owner, parent, trigger.area);
             return;
         }
-        let at = e
-            .actions
+        let at = self
+            .input
+            .option_actions(owner)
             .iter()
             .position(|&a| self.input.focus == Some(a))
             .unwrap_or(e.selected);
@@ -326,16 +296,17 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             self.height,
             e.actions.len(),
             at,
-            self.input.combos.first,
+            e.first,
             e.selected,
         );
         let selected = e.selected;
         if !self.input.begin_layer(owner) {
             return;
         }
-        self.input.combos.first = first;
-        self.input.combos.rows = rows;
-        self.input.combos.panel = Some(r);
+        let state = self.input.behavior_mut::<Options>(owner);
+        state.first = first;
+        state.rows = rows;
+        self.input.set_layer_panel(r);
         let p = self.pal;
         if !p.high_contrast {
             let mut shadow = rgb(0);
@@ -356,9 +327,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         surface.a = 1.;
         fill_rounded_rect(self.rt, r, 8., surface);
         stroke_rounded_rect(self.rt, r, 8., 1., p.control_border);
-        let labels = std::mem::take(&mut self.input.combos.labels);
+        let labels = std::mem::take(&mut self.input.behavior_mut::<Options>(owner).labels);
         for (i, label) in labels.iter().enumerate().skip(first).take(rows) {
-            let item = self.input.combos.entry(owner).unwrap().actions[i];
+            let item = self.input.option_actions(owner)[i];
             let area = rect_f(
                 r.left + 4.,
                 r.top + 4. + (i - first) as f32 * CONTROL_HEIGHT,
@@ -374,7 +345,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             }
         }
         self.input.end_layer();
-        self.input.combos.labels = labels;
+        self.input.behavior_mut::<Options>(owner).labels = labels;
     }
 }
 
@@ -402,15 +373,15 @@ mod tests {
         );
         assert!(input.activate_control(1));
         assert_eq!(input.focus, Some(3));
-        input.combo_key(40);
+        input.navigate(40, false);
         assert_eq!(input.focus, Some(4));
-        assert!(matches!(input.combo_key(27), Key::Handled));
+        assert!(matches!(input.navigate(27, false), Navigation::Handled));
         assert_eq!(input.focus, Some(1));
         input.activate_control(1);
-        input.combo_key(36);
-        assert!(matches!(input.combo_key(13), Key::Select(2)));
+        input.navigate(36, false);
+        assert!(matches!(input.navigate(13, false), Navigation::Activate(2)));
         assert_eq!(input.focus, Some(1));
-        assert!(input.combos.owner.is_none());
+        assert!(input.active_trigger().is_none());
     }
 
     fn project(input: &mut Input<u8>, keys: &[&'static str]) {
@@ -454,12 +425,12 @@ mod tests {
         let nodes = input.semantic_nodes(|a| a.to_string(), |_| false, |_| None);
         assert_eq!(nodes[0].kind(), &Kind::Combo(true));
         assert_eq!(nodes[1].kind(), &Kind::Combo(false));
-        assert_eq!(input.combos.labels, ["Small", "Large"]);
+        assert_eq!(input.options(second).labels, ["Small", "Large"]);
         assert!(input.close_layer());
         assert_eq!(input.focused_node(), Some(second));
-        assert_eq!(input.combos.owner, None);
-        assert!(input.combos.labels.is_empty());
-        assert!(matches!(input.combo_key(38), Key::Select(4)));
+        assert_eq!(input.active_trigger(), None);
+        assert!(input.options(second).labels.is_empty());
+        assert!(matches!(input.navigate(38, false), Navigation::Activate(4)));
     }
     #[test]
     fn keyboard_uses_focused_trigger_even_when_another_is_hovered() {
@@ -474,7 +445,7 @@ mod tests {
         assert_eq!(input.focus, Some(5));
         assert_eq!(input.navigate(9, false), Navigation::Focus(Some(1)));
         assert_eq!(input.focused_node(), input.node_at(2));
-        assert!(input.combos.owner.is_none());
+        assert!(input.active_trigger().is_none());
         assert!(!input.combo_focused());
         input.pointer(Phase::Move, (10., 12.), None, |_| false);
         assert_eq!(input.navigate(13, false), Navigation::Activate(1));
@@ -569,7 +540,7 @@ mod tests {
         assert!(input.activate_control(1));
         project(&mut input, &["b"]);
         assert!(input.top_layer().is_none());
-        assert!(input.combos.owner.is_none());
+        assert!(input.active_trigger().is_none());
         assert!(input.focused_node().is_none());
         assert!(input.activate_control(1));
         input.begin_pass(false);
@@ -577,11 +548,45 @@ mod tests {
             input.register(Default::default(), 1, || unreachable!());
         });
         // A keyed slot may persist while its control stops being a combo.
-        assert_eq!(input.node_at(0), input.combos.owner);
+        assert_eq!(input.node_at(0), input.active_trigger());
         input.end_pass();
-        assert!(input.combos.owner.is_none());
+        assert!(input.active_trigger().is_none());
         assert!(!input.combo_focused());
         assert!(input.top_layer().is_none());
+    }
+    #[test]
+    fn dialog_above_a_flyout_isolates_wheel_and_alt_until_closed() {
+        use crate::layers::Policy;
+        let mut input = Input::<u8>::default();
+        let draw = |input: &mut Input<u8>| {
+            input.begin_pass(true);
+            input.register_combo(Default::default(), "Size", 1, &[("S", 2), ("L", 3)], 0);
+            let trigger = input.node_at(0).unwrap();
+            input.layer(trigger, |input| {
+                input.register(Default::default(), 2, || ("S".into(), Kind::Button));
+                input.register(Default::default(), 3, || ("L".into(), Kind::Button));
+            });
+            input.end_pass();
+        };
+        draw(&mut input);
+        assert!(!input.layer_wheel(-120));
+        assert!(input.activate_control(1));
+        draw(&mut input);
+        let option = input.node_at(1).unwrap();
+        assert!(input.open_layer(option, Policy::DIALOG));
+        draw(&mut input);
+        let nodes = input.semantic_nodes(|a| a.to_string(), |_| false, |_| None);
+        assert_eq!(nodes[0].kind(), &Kind::Combo(true));
+        assert!(!input.layer_wheel(-120));
+        assert!(!input.alt_key(38));
+        assert_eq!(input.top_layer(), Some(option));
+        assert!(input.close_layer());
+        assert!(input.layer_wheel(-120));
+        assert_eq!(input.focus, Some(3));
+        assert!(input.layer_wheel(120));
+        assert_eq!(input.focus, Some(2));
+        assert!(input.alt_key(38));
+        assert_eq!(input.focused_node(), input.node_at(0));
     }
     #[test]
     fn closing_a_nested_combo_leaves_the_dialog_modal() {
@@ -602,7 +607,7 @@ mod tests {
         });
         let trigger = input.node_at(1).unwrap();
         input.focus_node(trigger);
-        assert!(matches!(input.combo_key(13), Key::Handled));
+        assert!(matches!(input.navigate(13, false), Navigation::Handled));
         input.layer(trigger, |input| {
             input.register(Default::default(), 5, || unreachable!());
         });
@@ -611,7 +616,7 @@ mod tests {
         input.outside_press();
         assert_eq!(input.top_layer(), Some(dialog));
         assert_eq!(input.focused_node(), Some(trigger));
-        assert!(input.combos.owner.is_none());
+        assert!(input.active_trigger().is_none());
         input.outside_press();
         assert_eq!(input.top_layer(), Some(dialog));
         assert!(input.layer_escape());
