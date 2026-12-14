@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn invalidating_from_every_notification_converges_to_a_full_repaint() {
+    use crate::draw::rect_f;
+    let rt = Runtime::new();
+    let areas = Rc::new(RefCell::new(Vec::new()));
+    let area = |n| Damage::area(rect_f(n as f32 * 100., 0., 20., 20.), 1.);
+    rt.set_damage_waker({
+        let areas = areas.clone();
+        let target = Rc::downgrade(&rt.0);
+        move |damage| {
+            let mut areas = areas.borrow_mut();
+            areas.push(damage);
+            assert!(areas.len() <= 3);
+            Runtime(target.upgrade().unwrap()).wake(area(areas.len()));
+        }
+    });
+    rt.wake(area(0));
+    assert_eq!(&*areas.borrow(), &[area(0), area(1), Damage::Full]);
+}
+
+#[test]
+fn switching_hosts_during_a_full_repaint_still_wakes_the_new_host() {
+    let rt = Runtime::new();
+    let received = Rc::new(Cell::new(Damage::Empty));
+    let area = Damage::area(crate::draw::rect_f(20., 60., 10., 10.), 1.);
+    rt.set_damage_waker({
+        let received = received.clone();
+        let target = Rc::downgrade(&rt.0);
+        move |damage| {
+            let rt = Runtime(target.upgrade().unwrap());
+            if damage == Damage::Full {
+                let received = received.clone();
+                rt.set_damage_waker(move |d| received.set(d));
+            }
+            rt.wake(area);
+        }
+    });
+    rt.wake(area);
+    assert_eq!(received.get(), area);
+}
+
+#[test]
+fn a_replaced_waker_never_receives_the_previous_hosts_damage() {
+    use crate::draw::rect_f;
+    let rt = Runtime::new();
+    let new_area = Damage::area(rect_f(0., 0., 5., 8.), 1.);
+    let received = Rc::new(Cell::new(Damage::Empty));
+    rt.set_waker({
+        let target = Rc::downgrade(&rt.0);
+        let received = received.clone();
+        move || {
+            let rt = Runtime(target.upgrade().unwrap());
+            rt.wake(Damage::Full);
+            let received = received.clone();
+            rt.set_damage_waker(move |d| received.set(d));
+            rt.wake(new_area);
+        }
+    });
+    rt.wake(Damage::Full);
+    assert_eq!(received.get(), new_area);
+}
+
+#[test]
 fn disposed_effects_are_released_before_their_long_lived_scope() {
     let rt = Runtime::new();
     let scope = rt.scope();

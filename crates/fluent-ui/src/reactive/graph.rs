@@ -8,6 +8,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+const FEEDBACK_LIMIT: u16 = 10_000;
+
 thread_local! {
     // A callback can synchronously enter another window's runtime. Only the
     // innermost runtime may collect dependencies until that callback returns.
@@ -237,7 +239,7 @@ impl Runtime {
                     // of the UI. A stopped loop cannot poison the next turn.
                     let (previous, count) = job.runs.get();
                     let count = if previous == turn { count + 1 } else { 1 };
-                    if count > 10_000 {
+                    if count > FEEDBACK_LIMIT {
                         job.stop();
                         panic!("reactive feedback loop");
                     }
@@ -252,13 +254,49 @@ impl Runtime {
         self.wake(damage);
     }
 
-    pub(crate) fn wake(&self, damage: Damage) {
-        if damage != Damage::Empty && !self.0.waking.get() {
-            // The host may detach itself or dispatch more work synchronously.
-            let wake = self.0.waker.borrow().clone();
-            if let Some(wake) = wake {
-                during(&self.0.waking, true, || self.untrack(|| wake(damage)));
-            }
+    pub(crate) fn wake(&self, mut damage: Damage) {
+        if damage == Damage::Empty {
+            return;
         }
+        let pending = &self.0.pending_wake;
+        if let Some(mut queued) = pending.get() {
+            queued.include(damage);
+            pending.set(Some(queued));
+            return;
+        }
+
+        // Deliver one coalesced follow-up without recursively calling the host.
+        // A host that keeps requesting new regions gets a final full repaint.
+        let mut follow_up = false;
+        for _ in 0..FEEDBACK_LIMIT {
+            let Some(wake) = self.0.waker.borrow().clone() else {
+                return;
+            };
+            let next = during(pending, Some(Damage::Empty), || {
+                self.untrack(|| wake(damage));
+                pending.get().unwrap()
+            });
+            if next == Damage::Empty {
+                return;
+            }
+            // A full request already covers the same host. A callback can
+            // also detach and bind a new host, which still needs its wake.
+            let same_host = self
+                .0
+                .waker
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| Rc::ptr_eq(w, &wake));
+            if same_host && damage == Damage::Full {
+                return;
+            }
+            damage = if same_host && follow_up {
+                Damage::Full
+            } else {
+                next
+            };
+            follow_up = same_host;
+        }
+        panic!("reactive wake feedback loop");
     }
 }

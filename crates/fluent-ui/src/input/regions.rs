@@ -138,6 +138,44 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[test]
+    fn reentrant_damage_is_merged_and_delivered_after_the_current_callback() {
+        let input = Rc::new(Input::<u8>::default());
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        input.set_offscreen_waker({
+            let target = Rc::downgrade(&input);
+            let events = events.clone();
+            move |area| {
+                // Holding the borrow also checks that delivery is not recursive.
+                let mut events = events.borrow_mut();
+                events.push(area);
+                if events.len() == 1 {
+                    let target = target.upgrade().unwrap();
+                    target.invalidate(rect_f(280., 10., 12., 12.));
+                    target.invalidate(rect_f(310., 30., 10., 15.));
+                }
+            }
+        });
+        input.invalidate(rect_f(10., 10., 12., 12.));
+        assert_eq!(
+            &*events.borrow(),
+            &[
+                Some(RECT {
+                    left: 4,
+                    top: 4,
+                    right: 28,
+                    bottom: 28
+                }),
+                Some(RECT {
+                    left: 274,
+                    top: 4,
+                    right: 326,
+                    bottom: 51
+                }),
+            ]
+        );
+    }
+
+    #[test]
     fn a_dirty_binding_paints_one_leaf_and_keeps_both_input_and_uia_nodes() {
         let mut input = Input::<u8>::default();
         let rt = input.reactive().clone();

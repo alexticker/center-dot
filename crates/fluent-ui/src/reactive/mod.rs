@@ -37,7 +37,8 @@ struct Scheduler {
     deferred: Cell<bool>,
     queue: RefCell<VecDeque<Weak<Job>>>,
     waker: RefCell<Option<Waker>>,
-    waking: Cell<bool>,
+    // None outside delivery. A nested request extends the pending region.
+    pending_wake: Cell<Option<Damage>>,
 }
 
 /// Explicit tracking context. Reading a signal from another runtime does
@@ -59,12 +60,16 @@ impl Runtime {
     }
 
     pub(crate) fn set_damage_waker(&self, wake: impl Fn(Damage) + 'static) {
+        self.clear_waker();
         self.0.waker.replace(Some(Rc::new(wake)));
     }
 
     /// Detach the host before its native window is destroyed.
     pub fn clear_waker(&self) {
         self.0.waker.take();
+        if self.0.pending_wake.get().is_some() {
+            self.0.pending_wake.set(Some(Damage::Empty));
+        }
     }
 
     pub fn scope(&self) -> Scope {
