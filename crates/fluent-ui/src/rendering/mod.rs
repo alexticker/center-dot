@@ -2,8 +2,8 @@
 //! layout plan and the ordered commands. [View::keyed_column] and
 //! [View::keyed_row] reconcile an ordered sequence of model IDs at prepare time.
 //! Structural changes repack the scene and lay it out again. They invalidate
-//! the entire collection slot, even when the new collection is empty.
-//! A bound property only patches its own command. Replay uses the host controls
+//! the collection slot or its enclosing measured layout. Bound state changes
+//! patch just their own command. Replay uses the host controls
 //! for input, accessibility, theme and hover/press feedback on every frame.
 //!
 //! ```
@@ -17,16 +17,18 @@
 //! }
 //! ```
 
+mod geometry;
 mod plan;
 mod projection;
 #[cfg(test)]
 mod tests;
 mod view;
-use plan::{Pending, Plan};
+use plan::{Pending, Plan, Reflow};
 pub use view::View;
 
 use crate::{
     Key, Ui, WindowRuntime,
+    layout::{Constraints, Size},
     reactive::{Runtime, Scope},
 };
 use std::rc::Rc;
@@ -118,13 +120,17 @@ pub struct Stats {
     pub updates: usize,
 }
 
-/// A windowless retained component. Layout tracks are explicit, so property
-/// changes patch just their command and never invalidate neighboring tracks.
+/// A retained component with windowless measurement. Content tracks and
+/// wrapping containers reflow when a label changes. Fixed tracks and ordinary
+/// state bindings reuse the existing geometry.
 pub struct Scene<A> {
     plan: Plan<A>,
     commands: Vec<Command<A>>,
     pending: Rc<Pending>,
     area: Option<Rect>,
+    measured: Option<(Constraints, Size)>,
+    externally_sized: bool,
+    text_revision: u64,
     stats: Stats,
 }
 
@@ -133,11 +139,15 @@ impl<A> Scene<A> {
         let pending = Rc::new(Pending::default());
         let mut commands = Vec::with_capacity(root.slots.len());
         let plan = Plan::mount(runtime.scope(), root, &pending, &mut commands);
+        pending.structure.set(true);
         Self {
             plan,
             commands,
             pending,
             area: None,
+            measured: None,
+            externally_sized: false,
+            text_revision: crate::draw::text_revision(),
             stats: Stats::default(),
         }
     }
@@ -156,21 +166,50 @@ impl<A> Scene<A> {
         self.area.is_none() || self.pending.dirty()
     }
 
-    /// Apply property changes. Moving, resizing or changing the ordered keys
-    /// of a collection triggers layout. Ordinary patches reuse the buffer.
-    pub fn prepare(&mut self, area: Rect) -> &[Command<A>] {
-        let reconcile = self.pending.structure.replace(false) || self.area.is_none();
-        let changed = reconcile && self.plan.reconcile(&self.pending, &mut self.commands);
+    fn sync(&mut self) {
+        let changed = self.pending.structure.replace(false)
+            && self.plan.reconcile(&self.pending, &mut self.commands);
         if changed {
             let mut old: Vec<_> = self.commands.drain(..).map(Some).collect();
             self.plan.pack(&mut old, &mut self.commands);
         }
-        if changed || self.area != Some(area) {
+        let (updates, text) = self.pending.flush(&mut self.commands);
+        self.stats.updates += updates;
+        let revision = crate::draw::text_revision();
+        if changed || text || self.text_revision != revision {
+            self.text_revision = revision;
+            self.measured = None;
+            if changed || self.plan.intrinsic {
+                self.area = None;
+            }
+        }
+    }
+
+    /// Resolve content and wrapping without painting or changing the last
+    /// arranged bounds. A parent using this size may move other controls, so
+    /// future text and structure changes request a full host repaint.
+    pub fn measure(&mut self, limits: Constraints) -> Size {
+        self.sync();
+        self.externally_sized = true;
+        if let Some((previous, size)) = self.measured
+            && previous == limits
+        {
+            return size;
+        }
+        let size = self.plan.measure(limits, &self.commands);
+        self.measured = Some((limits, size));
+        size
+    }
+
+    /// Apply property changes before measuring the layout. Moving, resizing
+    /// and structural changes also invalidate the last arrangement.
+    pub fn prepare(&mut self, area: Rect) -> &[Command<A>] {
+        self.sync();
+        if self.area != Some(area) {
             self.plan.layout(area, &mut self.commands);
             self.area = Some(area);
             self.stats.layouts += 1;
         }
-        self.stats.updates += self.pending.flush(&mut self.commands);
         &self.commands
     }
 }
@@ -193,8 +232,15 @@ impl<A: Copy + PartialEq> Scene<A> {
         mut paint: impl FnMut(&Command<A>, projection::Projection),
     ) {
         self.prepare(area);
+        let reflow = if self.externally_sized {
+            Reflow::External
+        } else if self.plan.intrinsic {
+            Reflow::Container(area)
+        } else {
+            Reflow::Fixed
+        };
         self.plan
-            .replay(input, &self.commands, native_scale, &mut paint);
+            .replay(input, &self.commands, native_scale, reflow, &mut paint);
     }
 }
 

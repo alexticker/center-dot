@@ -24,7 +24,7 @@ impl Size {
 
 /// Inclusive bounds supplied by a parent. Infinite maxima allow intrinsic
 /// measurement on a scrolling axis. An impossible minimum yields to the maximum.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Constraints {
     min: Size,
     max: Size,
@@ -40,6 +40,10 @@ impl Constraints {
     /// A vertical flow fills the available width and chooses its own height.
     pub fn for_width(width: f32) -> Self {
         Self::new(Size::new(width, 0.), Size::new(width, f32::INFINITY))
+    }
+    /// Allocate an exact rectangle, e.g. when arranging an already measured child.
+    pub fn tight(size: Size) -> Self {
+        Self::new(size, size)
     }
     /// Inclusive lower bounds, clamped to the upper bounds.
     pub fn min_size(self) -> Size {
@@ -95,6 +99,12 @@ impl<const C: usize, const R: usize> Grid<C, R> {
     pub fn gap(mut self, horizontal: f32, vertical: f32) -> Self {
         self.gap = Size::new(horizontal, vertical);
         self
+    }
+    pub(crate) fn measures_content(&self) -> bool {
+        self.columns
+            .iter()
+            .chain(&self.rows)
+            .any(|track| track.content)
     }
     /// Measure the supplied track sizes, without visiting any children.
     pub fn measure(&self, constraints: Constraints) -> Size {

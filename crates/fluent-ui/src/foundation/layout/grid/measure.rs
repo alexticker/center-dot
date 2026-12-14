@@ -83,6 +83,27 @@ impl<const C: usize, const R: usize> MeasuredGrid<C, R> {
 }
 
 impl<const C: usize, const R: usize> Grid<C, R> {
+    /// Shared by the declarative and retained trees. Only ask descendants
+    /// for widths on the first pass. Otherwise nested content tracks would
+    /// measure heights recursively before their final widths are known.
+    pub(crate) fn panel(
+        &self,
+        limits: Constraints,
+        cells: &[GridCell],
+        mut measure: impl FnMut(usize, Constraints) -> Size,
+    ) -> (Size, GridLayout<C, R>) {
+        if limits.min == limits.max && !self.measures_content() {
+            return (limits.max, self.arrange(limits.max.at(0., 0.)));
+        }
+        let layout = self.measure_with(limits, cells, |i, mut child| {
+            if child.min.width != child.max.width {
+                child.max.height = 0.;
+            }
+            measure(i, child)
+        });
+        (layout.size(), layout.arrange_at(0., 0.))
+    }
+
     /// Measure content tracks from child requests. The callback receives the
     /// index in `cells` and the available space in DIPs. It should return a
     /// finite desired size and be safe to call up to twice per child.
@@ -185,6 +206,9 @@ fn resolve(
     positions: impl Iterator<Item = (Range<usize>, Range<usize>)>,
     mut measure: impl FnMut(usize, Range<usize>, f32) -> f32,
 ) -> f32 {
+    if max == 0. {
+        return 0.;
+    }
     let tight = min == max;
     let mut spans = Vec::new();
     for (i, (range, cross_axis)) in positions.enumerate() {

@@ -2,9 +2,14 @@
 //! child plans. Only a structural change repacks the contiguous command buffer.
 use super::{
     Command, Patch, Rect, Scope, View,
-    view::{self, Arrange, Build},
+    geometry::Arrange,
+    view::{self, Build},
 };
-use crate::{Key, WindowRuntime, damage::PaintRegion, layout};
+use crate::{
+    Key, WindowRuntime,
+    damage::{Damage, PaintRegion},
+    layout::{self, Constraints, Size},
+};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -22,7 +27,8 @@ pub(super) struct Pending {
 // a stale patch to the new occupant of its former command index.
 struct Binding {
     index: Cell<usize>,
-    region: PaintRegion,
+    text: Option<PaintRegion>,
+    state: Option<PaintRegion>,
     patch: RefCell<Option<Patch>>,
 }
 
@@ -49,8 +55,9 @@ impl Pending {
         }
     }
 
-    pub fn flush<A>(&self, commands: &mut [Command<A>]) -> usize {
+    pub fn flush<A>(&self, commands: &mut [Command<A>]) -> (usize, bool) {
         let mut updates = 0;
+        let mut text_changed = false;
         for leaf in self
             .writes
             .borrow_mut()
@@ -58,9 +65,11 @@ impl Pending {
             .filter_map(|w| w.upgrade())
         {
             let patch = leaf.patch.take().expect("queued property patch");
-            updates += usize::from(patch.apply(&mut commands[leaf.index.get()]));
+            let cmd = &mut commands[leaf.index.get()];
+            text_changed |= patch.label.as_ref().is_some_and(|v| v != &cmd.label);
+            updates += usize::from(patch.apply(cmd));
         }
-        updates
+        (updates, text_changed)
     }
 }
 
@@ -86,6 +95,7 @@ struct Collection<A> {
 
 pub(super) struct Plan<A> {
     first_leaf: u64,
+    pub intrinsic: bool,
     arrange: Arrange,
     cells: Vec<Rect>,
     slots: Vec<Slot<A>>,
@@ -123,18 +133,19 @@ impl<A> Plan<A> {
                     let binding = (leaf.read.is_some() || leaf.state.is_some()).then(|| {
                         let target = Rc::new(Binding {
                             index: Cell::new(index),
-                            region: PaintRegion::default(),
+                            text: leaf.read.as_ref().map(|_| PaintRegion::default()),
+                            state: leaf.state.as_ref().map(|_| PaintRegion::default()),
                             patch: RefCell::default(),
                         });
                         if let Some(read) = leaf.read {
                             scope
                                 .bind(read, pending.writer(&target, |p, v| p.label = Some(v)))
-                                .in_region(target.region.clone());
+                                .in_region(target.text.clone().unwrap());
                         }
                         if let Some(read) = leaf.state {
                             scope
                                 .bind(read, pending.writer(&target, |p, v| p.kind = Some(v)))
-                                .in_region(target.region.clone());
+                                .in_region(target.state.clone().unwrap());
                         }
                         target
                     });
@@ -178,6 +189,7 @@ impl<A> Plan<A> {
         }
         Self {
             first_leaf,
+            intrinsic: view.arrange.intrinsic,
             arrange: view.arrange,
             cells: vec![Rect::default(); count],
             slots,
@@ -192,6 +204,7 @@ impl<A> Plan<A> {
 
     fn sync_children(&mut self, pending: &Rc<Pending>, commands: &mut Vec<Command<A>>) -> bool {
         let mut changed = false;
+        self.intrinsic = self.arrange.intrinsic;
         for slot in &mut self.slots {
             let Slot::Collection(list) = slot else {
                 continue;
@@ -222,6 +235,7 @@ impl<A> Plan<A> {
             }
             for (_, child) in &mut list.children {
                 changed |= child.sync_children(pending, commands);
+                self.intrinsic |= child.intrinsic;
             }
         }
         changed
@@ -248,8 +262,18 @@ impl<A> Plan<A> {
         }
     }
 
+    pub fn measure(&self, limits: Constraints, commands: &[Command<A>]) -> Size {
+        self.arrange.measure(limits, &mut |i, limits| {
+            self.slots[i].measure(limits, commands)
+        })
+    }
+
     pub fn layout(&mut self, area: Rect, commands: &mut [Command<A>]) {
-        (self.arrange)(area, &mut self.cells);
+        self.arrange.apply(
+            area,
+            &mut |i, limits| self.slots[i].measure(limits, commands),
+            &mut self.cells,
+        );
         for (slot, &cell) in self.slots.iter_mut().zip(&self.cells) {
             match slot {
                 Slot::Leaf(leaf) => commands[leaf.index].area = cell,
@@ -264,15 +288,65 @@ impl<A> Plan<A> {
     }
 }
 
+impl<A> Slot<A> {
+    fn measure(&self, limits: Constraints, commands: &[Command<A>]) -> Size {
+        let list = match self {
+            Self::Leaf(leaf) => return commands[leaf.index].measure(limits),
+            Self::Collection(list) => list,
+        };
+        let n = list.children.len() as f32;
+        if n == 0. {
+            return limits.min_size();
+        }
+        let gaps = (n - 1.) * list.gap.max(0.);
+        let mut max = limits.max_size();
+        let axis = if list.vertical {
+            &mut max.height
+        } else {
+            &mut max.width
+        };
+        *axis = (*axis - gaps).max(0.) / n;
+        let child = Constraints::new(Size::default(), max);
+        let mut size = Size::default();
+        for (_, plan) in &list.children {
+            let desired = plan.measure(child, commands);
+            size.width = size.width.max(desired.width);
+            size.height = size.height.max(desired.height);
+        }
+        let extent = if list.vertical {
+            &mut size.height
+        } else {
+            &mut size.width
+        };
+        *extent = *extent * n + gaps;
+        limits.constrain(size)
+    }
+}
+
+/// Text and keyed children can move neighboring controls in a measured
+/// container. State-only changes (e.g. a slider) never move a neighbor.
+#[derive(Clone, Copy)]
+pub(super) enum Reflow {
+    Fixed,
+    Container(Rect),
+    External,
+}
+
 impl<A: Copy + PartialEq> Plan<A> {
     pub fn replay<P: Copy + PartialEq>(
         &self,
         input: &mut WindowRuntime<A, P>,
         commands: &[Command<A>],
         scale: Option<f32>,
+        reflow: Reflow,
         paint: &mut impl FnMut(&Command<A>, super::projection::Projection),
     ) {
         let mut radio = None;
+        let track = |input: &WindowRuntime<A, P>, region: &PaintRegion, cell, scale| match reflow {
+            Reflow::Fixed => input.track_region(region, cell, scale),
+            Reflow::Container(area) => input.track_region(region, area, scale),
+            Reflow::External => region.set(Damage::Full),
+        };
         for (i, slot) in self.slots.iter().enumerate() {
             let leaf = match slot {
                 Slot::Leaf(leaf) => leaf,
@@ -280,12 +354,12 @@ impl<A: Copy + PartialEq> Plan<A> {
                     if let Some(scale) = scale {
                         // Even an empty collection needs an invalidation target.
                         // Reorders, removals and additions redraw the entire slot.
-                        input.track_region(&list.region, self.cells[i], scale);
+                        track(input, &list.region, self.cells[i], scale);
                     }
                     input.collection_scope(self.first_leaf + i as u64, |input| {
                         for (id, child) in &list.children {
                             input.keyed(Key("item", *id), |input| {
-                                child.replay(input, commands, scale, paint);
+                                child.replay(input, commands, scale, reflow, paint);
                             });
                         }
                     });
@@ -294,7 +368,12 @@ impl<A: Copy + PartialEq> Plan<A> {
             };
             let cmd = &commands[leaf.index];
             if let (Some(scale), Some(binding)) = (scale, &leaf.binding) {
-                input.track_region(&binding.region, cmd.area, scale);
+                if let Some(region) = &binding.text {
+                    track(input, region, cmd.area, scale);
+                }
+                if let Some(region) = &binding.state {
+                    input.track_region(region, cmd.area, scale);
+                }
             }
             let id = self.first_leaf + i as u64;
             if let Some((count, name)) = &leaf.radio_group {

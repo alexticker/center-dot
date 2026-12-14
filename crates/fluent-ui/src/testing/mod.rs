@@ -29,7 +29,8 @@ use crate::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB};
 
 /// One mounted scene and its window-local projection. Coordinates and sizes
-/// are in DIPs. No native resources are created or published.
+/// are in DIPs. Text measurement uses DirectWrite. The test host does not
+/// create a window, render target or UI Automation provider.
 pub struct TestApp<A> {
     input: WindowRuntime<A>,
     scene: Scene<A>,

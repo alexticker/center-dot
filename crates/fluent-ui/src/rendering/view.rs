@@ -1,11 +1,9 @@
-use super::{Command, Kind, Rect, Scope};
+use super::{Command, Kind, Rect, Scope, geometry::Arrange};
 use crate::{
-    draw::rect_f,
-    layout::{self, Track},
+    layout::{Grid, GridCell, Size, Track},
     tokens,
 };
 
-pub(super) type Arrange = Box<dyn Fn(Rect, &mut [Rect])>;
 pub(super) type Build<A> = Box<dyn FnMut(u64, &Scope) -> View<A>>;
 
 pub(super) enum Slot<A> {
@@ -52,7 +50,7 @@ impl<A: 'static> View<A> {
                 state: None,
                 radio_group: None,
             })],
-            arrange: Box::new(|area, out| out[0] = area),
+            arrange: Arrange::leaf(),
         }
     }
 
@@ -159,7 +157,7 @@ impl<A: 'static> View<A> {
     pub fn spacer() -> Self {
         Self {
             slots: Vec::new(),
-            arrange: Box::new(|_, _| {}),
+            arrange: Arrange::spacer(),
         }
     }
 
@@ -285,29 +283,48 @@ impl<A: 'static> View<A> {
     }
 
     /// Left, top, right and bottom in DIPs. Children stay inside small areas.
-    pub fn inset(mut self, [left, top, right, bottom]: [f32; 4]) -> Self {
-        let child = self.arrange;
-        self.arrange = Box::new(move |area, out| {
-            let x = (area.left + left.max(0.)).min(area.right);
-            let y = (area.top + top.max(0.)).min(area.bottom);
-            child(
-                rect_f(
-                    x,
-                    y,
-                    (area.right - right.max(0.) - x).max(0.),
-                    (area.bottom - bottom.max(0.) - y).max(0.),
-                ),
-                out,
-            );
-        });
+    pub fn inset(mut self, padding: [f32; 4]) -> Self {
+        self.arrange = self.arrange.inset(padding);
         self
     }
 
     pub fn row<const N: usize>(gap: f32, children: [(Track, Self); N]) -> Self {
-        Self::group(gap, children, layout::row)
+        let columns = children.each_ref().map(|(track, _)| *track);
+        let grid = Grid::new(columns, [Track::flex(1.)]).gap(gap, 0.);
+        let cells = std::array::from_fn(|i| GridCell::new(0, i));
+        Self::group(children.map(|(_, child)| child), |plans| {
+            Arrange::grid(grid, cells, plans)
+        })
     }
     pub fn column<const N: usize>(gap: f32, children: [(Track, Self); N]) -> Self {
-        Self::group(gap, children, layout::column)
+        let rows = children.each_ref().map(|(track, _)| *track);
+        let grid = Grid::new([Track::flex(1.)], rows).gap(0., gap);
+        let cells = std::array::from_fn(|i| GridCell::new(i, 0));
+        Self::group(children.map(|(_, child)| child), |plans| {
+            Arrange::grid(grid, cells, plans)
+        })
+    }
+
+    /// Share row and column boundaries across nested views. Content tracks
+    /// measure their children, including text that wraps at the assigned width.
+    pub fn grid<const C: usize, const R: usize, const N: usize>(
+        grid: Grid<C, R>,
+        children: [(GridCell, Self); N],
+    ) -> Self {
+        let cells = children.each_ref().map(|(cell, _)| *cell);
+        Self::group(children.map(|(_, view)| view), |plans| {
+            Arrange::grid(grid, cells, plans)
+        })
+    }
+
+    /// Flow controls by their desired sizes, starting a new row on overflow.
+    pub fn wrap<const N: usize>(
+        horizontal_gap: f32,
+        vertical_gap: f32,
+        children: [Self; N],
+    ) -> Self {
+        let gap = Size::new(horizontal_gap, vertical_gap);
+        Self::group(children, |plans| Arrange::wrap(gap, plans))
     }
 
     /// Bind a vertical stack of equal-height children to an ordered set of IDs.
@@ -367,27 +384,23 @@ impl<A: 'static> View<A> {
                 keys,
                 build,
             }],
-            arrange: Box::new(|area, out| out[0] = area),
+            arrange: Arrange::leaf(),
         }
     }
 
     fn group<const N: usize>(
-        gap: f32,
-        children: [(Track, Self); N],
-        split: fn(Rect, f32, [Track; N]) -> [Rect; N],
+        children: [Self; N],
+        build: impl FnOnce([(usize, Arrange); N]) -> Arrange,
     ) -> Self {
-        let tracks = children.each_ref().map(|(track, _)| *track);
         let mut slots = Vec::new();
-        let plans = children.map(|(_, child)| {
+        let plans = children.map(|child| {
             let start = slots.len();
             slots.extend(child.slots);
-            (start..slots.len(), child.arrange)
+            (start, child.arrange)
         });
-        let arrange = Box::new(move |area, cells: &mut [Rect]| {
-            for ((range, arrange), cell) in plans.iter().zip(split(area, gap, tracks)) {
-                arrange(cell, &mut cells[range.clone()]);
-            }
-        });
-        Self { slots, arrange }
+        Self {
+            slots,
+            arrange: build(plans),
+        }
     }
 }

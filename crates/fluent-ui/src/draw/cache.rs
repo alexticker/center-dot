@@ -12,8 +12,9 @@ use windows::Win32::Graphics::{
         ID2D1Bitmap, ID2D1DCRenderTarget,
     },
     DirectWrite::{
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
         IDWriteFactory, IDWriteTextFormat,
     },
 };
@@ -47,6 +48,7 @@ pub(super) struct Cache {
     images: VecDeque<Image>,
     pixels: usize,
     factory: usize,
+    text_revision: u64,
     locale: HSTRING,
     brushes: HashMap<[u32; 4], (ID2D1SolidColorBrush, u64)>,
     brush_clock: u64,
@@ -60,6 +62,7 @@ pub(super) struct Cache {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TextMode {
     Label,
+    Wrap,
     Icon,
     Ellipsis,
 }
@@ -144,6 +147,7 @@ impl Cache {
                 || r.top + m.m32 > tile.bottom)
     }
     fn clear_text(&mut self) {
+        self.text_revision = self.text_revision.wrapping_add(1);
         self.layouts.clear();
         self.layout_count = 0;
         self.formats.clear();
@@ -219,7 +223,12 @@ impl Cache {
                     .ok()?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
                     .ok()?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+                f.SetWordWrapping(if style.mode == TextMode::Wrap {
+                    DWRITE_WORD_WRAPPING_WRAP
+                } else {
+                    DWRITE_WORD_WRAPPING_NO_WRAP
+                })
+                .ok()?;
                 // Create the inline sign once per cached format, with the same
                 // typeface, weight and locale. Other formats keep plain clipping.
                 if style.mode == TextMode::Ellipsis
@@ -377,6 +386,76 @@ pub fn measure_text(
     ACTIVE
         .with_borrow_mut(|c| c.layout(dw, text, style, 1_000_000., 4096.))
         .map_or((0., 0.), |layout| layout.measure())
+}
+
+/// Changes when the current canvas clears its typography, e.g. after a
+/// locale switch or WM_FONTCHANGE. Used by mounted intrinsic layouts.
+pub(crate) fn text_revision() -> u64 {
+    ACTIVE.with_borrow(|cache| cache.text_revision)
+}
+
+// The shared factory is also used by D2dCanvas, so measurement inside a
+// paint reuses its text cache. Headless layout needs no HWND or DC.
+thread_local! {
+    static FACTORY: Option<IDWriteFactory> =
+        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok();
+}
+
+/// Desired paragraph size in DIPs. Use infinite width for its natural size.
+pub fn text_size(label: &str, size: f32, width: f32) -> crate::layout::Size {
+    FACTORY.with(|factory| {
+        let Some(dw) = factory else {
+            return crate::layout::Size::default();
+        };
+        let (w, h) = measure_wrapped_text(dw, label, size, super::WEIGHT_NORMAL, width);
+        crate::layout::Size::new(w.ceil().min(width), h.ceil())
+    })
+}
+
+/// Natural single-line width in DIPs for labels at the requested font weight.
+pub fn label_width(label: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
+    FACTORY.with(|factory| {
+        factory
+            .as_ref()
+            .map_or(0., |dw| measure_text(dw, label, size, weight).0.ceil())
+    })
+}
+
+fn wrapped_style(size: f32, weight: DWRITE_FONT_WEIGHT) -> Style {
+    Style {
+        size: size.to_bits(),
+        weight: weight.0,
+        align: ALIGN_LEFT.0,
+        mode: TextMode::Wrap,
+    }
+}
+
+/// Measure a paragraph in DIPs with the same DirectWrite line breaking as
+/// [draw_wrapped_text]. Infinite width requests its natural line length.
+pub fn measure_wrapped_text(
+    dw: &IDWriteFactory,
+    text: &str,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    width: f32,
+) -> (f32, f32) {
+    let style = wrapped_style(size, weight);
+    ACTIVE
+        .with_borrow_mut(|c| c.layout(dw, text, style, width.min(1_000_000.), 1_000_000.))
+        .map_or((0., 0.), |layout| layout.measure())
+}
+
+/// Draw a wrapping paragraph, clipped to the allocated rectangle.
+pub fn draw_wrapped_text(
+    rt: &ID2D1DCRenderTarget,
+    dw: &IDWriteFactory,
+    text: &str,
+    r: D2D_RECT_F,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    color: D2D1_COLOR_F,
+) {
+    paint_layout(rt, dw, text, r, wrapped_style(size, weight), color);
 }
 
 #[allow(clippy::too_many_arguments)]

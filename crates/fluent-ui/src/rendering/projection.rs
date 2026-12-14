@@ -4,7 +4,7 @@ use super::{Command, Kind};
 use crate::{
     Surface, WindowRuntime,
     accessibility::Kind as Role,
-    draw::{ALIGN_LEFT, WEIGHT_NORMAL, draw_fluent_disabled_button, draw_text, fill_rect},
+    draw::{WEIGHT_NORMAL, draw_fluent_disabled_button, draw_wrapped_text, fill_rect},
     feedback::Progress,
     input::Drag,
     primitives::{ButtonState, SliderState, ToggleState},
@@ -115,7 +115,7 @@ impl Projection {
                 } else {
                     surface.pal.text_primary
                 };
-                draw_text(
+                draw_wrapped_text(
                     surface.rt,
                     surface.dw,
                     &cmd.label,
@@ -123,7 +123,6 @@ impl Projection {
                     cmd.size,
                     WEIGHT_NORMAL,
                     ink,
-                    ALIGN_LEFT,
                 );
             }
             Self::Divider => fill_rect(surface.rt, r, surface.pal.card_border),

@@ -14,7 +14,9 @@
 //! assert_eq!(control.left, 280.);
 //! ```
 mod grid;
+mod wrap;
 pub use grid::{Constraints, Grid, GridCell, GridLayout, MeasuredGrid, Size};
+pub use wrap::wrap;
 
 #[cfg(test)]
 use crate::draw::rect_f;

@@ -3,6 +3,151 @@ use crate::{draw::rect_f, layout::Track};
 use std::cell::{Cell, RefCell};
 
 #[test]
+fn content_grid_remeasures_wrapped_paragraphs_across_spans_and_insets() {
+    use crate::layout::{Grid, GridCell};
+    let rt = Runtime::new();
+    let text = rt.signal(String::from("Status"));
+    let label = text.clone();
+    let view = View::grid(
+        Grid::new(
+            [Track::content(), Track::flex(1.)],
+            [Track::fixed(32.), Track::fixed(32.), Track::content()],
+        )
+        .gap(8., 4.),
+        [
+            (GridCell::new(0, 0).span(2, 1), View::button("Save", 1)),
+            (GridCell::new(0, 1), View::text("Name")),
+            (GridCell::new(1, 1), View::text("Description")),
+            (
+                GridCell::new(2, 0).span(1, 2),
+                View::column(
+                    6.,
+                    [
+                        (
+                            Track::content(),
+                            View::text("").bind_text(move || label.get()),
+                        ),
+                        (Track::content(), View::button("Continue", 2)),
+                    ],
+                )
+                .inset([8., 3., 8., 3.]),
+            ),
+        ],
+    );
+    let mut scene = Scene::new(&rt, view);
+    let narrow = Constraints::for_width(180.);
+    let first = scene.measure(narrow);
+    let cmds = scene.prepare(first.at(24., 12.));
+    assert_eq!(cmds[0].area.bottom, cmds[2].area.bottom);
+    assert_eq!(cmds[0].area.right + 8., cmds[1].area.left);
+    assert_eq!(cmds[1].area.left, cmds[2].area.left);
+    assert_eq!((cmds[3].area.left, cmds[3].area.right), (32., 196.));
+    let old_top = cmds[4].area.top;
+    text.set("Long localized text, 中文说明和标点。".repeat(5));
+    let second = scene.measure(narrow);
+    assert!(second.height > first.height);
+    let cmds = scene.prepare(second.at(24., 12.));
+    assert!(cmds[4].area.top > old_top);
+    assert_eq!(cmds[4].area.top, cmds[3].area.bottom + 6.);
+    assert_eq!(cmds[4].area.bottom + 3., 12. + second.height);
+    assert!(scene.measure(Constraints::for_width(600.)).height < second.height);
+}
+
+#[test]
+fn wrapping_reflows_siblings_but_state_changes_are_local() {
+    use crate::damage::Damage;
+    let mut input = WindowRuntime::<u8>::default();
+    let rt = input.reactive().clone();
+    let text = rt.signal("A".to_owned());
+    let enabled = rt.signal(true);
+    let (label, active) = (text.clone(), enabled.clone());
+    let actions = View::wrap(
+        6.,
+        4.,
+        [
+            View::button("", 1)
+                .bind_text(move || label.get())
+                .bind_enabled(move || active.get()),
+            View::button("B", 2),
+        ],
+    );
+    let mut scene = Scene::new(&rt, actions);
+    let damage = Rc::new(Cell::new(Damage::Empty));
+    rt.set_damage_waker({
+        let damage = damage.clone();
+        move |region| damage.set(region)
+    });
+    let area = rect_f(10., 20., 160., 80.);
+    let mut paint = |scene: &mut Scene<u8>| {
+        input.begin_pass(true);
+        scene.replay(&mut input, area, Some(1.), |_, _| {});
+        input.end_pass();
+    };
+    paint(&mut scene);
+    let first = scene.commands()[0].area;
+    assert_eq!(scene.commands()[1].area.top, first.top);
+    enabled.set(false);
+    assert_eq!(damage.get(), Damage::area(first, 1.));
+    paint(&mut scene);
+    assert_eq!(scene.stats().layouts, 1);
+    text.set("Change the current selection".into());
+    assert_eq!(damage.get(), Damage::area(area, 1.));
+    paint(&mut scene);
+    assert_eq!(scene.stats().layouts, 2);
+    assert_eq!(scene.commands()[1].area.top, first.bottom + 4.);
+    text.set("A".into());
+    paint(&mut scene);
+    assert_eq!(scene.commands()[1].area.top, first.top);
+}
+
+#[test]
+fn parent_measured_keyed_list_notifies_the_host_when_its_extent_changes() {
+    use crate::damage::Damage;
+    let mut input = WindowRuntime::<u64>::default();
+    let rt = input.reactive().clone();
+    let rows = rt.signal(vec![]);
+    let keys = rows.clone();
+    let mut scene = Scene::new(
+        &rt,
+        View::column(
+            0.,
+            [
+                (
+                    Track::content(),
+                    View::keyed_column(
+                        4.,
+                        move || keys.get(),
+                        |id, _| View::button(id.to_string(), id),
+                    ),
+                ),
+                (Track::content(), View::divider()),
+            ],
+        ),
+    );
+    let damage = Rc::new(Cell::new(Damage::Empty));
+    rt.set_damage_waker({
+        let damage = damage.clone();
+        move |region| damage.set(region)
+    });
+    let limits = Constraints::for_width(200.);
+    let mut project = |scene: &mut Scene<u64>| {
+        let size = scene.measure(limits);
+        input.begin_pass(true);
+        scene.replay(&mut input, size.at(0., 0.), Some(1.), |_, _| {});
+        input.end_pass();
+        size
+    };
+    let initial = project(&mut scene);
+    rows.set(vec![2, 4, 6]);
+    assert_eq!(damage.get(), Damage::Full);
+    let grown = project(&mut scene);
+    assert_eq!(grown.height, initial.height + 3. * 32. + 2. * 4.);
+    assert_eq!(scene.commands()[3].area.top, grown.height - 1.);
+    rows.set(vec![]);
+    assert_eq!(project(&mut scene), initial);
+}
+
+#[test]
 fn collection_cleanup_writes_only_notify_survivors_once() {
     let rt = Runtime::new();
     let order = rt.signal(vec![1, 2, 3]);
