@@ -29,7 +29,7 @@ pub(super) struct Binding<A> {
 impl<A> Binding<A> {
     pub(super) fn measure(&self, limits: Constraints) -> Size {
         let size = self.source.measure(limits);
-        let mut layout = self.layout.get();
+        let mut layout = self.layout.take();
         layout.track(limits, size);
         self.layout.set(layout);
         size
@@ -75,15 +75,21 @@ pub(super) fn measure<A>(rows: &[Binding<A>], gap: f32, limits: Constraints) -> 
     limits.constrain(Size::new(width, stack.bottom()))
 }
 
-// One stack row normally has one relevant set of limits. Intrinsic grids
-// may ask for both natural and wrapped sizes. Do not lose the first query
-// when a second pass assigns a fixed slot.
-#[derive(Clone, Copy, Default)]
+// Keep the common single measurement inline. A grid or adaptive card may
+// depend on both the natural width and the height at a narrower width.
+#[derive(Default)]
 enum Layout {
     #[default]
     Fixed,
-    Measured(Constraints, Size, f32),
-    Multiple,
+    One(Measurement),
+    Multiple(Vec<Measurement>),
+}
+
+#[derive(Clone, Copy)]
+struct Measurement {
+    limits: Constraints,
+    scale: f32,
+    size: Size,
 }
 
 impl Layout {
@@ -91,21 +97,39 @@ impl Layout {
         if limits.min_size() == limits.max_size() {
             return;
         }
-        *self = match *self {
-            Self::Measured(old, ..) if old != limits => Self::Multiple,
-            Self::Multiple => Self::Multiple,
-            _ => Self::Measured(limits, size, crate::style::text_scale()),
+        let scale = crate::style::text_scale();
+        let same = |m: &Measurement| m.limits == limits && m.scale == scale;
+        let query = Measurement {
+            limits,
+            scale,
+            size,
         };
+        match self {
+            Self::One(old) if !same(old) => {
+                *self = Self::Multiple(vec![*old, query]);
+            }
+            Self::Multiple(queries) => {
+                if let Some(old) = queries.iter_mut().find(|m| same(m)) {
+                    *old = query;
+                } else {
+                    queries.push(query);
+                }
+            }
+            _ => *self = Self::One(query),
+        }
     }
 
-    fn changed<T: Retained>(self, previous: &T, next: &T) -> bool {
+    fn changed<T: Retained>(&self, previous: &T, next: &T) -> bool {
+        let changed = |m: &Measurement| {
+            crate::style::with_text_scale(m.scale, || {
+                !next.same_layout(previous, m.limits)
+                    && m.limits.constrain(next.measure(m.limits)) != m.size
+            })
+        };
         match self {
             Self::Fixed => false,
-            Self::Multiple => true,
-            Self::Measured(limits, size, scale) => crate::style::with_text_scale(scale, || {
-                !next.same_layout(previous, limits)
-                    && limits.constrain(next.measure(limits)) != size
-            }),
+            Self::One(m) => changed(m),
+            Self::Multiple(queries) => queries.iter().any(changed),
         }
     }
 }
@@ -276,7 +300,7 @@ pub(super) fn present<A: Copy + PartialEq, P: Copy + PartialEq>(
         let region = PaintRegion::default();
         ui.subscribe(
             item.key,
-            |scope| item.source.bind(scope, item.layout.get(), region.clone()),
+            |scope| item.source.bind(scope, item.layout.take(), region.clone()),
             |ui, state| {
                 let height = if stacked {
                     crate::diagnostics::measure();

@@ -74,6 +74,50 @@ impl Retained for Meter {
 }
 
 #[test]
+fn a_grid_keeps_damage_local_unless_a_measured_dimension_changes() {
+    use crate::layout::{Grid, GridCell, Track};
+    let mut app = TestApp::with_model(
+        320.,
+        180.,
+        None,
+        |model, env| {
+            let value = model
+                .get_or_insert_with(|| env.runtime.signal(10u8))
+                .clone();
+            Element::<u8>::grid(
+                Grid::new([Track::content()], [Track::content(), Track::content()]),
+                [
+                    (
+                        GridCell::new(0, 0),
+                        Element::bound("meter", 1, move || Meter {
+                            value: value.get(),
+                            measures: Rc::default(),
+                        }),
+                    ),
+                    (
+                        GridCell::new(1, 0),
+                        Element::bound("label", 2, || Label("Next".into())),
+                    ),
+                ],
+            )
+        },
+        |_, _| false,
+    );
+    let value = app.model.clone().unwrap();
+    assert_eq!(app.runtime().get(1).unwrap().area.top, 24.);
+    value.set(50);
+    assert!(app.refresh());
+    assert!(app.last_damage().area() < 320 * 180);
+    assert_eq!(app.pixel(40, 12), 0x336699);
+    value.set(100);
+    assert!(app.refresh());
+    assert_eq!(app.runtime().get(1).unwrap().area.top, 48.);
+    let updated = app.snapshot(|id| id.to_string());
+    app.redraw();
+    updated.assert_matches(&app.snapshot(|id| id.to_string()));
+}
+
+#[test]
 fn custom_leaf_patches_one_target_then_reflows_on_an_intrinsic_size_change() {
     let measures = Rc::new(Cell::new(0));
     let counter = measures.clone();
