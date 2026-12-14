@@ -120,19 +120,20 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         } else {
             self
         };
-        Self::with_content(
-            body,
-            move |child, limits| {
-                let scale = resources
-                    .text_scale
-                    .filter(|v| v.is_finite())
-                    .unwrap_or_else(text_scale);
-                with_text_scale(scale, || child.measure(limits))
-            },
+        let scale = move || {
+            resources
+                .text_scale
+                .filter(|v| v.is_finite())
+                .unwrap_or_else(text_scale)
+        };
+        body.wrap_child(
+            move |child, limits| with_text_scale(scale(), || child.measure(limits)),
+            move |child, key, area| with_text_scale(scale(), || child.section(key, area)),
             move |child, ui, area| {
                 let pal = resources.resolve(*ui.pal);
                 ui.with_palette(&pal, |local| child.present(local, area));
             },
+            false,
         )
     }
 }

@@ -29,6 +29,7 @@ struct Region {
     bounds: Rect,
     visible: Rect,
     offset: ScrollOffset,
+    projected_offset: f64,
     limit: f64,
     parent: Option<usize>,
     targets: Range<usize>,
@@ -92,6 +93,16 @@ impl Scrolls {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+    pub(crate) fn scroll_unchanged(&self, scroll: f32) -> bool {
+        self.scrolls.reveal.is_none()
+            && self.scroll_position() == scroll
+            && self
+                .scrolls
+                .regions
+                .iter()
+                .all(|region| region.projected_offset == region.offset.get())
+    }
+
     pub(super) fn reconcile_scroll_drag(&mut self) {
         if self.scrolls.captured()
             && (self.scrolls.grabbed().is_none() || self.top_layer().is_some())
@@ -172,6 +183,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             bar = self.scrollbar(height, offset);
         }
         self.scrolls.offset = offset;
+        if let Some((width, _)) = self.client_pixels {
+            let viewport = rect_f(0., top, width as f32 / self.scale, height - top);
+            self.track_scroll(None, offset.into(), viewport);
+        }
         (bar, offset)
     }
 
@@ -180,10 +195,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         let cursor = self.cursor();
         let parent = self.scrolls.parent.replace(self.scrolls.regions.len());
         offset.set(offset.get().min(limit));
+        self.track_scroll(Some(self.scrolls.regions.len()), offset.get(), area);
         self.scrolls.regions.push(Region {
             bounds,
             visible: self.viewport().intersect(bounds),
             offset: offset.clone(),
+            projected_offset: offset.get(),
             parent,
             limit,
             targets: cursor..cursor,
@@ -325,15 +342,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         body(self);
         self.input.end_scroll();
         let h = r.bottom - r.top;
-        if limit > 0. && h > 0. && r.right - r.left > 6. && self.input.needs_paint(r) {
+        if limit > 0. && h > 0. && r.right - r.left > 6. {
             let length = Region::length(h, limit);
             let y = r.top + (h - length) * (offset.get() / limit) as f32;
-            fill_rounded_rect(
-                self.rt,
-                rect_f(r.right - 5., y, 3., length),
-                1.5,
-                self.pal.text_muted,
-            );
+            self.retained_paint(rect_f(r.right - 5., y, 3., length), |s, r| {
+                fill_rounded_rect(s.rt, r, 1.5, s.pal.text_muted)
+            });
         }
     }
 }
@@ -343,14 +357,20 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// its assigned slot. A nested viewport consumes only available movement.
     pub fn scroll_view(offset: &ScrollOffset, child: Self, viewport_height: f32) -> Self {
         let offset = offset.clone();
-        Self::with_content(
-            child,
+        let location = offset.clone();
+        child.wrap_child(
             move |child, c| {
                 let size = child.measure(Constraints::for_width(c.max_size().width));
                 c.constrain(Size::new(
                     size.width,
                     size.height.min(viewport_height.max(0.)),
                 ))
+            },
+            move |child, key, area| {
+                let width = (area.right - area.left).max(0.);
+                let height = child.height_for(width);
+                let y = area.top - location.get() as f32;
+                child.section(key, rect_f(area.left, y, width, height))
             },
             move |child, ui, area| {
                 let width = (area.right - area.left).max(0.);
@@ -362,6 +382,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                     })
                 });
             },
+            false,
         )
     }
 }

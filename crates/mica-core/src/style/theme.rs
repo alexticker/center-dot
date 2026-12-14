@@ -13,7 +13,7 @@ use windows::{
 };
 use windows_core::w;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemePalette {
     pub focus_radius: f32,
     /// Independent of monitor DPI. Use 1.0 for reference screenshots.

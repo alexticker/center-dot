@@ -18,8 +18,8 @@ impl<'a, A, P> IntoElement<'a, A, P> for Element<'a, A, P> {
     }
 }
 
-/// A vertical list with natural heights. For a column of bound controls this
-/// compiles directly to the retained stack, with no intermediate panel.
+/// A vertical list with natural heights. Its children use the same retained
+/// projection as children in grids, overlays and other panels.
 pub fn column<'a, A, P>() -> Flow<'a, A, P> {
     Flow::new(true)
 }

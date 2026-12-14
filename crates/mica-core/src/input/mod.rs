@@ -2,7 +2,7 @@
 mod geometry;
 pub(crate) mod inspector;
 mod keyboard;
-mod mount;
+pub(crate) mod mount;
 mod regions;
 mod routing;
 mod scroll;
@@ -107,7 +107,7 @@ pub struct WindowRuntime<A, P = ()> {
     pub(crate) paint_clip: Option<crate::damage::DamageSet>,
     pub(crate) client_pixels: Option<(i32, i32)>,
     animation: crate::damage::Damage,
-    dependencies: std::collections::HashMap<Key, crate::damage::Damage>,
+    dependencies: regions::Dependencies,
     pub(crate) native_capture: Option<crate::platform::NativeCapture>,
     tree: Tree<A>,
     pub(crate) layers: crate::layers::Stack,
@@ -126,7 +126,7 @@ pub struct WindowRuntime<A, P = ()> {
     // reset or overlay truncation. index_of checks the full live identity.
     target_by_slot: Vec<u32>,
     pub(crate) changed: Option<Vec<usize>>,
-    pub(crate) column: Option<crate::element::live::Column<A>>,
+    pub(crate) scene: Option<crate::element::live::Scene<A>>,
     pub(crate) patch_target: Option<usize>,
     pub(crate) stats: crate::FrameStats,
     pub(crate) clock: Option<std::time::Instant>,
@@ -175,7 +175,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             targets: vec![],
             target_by_slot: vec![],
             changed: None,
-            column: None,
+            scene: None,
             patch_target: None,
             stats: Default::default(),
             clock: None,
@@ -254,7 +254,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub fn begin_pass(&mut self, accessible: bool) {
         self.client_pixels = None;
         self.patch_target = None;
-        self.column = None;
+        self.scene = None;
         self.changed = None;
         self.stats = Default::default();
         self.activation = None;
@@ -269,7 +269,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.regions.clear();
         self.viewports.clear();
         self.scrolls.begin();
-        self.dependencies.clear();
+        self.dependencies.begin();
         self.routes.clear();
         self.actions.clear();
         if self
@@ -320,6 +320,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 self.cancel_capture();
             }
         }
+        self.finish_dependencies();
     }
     pub fn get(&self, index: usize) -> Option<Hit<A>> {
         self.targets.get(index).map(|t| t.control.hit)

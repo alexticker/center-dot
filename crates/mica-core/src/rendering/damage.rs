@@ -2,21 +2,40 @@
 use windows::Win32::{Foundation::RECT, Graphics::Direct2D::Common::D2D_RECT_F as Rect};
 
 /// A binding reads the most recent projection without owning the scene.
-#[derive(Clone, Default)]
-pub(crate) struct PaintRegion(std::rc::Rc<std::cell::Cell<Option<RECT>>>);
+#[derive(Clone)]
+pub(crate) enum PaintRegion {
+    Leaf(std::rc::Rc<std::cell::Cell<Option<RECT>>>),
+    Subtree(std::rc::Rc<std::cell::Cell<Damage>>),
+}
+
+impl Default for PaintRegion {
+    fn default() -> Self {
+        Self::Leaf(Default::default())
+    }
+}
 
 impl PaintRegion {
+    pub fn subtree() -> Self {
+        Self::Subtree(std::rc::Rc::new(std::cell::Cell::new(Damage::Full)))
+    }
+
     pub fn set(&self, damage: Damage) {
-        // Each mounted element owns one slot. Only the shared accumulator
-        // needs inline storage for eight rectangles.
-        self.0.set(damage.regions().map(|areas| areas.bounds()));
+        // Retained leaves only need a single slot. A subtree can span
+        // separate overlays far apart on the same surface.
+        match self {
+            Self::Subtree(region) => region.set(damage),
+            Self::Leaf(rect) => rect.set(damage.regions().map(|areas| areas.bounds())),
+        }
     }
 
     pub fn damage(&self) -> Damage {
-        match self.0.get() {
-            None => Damage::Full,
-            Some(r) if r.left >= r.right || r.top >= r.bottom => Damage::Empty,
-            Some(r) => Damage::Area(r),
+        match self {
+            Self::Subtree(region) => region.get(),
+            Self::Leaf(rect) => match rect.get() {
+                None => Damage::Full,
+                Some(r) if r.left >= r.right || r.top >= r.bottom => Damage::Empty,
+                Some(r) => Damage::Area(r),
+            },
         }
     }
 }
@@ -40,7 +59,13 @@ impl std::fmt::Debug for DamageSet {
         self.rects().fmt(f)
     }
 }
-fn union(a: RECT, b: RECT) -> RECT {
+pub(crate) fn union(a: RECT, b: RECT) -> RECT {
+    if a.left >= a.right || a.top >= a.bottom {
+        return b;
+    }
+    if b.left >= b.right || b.top >= b.bottom {
+        return a;
+    }
     RECT {
         left: a.left.min(b.left),
         top: a.top.min(b.top),
@@ -55,6 +80,10 @@ fn area(r: RECT) -> u64 {
 
 fn overlaps(a: RECT, b: RECT) -> bool {
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn contains(a: RECT, b: RECT) -> bool {
+    a.left <= b.left && a.top <= b.top && a.right >= b.right && a.bottom >= b.bottom
 }
 
 impl From<RECT> for DamageSet {
@@ -75,6 +104,9 @@ impl DamageSet {
             .copied()
             .reduce(union)
             .unwrap_or_default()
+    }
+    pub(crate) fn covers(&self, area: RECT) -> bool {
+        self.rects().iter().any(|&r| contains(r, area))
     }
     pub fn area(&self) -> u64 {
         self.rects().iter().copied().map(area).sum()
@@ -188,6 +220,7 @@ impl Damage {
         *self = match (*self, other) {
             (Self::Full, _) | (_, Self::Full) => Self::Full,
             (Self::Empty, a) | (a, Self::Empty) => a,
+            (Self::Area(a), Self::Area(b)) if contains(a, b) => Self::Area(a),
             (a, b) => {
                 let mut set = a.regions().unwrap();
                 set.extend(b.regions().unwrap());

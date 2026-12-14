@@ -7,9 +7,58 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
 };
 
-struct Mount<T> {
+pub(crate) struct Mount<T> {
     _scope: reactive::Scope,
-    value: T,
+    pub(crate) value: T,
+}
+
+impl<T> Mount<T> {
+    pub(crate) fn new(
+        runtime: &reactive::Runtime,
+        create: impl FnOnce(&reactive::Scope) -> T,
+    ) -> Box<Self> {
+        let scope = runtime.scope();
+        let value = create(&scope);
+        Box::new(Self {
+            _scope: scope,
+            value,
+        })
+    }
+}
+
+/// A missing, newly inserted ancestor must never borrow a root's state.
+#[derive(Clone, Copy)]
+pub(crate) enum Parent {
+    Root,
+    Previous(NodeId),
+    New,
+}
+
+impl Parent {
+    pub(crate) fn of(id: Option<NodeId>) -> Self {
+        id.map_or(Self::Root, Self::Previous)
+    }
+    pub(crate) fn child<A: Copy + PartialEq, P>(
+        &self,
+        input: &mut Input<A, P>,
+        identity: Identity<A>,
+    ) -> Self {
+        let parent = match self {
+            Self::Root => None,
+            Self::Previous(id) => Some(*id),
+            Self::New => return Self::New,
+        };
+        input
+            .tree
+            .previous_child(parent, identity)
+            .map_or(Self::New, Self::Previous)
+    }
+    pub(crate) fn take<T: 'static, A, P>(self, input: &mut Input<A, P>) -> Option<Box<Mount<T>>> {
+        match self {
+            Self::Previous(id) => input.tree.take_state(id),
+            _ => None,
+        }
+    }
 }
 
 // Return the state and restore the parent even if the caller catches a
@@ -47,14 +96,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         let id = self
             .tree
             .visit(self.parent, Identity::Component(key, TypeId::of::<T>()));
-        let state = self.tree.take_state::<Mount<T>>(id).unwrap_or_else(|| {
-            let scope = self.graph.scope();
-            let value = create(&scope);
-            Box::new(Mount {
-                _scope: scope,
-                value,
-            })
-        });
+        let state = self
+            .tree
+            .take_state::<Mount<T>>(id)
+            .unwrap_or_else(|| Mount::new(&self.graph, create));
         let previous = self.parent.replace(id);
         (id, previous, state)
     }
@@ -98,6 +143,22 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+    pub(crate) fn mount_prepared<T: 'static, S>(
+        &mut self,
+        key: Key,
+        prepared: S,
+        show: impl FnOnce(&mut Self, &mut S),
+        release: impl FnOnce(S) -> Box<Mount<T>>,
+    ) {
+        let id = self.input.tree.visit(
+            self.input.parent,
+            Identity::Component(key, TypeId::of::<T>()),
+        );
+        let previous = self.input.parent.replace(id);
+        project_scoped(self, prepared, show, |ui, state| {
+            ui.input.end_mount(id, previous, release(state))
+        });
+    }
     // A declaration can close over new signals or borrowed model snapshots
     // on each full projection. Keep its parent identity, replacing just the
     // effect. A property-only frame never reaches this path.

@@ -94,6 +94,9 @@ pub struct Tree<A> {
     order: Vec<NodeId>,
     previous: Vec<NodeId>,
     keyed: HashMap<(Option<NodeId>, Key), NodeId>,
+    // Layout and projection walk implicit groups independently, in the
+    // same sibling order. Looking ahead must not consume an input node.
+    group_cursor: HashMap<(Option<NodeId>, Key), u32>,
     first_root: u32,
 }
 impl<A> Default for Tree<A> {
@@ -105,6 +108,7 @@ impl<A> Default for Tree<A> {
             previous: vec![],
             keyed: HashMap::new(),
             first_root: END,
+            group_cursor: HashMap::new(),
         }
     }
 }
@@ -157,6 +161,7 @@ impl<A> Tree<A> {
     }
     pub fn finish(&mut self) {
         self.first_root = END;
+        self.group_cursor.clear();
         for id in self.previous.drain(..).rev() {
             let slot = &mut self.slots[id.slot as usize];
             if let Some(entry) = slot.as_mut() {
@@ -200,6 +205,29 @@ impl<A> Tree<A> {
     }
 }
 impl<A: Copy + PartialEq> Tree<A> {
+    /// Look up a previous mount for layout without claiming it or changing
+    /// traversal order. Only projection commits the final set of children.
+    pub(crate) fn previous_child(
+        &mut self,
+        parent: Option<NodeId>,
+        identity: Identity<A>,
+    ) -> Option<NodeId> {
+        if let Identity::Group(key) = identity {
+            let first = *self.first_child(parent);
+            let next = self.group_cursor.entry((parent, key)).or_insert(first);
+            while *next != END {
+                let entry = self.slots[*next as usize].as_ref().unwrap();
+                *next = entry.next;
+                if !entry.used && entry.identity == identity {
+                    return Some(entry.id);
+                }
+            }
+            return None;
+        }
+        let id = *self.keyed.get(&(parent, identity.explicit_key()?))?;
+        let entry = self.entry(id)?;
+        (!entry.used && entry.identity == identity).then_some(id)
+    }
     // A needs only PartialEq. Stable order always takes the head, even when
     // keyed ancestors moved. A reorder scans just this parent's remaining
     // implicit siblings and consumes the first match, preserving occurrences.

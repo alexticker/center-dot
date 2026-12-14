@@ -7,6 +7,7 @@ publish = false
 description = "Declarative Windows UI runtime, layout, graphics, input and accessibility"
 
 [dependencies]
+ouroboros = "0.18"
 unicode-segmentation = "1.13.3"
 windows-core.workspace = true
 windows-numerics.workspace = true

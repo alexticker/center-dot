@@ -40,7 +40,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     {
         let (measured, built) = (MEASURES.get(), BUILDS.get());
         crate::style::with_text_scale(self.pal.text_scale, || {
-            if crate::element::live::update(self, fixed) {
+            if crate::element::live::update(self, fixed, scroll) {
                 return;
             }
             let root = view(self.context(scroll));

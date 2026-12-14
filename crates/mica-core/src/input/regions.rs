@@ -2,11 +2,117 @@
 //! coordinates include scrolling and nested transforms, never the paint tile.
 use super::{Input, Rect};
 use crate::{
-    Key, NodeId,
+    Key, NodeId, Ui,
     damage::{self, Damage, DamageSet, PaintRegion},
     motion::FrameQueue,
 };
+use std::collections::HashMap;
 use windows::Win32::Foundation::{HWND, RECT};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Dependency {
+    Field(Key),
+    Observer(NodeId),
+    Scroll { index: Option<usize>, offset: u64 },
+}
+
+/// Declarations can change geometry after the host has committed its paint
+/// clip. Remember the actual projected bounds until the next full projection.
+/// Property-only updates retain this map, just like the input targets.
+#[derive(Default)]
+pub(super) struct Dependencies {
+    previous: HashMap<Dependency, Damage>,
+    current: HashMap<Dependency, Damage>,
+    collecting: Option<Damage>,
+    follow_up: bool,
+}
+
+impl Dependencies {
+    pub(super) fn begin(&mut self) {
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+        self.collecting = None;
+        self.follow_up = false;
+    }
+
+    fn include(&mut self, damage: Damage) {
+        if let Some(parent) = &mut self.collecting {
+            parent.include(damage);
+        }
+    }
+
+    fn uncovered(&self, dirty: DamageSet, size: (i32, i32)) -> Damage {
+        let client = RECT {
+            right: size.0,
+            bottom: size.1,
+            ..Default::default()
+        };
+        if dirty.covers(client) {
+            return Damage::Empty;
+        }
+        let mut missing = Damage::Empty;
+        // Look in both directions for moves, newly inserted and removed
+        // content. Stable scopes never expand an unrelated paint request.
+        for (from, to) in [
+            (&self.previous, &self.current),
+            (&self.current, &self.previous),
+        ] {
+            for (source, damage) in from {
+                if Some(damage) == to.get(source) {
+                    continue;
+                }
+                let Some(areas) = damage.regions() else {
+                    return Damage::Full;
+                };
+                for &area in areas.clipped(size).rects() {
+                    if !dirty.covers(area) {
+                        missing.include(Damage::Area(area));
+                    }
+                }
+            }
+        }
+        missing
+    }
+}
+
+impl<A, P> Ui<'_, A, P> {
+    /// A subtree can paint outside its assigned slot. Accumulate all
+    /// projected slots in client pixels before restoring the parent scope.
+    pub(crate) fn project_dependency(
+        &mut self,
+        field: Option<Key>,
+        area: Rect,
+        project: impl FnOnce(&mut Self),
+    ) -> Damage {
+        let source = match field {
+            Some(key) => Dependency::Field(key),
+            None => Dependency::Observer(self.input.parent.expect("mounted observer")),
+        };
+        let initial = self.input.mapped_damage(area, self.scale);
+        let outer = self.input.dependencies.collecting.replace(initial);
+        project(self);
+        let client = self.input.client_pixels;
+        let scopes = &mut self.input.dependencies;
+        let bounds = std::mem::replace(&mut scopes.collecting, outer).unwrap();
+        scopes.include(bounds);
+        // An initially invisible subtree can move back into the client.
+        // Even without UIA it needs a paint event to discover that geometry.
+        let bounds = if let Some(size) = client
+            && let Some(areas) = bounds.regions()
+            && areas.clipped(size).rects().is_empty()
+        {
+            Damage::Area(RECT {
+                right: 1,
+                bottom: 1,
+                ..Default::default()
+            })
+        } else {
+            bounds
+        };
+        scopes.current.entry(source).or_default().include(bounds);
+        bounds
+    }
+}
 
 impl<A, P> Input<A, P> {
     fn mapped_damage(&self, area: Rect, scale: f32) -> Damage {
@@ -14,8 +120,27 @@ impl<A, P> Input<A, P> {
         Damage::area(vp.intersect(vp.map(area)), scale)
     }
 
-    pub(crate) fn track_region(&self, region: &PaintRegion, area: Rect, scale: f32) {
-        let damage = self.mapped_damage(area, scale);
+    pub(crate) fn project_area(&mut self, area: Rect) -> Damage {
+        let damage = self.mapped_damage(area, self.scale);
+        self.dependencies.include(damage);
+        damage
+    }
+
+    /// A partial frame can discover a changed scroll position after its
+    /// dirty clip has been selected. Retain the old and new viewports just
+    /// like any other moving subtree. The unscrolled position needs no entry.
+    pub(super) fn track_scroll(&mut self, index: Option<usize>, offset: f64, area: Rect) {
+        if offset > 0. {
+            let key = Dependency::Scroll {
+                index,
+                offset: offset.to_bits(),
+            };
+            let damage = self.mapped_damage(area, self.scale);
+            self.dependencies.current.insert(key, damage);
+        }
+    }
+
+    pub(crate) fn track_damage(&self, region: &PaintRegion, damage: Damage) {
         // A completely off-client rectangle does not schedule WM_PAINT.
         // UIA still needs a successful frame before publishing its new value.
         // Wake with the smallest valid region and replay its background.
@@ -96,17 +221,29 @@ impl<A, P> Input<A, P> {
         self.graph.wake(self.mapped_damage(area, self.scale));
     }
 
-    pub(crate) fn track_dependency(&mut self, key: Key, area: Rect) {
-        let damage = self.mapped_damage(area, self.scale);
-        self.dependencies.entry(key).or_default().include(damage);
+    pub(super) fn finish_dependencies(&mut self) {
+        if let (Some(clip), Some(size)) = (self.paint_clip, self.client_pixels) {
+            let missing = self.dependencies.uncovered(clip, size);
+            if missing != Damage::Empty {
+                self.dependencies.follow_up = true;
+                self.graph.wake(missing);
+            }
+        }
+    }
+
+    pub(crate) fn needs_follow_up(&self) -> bool {
+        self.dependencies.follow_up
     }
 
     /// Repaint all declared dependents in a single wake. Returns false if
     /// a key was missing from the last frame (e.g. during navigation).
     pub fn invalidate_keys(&self, keys: impl IntoIterator<Item = Key>) -> bool {
+        if let Some(scene) = &self.scene {
+            scene.invalidate();
+        }
         let mut damage = Damage::Empty;
         for key in keys {
-            let Some(region) = self.dependencies.get(&key) else {
+            let Some(region) = self.dependencies.current.get(&Dependency::Field(key)) else {
                 return false;
             };
             damage.include(*region);
@@ -139,8 +276,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub fn begin_offscreen_regions(&mut self, accessible: bool, dpi: u32, dirty: DamageSet) {
         if self.accessible == accessible
             && self.scale == dpi.max(1) as f32 / 96.
-            && let Some(column) = &self.column
-            && column.pending(dirty)
+            && !self.needs_follow_up()
+            && let Some(scene) = &self.scene
+            && scene.pending(dirty)
         {
             self.paint_clip = Some(dirty);
             self.stats = Default::default();
@@ -345,7 +483,7 @@ mod tests {
         let b = rt.signal(false);
         let bind = |source: crate::reactive::Signal<i32>, rect| {
             let region = PaintRegion::default();
-            input.track_region(&region, rect, 1.5);
+            input.track_damage(&region, input.mapped_damage(rect, 1.5));
             owner
                 .bind(move || source.get(), |_| {})
                 .in_region(region.clone());
@@ -362,7 +500,7 @@ mod tests {
             a.set(2);
         });
         input.push_viewport(-6., -12., rect_f(0., 0., 80., 40.));
-        input.track_region(&first, rect_f(10., 10., 10., 10.), 1.5);
+        input.track_damage(&first, input.mapped_damage(rect_f(10., 10., 10., 10.), 1.5));
         input.pop_viewport();
         a.set(3);
         rt.batch(|| {

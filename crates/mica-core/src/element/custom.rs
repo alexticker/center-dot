@@ -55,23 +55,6 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Control<'_, '_, A, P> {
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
-    /// Mount local state and effects for a component with a stable slot.
-    /// A new key or state type disposes its scope, including pending tasks.
-    /// The returned declaration can borrow the state until it is painted.
-    pub fn component<T: 'static>(
-        key: impl Into<crate::Key>,
-        create: impl FnOnce(&crate::reactive::Scope) -> T + 'a,
-        build: impl for<'b> FnOnce(&'b mut T) -> Element<'b, A, P> + 'a,
-    ) -> Self
-    where
-        A: 'static,
-        P: 'static,
-    {
-        let key = key.into();
-        Self::widget(move |ui, area| {
-            ui.retained(key, create, move |ui, state| build(state).present(ui, area))
-        })
-    }
     /// Both callbacks see the same state. Measure may run more than once.
     pub fn custom<T: 'a>(
         state: T,

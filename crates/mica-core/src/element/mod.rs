@@ -3,6 +3,7 @@
 //! takes place during construction or measurement.
 
 pub mod builders;
+mod component;
 pub mod custom;
 mod layout;
 pub(crate) mod live;
@@ -46,28 +47,14 @@ impl<A> ViewContext<A> {
     }
 }
 
-type Present<'a, A, P> = Box<dyn FnOnce(&mut Ui<'_, A, P>, Rect) + 'a>;
 type Measure<'a> = Box<dyn Fn(Constraints) -> Size + 'a>;
-type Arrange<'a, A, P> =
-    Box<dyn for<'b> Fn(Constraints, &[Element<'b, A, P>], layout::Pass) -> (Size, Vec<Rect>) + 'a>;
-
-enum Content<'a, A, P> {
-    Widget(Present<'a, A, P>),
-    Live(Box<live::Binding<A>>),
-    Column(Vec<live::Binding<A>>, f32),
-    Measured(Box<dyn layout::Measured<A, P> + 'a>),
-    Panel {
-        children: Vec<Element<'a, A, P>>,
-        arrange: Arrange<'a, A, P>,
-    },
-}
-
 /// A declarative subtree. Geometry belongs to the parent. Use `at` for an
 /// absolute slot, e.g. a graph overlay, and panels for adaptive layouts.
 #[must_use = "return the element or include it in a panel"]
 pub struct Element<'a, A, P = ()> {
     trace: crate::input::inspector::Measurement,
-    content: Content<'a, A, P>,
+    pending: std::cell::Cell<bool>,
+    node: Box<dyn layout::Node<A, P> + 'a>,
     key: Option<Key>,
     slot: Option<Rect>,
     measure: Option<Measure<'a>>,
@@ -77,19 +64,10 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// Declare a leaf with access to input and paint resources during projection.
     /// Use [Self::with_content] when its desired size depends on borrowed state.
     pub fn widget(present: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
-        Self {
-            trace: Default::default(),
-            content: {
-                crate::diagnostics::build();
-                Content::Widget(Box::new(present))
-            },
-            key: None,
-            slot: None,
-            measure: None,
-        }
+        Self::with_content((), |_, _| Size::default(), move |(), ui, r| present(ui, r))
     }
     pub fn empty() -> Self {
-        Self::widget(|_, _| {})
+        Self::overlay([])
     }
     pub fn key(mut self, key: impl Into<Key>) -> Self {
         self.key = Some(key.into());
@@ -119,38 +97,10 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         if let Some(measure) = &self.measure {
             return limits.constrain(measure(limits));
         }
-        match &self.content {
-            Content::Live(item) => item.measure(limits),
-            Content::Column(rows, gap) => live::measure(rows, *gap, limits),
-            Content::Widget(_) => limits.constrain(Size::default()),
-            Content::Measured(node) => limits.constrain(node.measure(limits)),
-            Content::Panel { children, arrange } => {
-                arrange(limits, children, layout::Pass::Measure).0
-            }
-        }
+        limits.constrain(self.node.measure(limits))
     }
     pub fn height_for(&self, width: f32) -> f32 {
         self.measure(Constraints::for_width(width)).height
-    }
-
-    fn slots(
-        area: Rect,
-        children: &[Self],
-        arrange: &Arrange<'a, A, P>,
-    ) -> impl Iterator<Item = Rect> + use<A, P> {
-        let size = Size::new(area.right - area.left, area.bottom - area.top);
-        let (_, slots) = arrange(
-            Constraints::new(size, size),
-            children,
-            layout::Pass::Arrange,
-        );
-        slots.into_iter().map(move |mut slot| {
-            slot.left += area.left;
-            slot.right += area.left;
-            slot.top += area.top;
-            slot.bottom += area.top;
-            slot
-        })
     }
 
     pub fn section(&self, key: Key, parent: Rect) -> Option<Rect> {
@@ -158,38 +108,50 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         if self.key == Some(key) {
             return Some(area);
         }
-        let Content::Panel { children, arrange } = &self.content else {
-            return None;
+        self.node.section(key, area)
+    }
+
+    /// Resolve local state before a custom host asks for intrinsic sizes.
+    /// Ordinary panels and decorators propagate this step automatically.
+    pub fn prepare(&self, ui: &mut Ui<'_, A, P>) {
+        if self.pending.get() {
+            let parent = crate::input::mount::Parent::of(ui.input.parent);
+            self.prepare_under(ui.input, parent);
+        }
+    }
+
+    fn prepare_under(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+        if !self.pending.replace(false) {
+            return;
+        }
+        let parent = match self.key {
+            Some(key) => parent.child(input, crate::runtime::Identity::Region(key)),
+            None => parent,
         };
-        children
-            .iter()
-            .zip(Self::slots(area, children, arrange))
-            .find_map(|(child, slot)| child.section(key, slot))
+        self.node.prepare(input, parent);
     }
 
     pub fn present(self, ui: &mut Ui<'_, A, P>, parent: Rect) {
+        self.prepare(ui);
         let area = self.slot.unwrap_or(parent);
         ui.input.stats.visited += 1;
-        let painted = ui.input.needs_paint(area) && !matches!(self.content, Content::Panel { .. });
+        let damage = ui.input.project_area(area);
+        let paint = self.node.paint();
+        if matches!(paint, layout::Paint::Immediate) {
+            ui.input.mark_immediate(damage);
+        }
+        let painted = ui
+            .input
+            .paint_clip
+            .is_none_or(|clip| damage.intersects(clip))
+            && !matches!(paint, layout::Paint::Children);
         if ui.input.inspector_enabled() {
             ui.input.trace_element(self.key, area, self.trace, painted);
         }
         if painted {
             ui.input.stats.painted += 1;
         }
-        let render = |ui: &mut Ui<'_, A, P>| match self.content {
-            Content::Live(item) => live::present(ui, area, vec![*item], 0., false, false),
-            Content::Column(rows, gap) => live::present(ui, area, rows, gap, false, true),
-            Content::Widget(show) => show(ui, area),
-            Content::Measured(node) => node.present(ui, area),
-            Content::Panel { children, arrange } => {
-                ui.input.stats.arranged += 1;
-                let slots = Self::slots(area, &children, &arrange);
-                for (child, slot) in children.into_iter().zip(slots) {
-                    child.present(ui, slot);
-                }
-            }
-        };
+        let render = |ui: &mut Ui<'_, A, P>| self.node.present(ui, area, damage);
         if let Some(key) = self.key {
             ui.keyed(key, render)
         } else {
@@ -206,20 +168,11 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             }
         })
     }
-    /// Project contents only if this owner still has an open layer.
-    pub fn layer(self, owner: crate::NodeId) -> Self {
-        self.decorate(move |child, ui, r| {
-            ui.layer(owner, |ui| child.present(ui, r));
-        })
-    }
-    pub fn selection_group(self, vertical: bool) -> Self {
-        self.decorate(move |child, ui, r| ui.selection_group(vertical, |ui| child.present(ui, r)))
-    }
     pub fn viewport(self, dx: f32, dy: f32, clip: Rect) -> Self {
-        self.decorate(move |child, ui, r| ui.viewport(dx, dy, clip, |ui| child.present(ui, r)))
+        self.scope(move |child, ui, r| ui.viewport(dx, dy, clip, |ui| child.present(ui, r)))
     }
     pub fn margins(self, left: f32, padding: f32) -> Self {
-        self.decorate(move |child, ui, r| {
+        self.scope(move |child, ui, r| {
             let old = (ui.left, ui.padding);
             (ui.left, ui.padding) = (left, padding);
             child.present(ui, r);
@@ -232,16 +185,15 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     pub fn invalidate_on(mut self, key: impl Into<Key>) -> Self {
         let key = key.into();
         let slot = self.slot.take();
-        let mut result = self.decorate(move |child, ui, area| {
-            ui.input.track_dependency(key, area);
-            child.present(ui, area)
+        let mut result = self.scope(move |child, ui, area| {
+            ui.project_dependency(Some(key), area, |ui| child.present(ui, area));
         });
         result.slot = slot;
         result
     }
     pub fn passive(self, id: A, name: impl Into<String>, kind: Kind) -> Self {
         let text = name.into();
-        self.decorate(move |child, ui, r| {
+        self.scope(move |child, ui, r| {
             child.present(ui, r);
             ui.input.passive(r, id, || (text, kind));
         })
@@ -289,17 +241,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             (self.width * self.scale).round() as i32,
             (self.height * self.scale).round() as i32,
         ));
-        layout::during_presentation(|| match root {
-            Element {
-                content: Content::Column(rows, gap),
-                key: None,
-                slot: None,
-                measure: None,
-                ..
-            } => live::present(self, area, rows, gap, true, true),
-            other => other.present(self, area),
-        });
+        self.input.scene = Some(live::Scene::new(self));
+        layout::during_presentation(|| root.present(self, area));
         self.finish(fixed);
+        live::Scene::commit(self);
     }
 }
 

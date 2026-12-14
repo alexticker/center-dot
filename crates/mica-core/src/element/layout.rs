@@ -23,19 +23,38 @@ pub(super) fn during_presentation(f: impl FnOnce()) {
     f();
 }
 
-// Keep the child and both operations together. Repeated measurement borrows
-// the child and presentation consumes it, with no shared ownership or clones.
-pub(super) trait Measured<A, P> {
-    fn measure(&self, limits: Constraints) -> Size;
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect);
+pub(super) enum Paint {
+    Immediate,
+    Retained,
+    Children,
 }
 
-struct Node<T, M, F> {
+// Every declaration follows this protocol, including panels and bindings.
+// Only presentation consumes it. Layout never registers input or draws.
+pub(super) trait Node<A, P> {
+    fn prepare(&self, _input: &mut crate::Input<A, P>, _parent: crate::input::mount::Parent) {}
+    fn paint(&self) -> Paint {
+        Paint::Immediate
+    }
+    fn can_measure_children(&self) -> bool {
+        true
+    }
+    fn arrange(&self, _limits: Constraints) -> Vec<Rect> {
+        Vec::new()
+    }
+    fn section(&self, _key: Key, _area: Rect) -> Option<Rect> {
+        None
+    }
+    fn measure(&self, limits: Constraints) -> Size;
+    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage);
+}
+
+struct Custom<T, M, F> {
     child: T,
     measure: M,
     present: F,
 }
-impl<A, P, T, M, F> Measured<A, P> for Node<T, M, F>
+impl<A, P, T, M, F> Node<A, P> for Custom<T, M, F>
 where
     M: Fn(&T, Constraints) -> Size,
     F: FnOnce(T, &mut Ui<'_, A, P>, Rect),
@@ -43,8 +62,146 @@ where
     fn measure(&self, limits: Constraints) -> Size {
         (self.measure)(&self.child, limits)
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect) {
+    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
         (self.present)(self.child, ui, area);
+    }
+}
+
+struct Panel<'a, A, P, F> {
+    children: Vec<Element<'a, A, P>>,
+    arrange: F,
+    cache: Cell<Option<LayoutCache>>,
+}
+
+struct LayoutCache {
+    limits: Constraints,
+    revision: u64,
+    size: Size,
+    slots: Vec<Rect>,
+}
+
+impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a, F> Panel<'a, A, P, F>
+where
+    F: for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>),
+{
+    fn layout(&self, limits: Constraints, pass: Pass) -> (Size, Vec<Rect>) {
+        if !PRESENTING.get() {
+            return (self.arrange)(limits, &self.children);
+        }
+        let revision = crate::draw::text_revision();
+        let (size, slots) = match self.cache.take() {
+            Some(cache) if (cache.limits, cache.revision) == (limits, revision) => {
+                (cache.size, cache.slots)
+            }
+            _ => (self.arrange)(limits, &self.children),
+        };
+        if matches!(pass, Pass::Measure) {
+            self.cache.set(Some(LayoutCache {
+                limits,
+                revision,
+                size,
+                slots,
+            }));
+            (size, Vec::new())
+        } else {
+            (size, slots)
+        }
+    }
+    fn slots(&self, area: Rect) -> impl Iterator<Item = Rect> + use<A, P, F> {
+        let size = Size::new(area.right - area.left, area.bottom - area.top);
+        self.arrange(Constraints::tight(size))
+            .into_iter()
+            .map(move |mut rect| {
+                rect.left += area.left;
+                rect.right += area.left;
+                rect.top += area.top;
+                rect.bottom += area.top;
+                rect
+            })
+    }
+}
+
+impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a, F> Node<A, P> for Panel<'a, A, P, F>
+where
+    F: for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>),
+{
+    fn paint(&self) -> Paint {
+        Paint::Children
+    }
+    fn prepare(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+        for child in &self.children {
+            child.prepare_under(input, parent);
+        }
+    }
+    fn measure(&self, limits: Constraints) -> Size {
+        self.layout(limits, Pass::Measure).0
+    }
+    fn arrange(&self, limits: Constraints) -> Vec<Rect> {
+        self.layout(limits, Pass::Arrange).1
+    }
+    fn section(&self, key: Key, area: Rect) -> Option<Rect> {
+        self.children
+            .iter()
+            .zip(self.slots(area))
+            .find_map(|(child, slot)| child.section(key, slot))
+    }
+    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
+        ui.input.stats.arranged += 1;
+        let slots = self.slots(area);
+        for (child, slot) in self.children.into_iter().zip(slots) {
+            child.present(ui, slot);
+        }
+    }
+}
+
+// A decorator retains its child structurally, including its intrinsic
+// measurement, keyed descendants and component preparation.
+struct Wrapper<'a, A, P, M, L, F> {
+    child: Element<'a, A, P>,
+    measure: M,
+    locate: L,
+    present: F,
+    kind: WrapperKind,
+}
+
+enum WrapperKind {
+    Immediate,
+    Scope,
+    Selection,
+    Layer,
+}
+impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a, M, L, F> Node<A, P>
+    for Wrapper<'a, A, P, M, L, F>
+where
+    M: Fn(&Element<'a, A, P>, Constraints) -> Size,
+    L: Fn(&Element<'a, A, P>, Key, Rect) -> Option<Rect>,
+    F: FnOnce(Element<'a, A, P>, &mut Ui<'_, A, P>, Rect),
+{
+    fn paint(&self) -> Paint {
+        if matches!(self.kind, WrapperKind::Immediate) {
+            Paint::Immediate
+        } else {
+            Paint::Children
+        }
+    }
+    fn prepare(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+        let parent = match self.kind {
+            WrapperKind::Selection => {
+                parent.child(input, crate::runtime::Identity::Group("selection".into()))
+            }
+            WrapperKind::Layer => return, // The live owner supplies the parent when the layer opens.
+            _ => parent,
+        };
+        self.child.prepare_under(input, parent);
+    }
+    fn section(&self, key: Key, area: Rect) -> Option<Rect> {
+        (self.locate)(&self.child, key, area)
+    }
+    fn measure(&self, limits: Constraints) -> Size {
+        (self.measure)(&self.child, limits)
+    }
+    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
+        (self.present)(self.child, ui, area)
     }
 }
 
@@ -52,9 +209,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     // A panel or a measured wrapper may recursively measure another row.
     // Simple leaves can report both dimensions in one pass.
     pub(crate) fn can_measure_children(&self) -> bool {
-        self.slot.is_none()
-            && self.measure.is_none()
-            && matches!(self.content, Content::Panel { .. } | Content::Measured(_))
+        self.slot.is_none() && self.measure.is_none() && self.node.can_measure_children()
     }
 
     pub fn with_content<T: 'a>(
@@ -62,33 +217,107 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         measure: impl Fn(&T, Constraints) -> Size + 'a,
         present: impl FnOnce(T, &mut Ui<'_, A, P>, Rect) + 'a,
     ) -> Self {
+        Self::node(
+            Custom {
+                child,
+                measure,
+                present,
+            },
+            false,
+        )
+    }
+
+    pub(super) fn node(node: impl Node<A, P> + 'a, pending: bool) -> Self {
+        crate::diagnostics::build();
         Self {
             trace: Default::default(),
-            content: {
-                crate::diagnostics::build();
-                Content::Measured(Box::new(Node {
-                    child,
-                    measure,
-                    present,
-                }))
-            },
+            pending: Cell::new(pending),
+            node: Box::new(node),
             key: None,
             slot: None,
             measure: None,
         }
     }
 
+    /// Wrap a child with custom measurement and section lookup. Set
+    /// `immediate` when this wrapper also draws its own background or content.
+    pub fn wrap_child(
+        self,
+        measure: impl Fn(&Self, Constraints) -> Size + 'a,
+        locate: impl Fn(&Self, Key, Rect) -> Option<Rect> + 'a,
+        present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a,
+        immediate: bool,
+    ) -> Self {
+        self.wrap_in(
+            measure,
+            locate,
+            present,
+            if immediate {
+                WrapperKind::Immediate
+            } else {
+                WrapperKind::Scope
+            },
+        )
+    }
+
+    fn wrap_in(
+        self,
+        measure: impl Fn(&Self, Constraints) -> Size + 'a,
+        locate: impl Fn(&Self, Key, Rect) -> Option<Rect> + 'a,
+        present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a,
+        kind: WrapperKind,
+    ) -> Self {
+        let pending = self.pending.get() || matches!(kind, WrapperKind::Selection);
+        Self::node(
+            Wrapper {
+                child: self,
+                measure,
+                locate,
+                present,
+                kind,
+            },
+            pending,
+        )
+    }
+
+    /// A layer does not occupy its owner's layout or mount when closed.
+    pub fn layer(self, owner: crate::NodeId) -> Self {
+        self.wrap_in(
+            |_, _| Size::default(),
+            |_, _, _| None,
+            move |child, ui, r| {
+                ui.layer(owner, |ui| child.present(ui, r));
+            },
+            WrapperKind::Layer,
+        )
+    }
+
+    pub fn selection_group(self, vertical: bool) -> Self {
+        self.wrap_in(
+            Self::measure,
+            Self::section,
+            move |child, ui, r| ui.selection_group(vertical, |ui| child.present(ui, r)),
+            WrapperKind::Selection,
+        )
+    }
+
+    /// A wrapper that adds its own paint commands.
     pub fn decorate(self, present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a) -> Self {
-        Self::with_content(self, Self::measure, present)
+        self.wrap_child(Self::measure, Self::section, present, true)
+    }
+
+    /// A layout or input scope with no additional drawing. If the scope
+    /// paints chrome, declare that coverage with WindowRuntime::immediate_paint.
+    pub fn scope(self, present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a) -> Self {
+        self.wrap_child(Self::measure, Self::section, present, false)
     }
 
     /// Children share one rectangle from background to foreground. Its
     /// desired size includes the furthest edge of each absolute slot.
     pub fn overlay(children: impl IntoIterator<Item = Self>) -> Self {
-        Self::with_content(
-            children.into_iter().collect::<Vec<_>>(),
-            |nodes, limits| {
-                let mut size = limits.min_size();
+        Self::panel(children.into_iter().collect(), |limits, nodes| {
+            let mut size = limits.min_size();
+            if size != limits.max_size() {
                 for child in nodes {
                     let desired = match child.slot {
                         Some(slot) => limits.constrain(Size::new(slot.right, slot.bottom)),
@@ -97,55 +326,24 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                     size.width = size.width.max(desired.width);
                     size.height = size.height.max(desired.height);
                 }
-                size
-            },
-            |children, ui, r| {
-                for child in children {
-                    child.present(ui, r)
-                }
-            },
-        )
+            }
+            (size, vec![size.at(0., 0.); nodes.len()])
+        })
     }
 
     pub(super) fn panel(
         children: Vec<Self>,
         arrange: impl for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>) + 'a,
     ) -> Self {
-        Self {
-            trace: Default::default(),
-            content: {
-                crate::diagnostics::build();
-                // The same immutable declaration is often measured multiple
-                // times by ancestors, then arranged at exactly those limits.
-                // Retain only its most recent answer and move the slot buffer
-                // out at arrangement. External height_for calls stay live.
-                let cache = Cell::new(None);
-                Content::Panel {
-                    children,
-                    arrange: Box::new(move |limits, children, pass| {
-                        if !PRESENTING.get() {
-                            return arrange(limits, children);
-                        }
-                        let key = (limits, crate::draw::text_revision());
-                        let result = match cache.take() {
-                            Some((old, result)) if old == key => result,
-                            _ => arrange(limits, children),
-                        };
-                        match pass {
-                            Pass::Measure => {
-                                let size = result.0;
-                                cache.set(Some((key, result)));
-                                (size, Vec::new())
-                            }
-                            Pass::Arrange => result,
-                        }
-                    }),
-                }
+        let pending = children.iter().any(|child| child.pending.get());
+        Self::node(
+            Panel {
+                children,
+                arrange,
+                cache: Cell::new(None),
             },
-            measure: None,
-            slot: None,
-            key: None,
-        }
+            pending,
+        )
     }
 
     /// Measure columns before wrapping content, including spanning cells.
@@ -189,30 +387,6 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// scrollbar and the child offsets, including conditionally present rows.
     pub fn stack(gap: f32, items: impl IntoIterator<Item = Self>) -> Self {
         let items: Vec<_> = items.into_iter().collect();
-        if !items.is_empty()
-            && items.iter().all(|i| {
-                matches!(i.content, Content::Live(_))
-                    && i.slot.is_none()
-                    && i.measure.is_none()
-                    && i.key.is_none()
-            })
-        {
-            crate::diagnostics::build();
-            let rows = items
-                .into_iter()
-                .map(|item| match item.content {
-                    Content::Live(row) => *row,
-                    _ => unreachable!(),
-                })
-                .collect();
-            return Self {
-                content: Content::Column(rows, gap.max(0.)),
-                measure: None,
-                key: None,
-                slot: None,
-                trace: Default::default(),
-            };
-        }
         Self::panel(items, move |c, nodes| {
             let mut size = Size::default();
             let max = c.max_size();
@@ -275,10 +449,7 @@ mod tests {
     type Item<'a> = Element<'a, u8>;
 
     fn slots(item: &Item<'_>, limits: Constraints) -> Vec<Rect> {
-        let Content::Panel { children, arrange } = &item.content else {
-            panic!("expected a panel");
-        };
-        arrange(limits, children, Pass::Arrange).1
+        item.node.arrange(limits)
     }
 
     #[test]

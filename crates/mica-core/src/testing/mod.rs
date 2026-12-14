@@ -194,6 +194,18 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         ));
     }
     pub fn refresh(&mut self) -> bool {
+        let painted = self.paint_pending();
+        if painted && self.input.needs_follow_up() {
+            // An overflow moved beyond the old paint clip. Consume the same
+            // supplemental invalidation a window would receive via WM_PAINT.
+            let first = self.last;
+            if self.paint_pending() {
+                self.last.extend(first);
+            }
+        }
+        painted
+    }
+    fn paint_pending(&mut self) -> bool {
         let Some(damage) = self.pending.take() else {
             return false;
         };

@@ -20,6 +20,13 @@ impl Size {
     pub fn at(self, x: f32, y: f32) -> Rect {
         rect_f(x, y, self.width, self.height)
     }
+
+    /// A projection requires a nonempty slot large enough for both axes.
+    pub fn fits_in(self, area: Rect) -> bool {
+        let width = area.right - area.left;
+        let height = area.bottom - area.top;
+        width > 0. && height > 0. && width >= self.width && height >= self.height
+    }
 }
 
 /// Inclusive bounds supplied by a parent. Infinite maxima allow intrinsic

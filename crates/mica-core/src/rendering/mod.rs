@@ -67,6 +67,14 @@ pub trait Interaction {
 pub trait Retained: Clone + PartialEq + 'static {
     type Visual: 'static;
 
+    /// Smallest slot in which the control can be presented. Below this size
+    /// it has no visual, input target or automation node. This is independent
+    /// of scrolling, which can clip an otherwise valid control.
+    const MIN_SIZE: Size = Size {
+        width: 0.,
+        height: 0.,
+    };
+
     /// Preferred size in DIPs. The engine enforces the constraints.
     fn measure(&self, limits: Constraints) -> Size;
 
