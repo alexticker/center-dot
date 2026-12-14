@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     ButtonContent, CommandItem, NavItem, ToggleLabels,
     collections::{GridViewport, ListItem, TreeItem},
+    controls::toggle::{SwitchTarget, switch},
     draw::*,
     feedback::{Badge, InfoBar, Progress},
     navigation::Tab,
@@ -25,7 +26,6 @@ use crate::{
     controls::extensions::SegmentsControls, controls::extensions::SelectionControls,
     controls::extensions::SelectorControls, controls::extensions::TabsControls,
     controls::extensions::TextControls, controls::extensions::ThumbnailControls,
-    controls::extensions::ToggleControls,
 };
 use std::borrow::Cow;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Color;
@@ -189,18 +189,14 @@ pub fn toggle<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     state: (&'a str, bool),
     labels: ToggleLabels<'a>,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, r| ui.toggle((r.right, (r.top + r.bottom) * 0.5), id, state, labels))
-        .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
+    switch(SwitchTarget::Compact, id, state, labels)
 }
 pub fn toggle_button<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     id: A,
     state: (&'a str, bool),
     labels: ToggleLabels<'a>,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, r| {
-        ui.toggle_button((r.right, (r.top + r.bottom) * 0.5), id, state, labels)
-    })
-    .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
+    switch(SwitchTarget::Command, id, state, labels)
 }
 pub fn slider<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     slider: Slider<'a, A>,

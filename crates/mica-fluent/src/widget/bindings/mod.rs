@@ -238,6 +238,8 @@ struct Switch<const ROW: bool> {
 }
 impl<const ROW: bool> Retained for Switch<ROW> {
     type Visual = ToggleState;
+    const MIN_SIZE: Size = crate::controls::toggle::TRACK_SIZE;
+
     fn measure(&self, _: Constraints) -> Size {
         if !ROW {
             return Size::new(crate::style::toggle_width(), control_height());

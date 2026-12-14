@@ -313,7 +313,7 @@ impl<'a, F: FnMut() -> i32 + 'static> SliderBuilder<'a, Binding<F>> {
     }
 }
 
-/// A standalone switch. Its entire allocated rectangle accepts input.
+/// A standalone switch. Its entire slot accepts input when the track fits.
 /// The accessible name is not drawn next to the on/off label.
 pub fn toggle_switch<'a>() -> ToggleSwitchBuilder<'a, bool> {
     ToggleSwitchBuilder {
@@ -359,18 +359,12 @@ impl<'a> ToggleSwitchBuilder<'a, bool> {
         self,
         action: A,
     ) -> Element<'a, A, P> {
-        Element::custom(
-            self,
-            |_, _| Size::new(style::toggle_width(), style::control_height()),
-            move |switch, control| {
-                let state = control.toggle(action, switch.name, switch.checked);
-                let label = if switch.checked {
-                    switch.labels.on
-                } else {
-                    switch.labels.off
-                };
-                control.paint(|s, r| crate::controls::toggle::paint_switch(s, r, label, state));
-            },
+        use crate::controls::toggle::{SwitchTarget, switch};
+        switch(
+            SwitchTarget::Fill,
+            action,
+            (self.name, self.checked),
+            self.labels,
         )
     }
 }

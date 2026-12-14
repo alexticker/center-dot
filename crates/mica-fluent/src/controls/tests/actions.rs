@@ -3,7 +3,6 @@ use crate::{
     controls::extensions::ButtonsControls, controls::extensions::CommandsControls,
     controls::extensions::RowsControls, controls::extensions::SegmentsControls,
     controls::extensions::SelectionControls, controls::extensions::SettingsControls,
-    controls::extensions::ToggleControls,
 };
 
 #[test]
@@ -380,7 +379,7 @@ fn compact_controls_keep_localized_switch_names_and_segment_boundaries() {
     let mut pal = crate::theme::standard(true, rgb(0xfabe13));
     pal.high_contrast = true;
     let frame = paint_with(&mut input, &pal, |ui| {
-        ui.toggle((112., 32.), 1, ("播放", false), LABELS);
+        crate::widget::toggle(1, ("播放", false), LABELS).present(ui, rect_f(30., 16., 82., 32.));
         crate::widget::toggle_button(2, ("暂停", true), LABELS)
             .present(ui, rect_f(174., 16., 82., 32.));
         crate::widget::segmented(88., [("Left", 3), ("Center", 4), ("Right", 5)], 4)

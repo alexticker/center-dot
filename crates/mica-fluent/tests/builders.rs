@@ -3,6 +3,39 @@
 use mica_fluent::{prelude::*, testing::TestApp, uia::Kind};
 
 #[test]
+fn switches_share_one_minimum_size_for_paint_hit_testing_and_semantics() {
+    const LABELS: mica_fluent::ToggleLabels<'static> = mica_fluent::ToggleLabels {
+        on: "On",
+        off: "Off",
+    };
+    for kind in 0..5 {
+        let mut app = TestApp::<u8>::new(40., 20., move |_| match kind {
+            0 => toggle_switch().checked(true).on_change(1),
+            1 => toggle_switch().checked(bind("power", || true)).on_change(1),
+            2 => widget::toggle_value("power", 1, "Power", LABELS, || true),
+            3 => widget::toggle(1, ("Power", true), LABELS),
+            _ => widget::toggle_button(1, ("Power", true), LABELS),
+        });
+        let original = app.tab().expect("minimum switch fits");
+        assert_eq!(app.click(16., 10.), Some(1));
+        for (width, height) in [(30., 32.), (64., 19.)] {
+            app.resize(width, height);
+            let mut empty = TestApp::<u8>::new(width, height, |_| Element::empty());
+            let snapshot = app.snapshot(|id| id.to_string());
+            assert_eq!(snapshot.pixels, empty.snapshot(|id| id.to_string()).pixels);
+            assert!(snapshot.nodes.is_empty());
+            assert_eq!(app.focused_node(), None);
+            assert_eq!(app.tab(), None);
+            assert_eq!(app.click(16., 10.), None);
+        }
+        app.resize(40., 20.);
+        let restored = app.tab().expect("switch returns when space allows");
+        assert_ne!(restored, original);
+        assert_eq!(app.click(16., 10.), Some(1));
+    }
+}
+
+#[test]
 fn centered_settings_cards_arrange_at_the_width_used_for_measuring() {
     let mut app = TestApp::new(400., 360., |_| {
         column()

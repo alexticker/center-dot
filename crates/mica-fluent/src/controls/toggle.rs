@@ -1,13 +1,20 @@
 //! Switches use the same bounds for drawing, keyboard input and automation.
 use crate::paint::FluentPaint;
 use crate::{
-    Input, Surface, Ui,
+    Element, Input, Surface,
     draw::*,
+    layout::Size,
     primitives::ToggleState,
     tokens::{BODY, TOGGLE_HEIGHT, TOGGLE_LABEL_GAP, TOGGLE_WIDTH},
     uia::Kind,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+
+pub(crate) const TRACK_SIZE: Size = Size {
+    width: TOGGLE_WIDTH,
+    height: TOGGLE_HEIGHT,
+};
+
 #[derive(Clone, Copy)]
 pub struct ToggleLabels<'a> {
     pub on: &'a str,
@@ -32,9 +39,6 @@ pub(crate) fn paint_switch(
     state: ToggleState,
 ) {
     let width = area.right - area.left;
-    if width < TOGGLE_WIDTH || area.bottom - area.top < TOGGLE_HEIGHT {
-        return;
-    }
     let track = toggle_track(area.right, (area.top + area.bottom) * 0.5);
     let label = if width >= crate::style::toggle_width() {
         label
@@ -78,7 +82,7 @@ impl TogglePaint for Surface<'_> {
     /// The entire row belongs to one input target. On narrow rows the switch
     /// takes priority over the optional state label.
     fn paint_toggle_row(&self, area: D2D_RECT_F, name: &str, value: &str, state: ToggleState) {
-        if area.right - area.left < TOGGLE_WIDTH || area.bottom - area.top < TOGGLE_HEIGHT {
+        if !TRACK_SIZE.fits_in(area) {
             return;
         }
         let (text, track, show_value) = row_parts(area, !value.is_empty());
@@ -124,57 +128,43 @@ fn toggle_hit(right: f32, cy: f32) -> D2D_RECT_F {
     rect_f(right - width, cy - height * 0.5, width + 4., height)
 }
 
-pub(crate) trait ToggleControls<A, P>: Sized {
-    fn toggle(
-        &mut self,
-        anchor: (f32, f32),
-        action: A,
-        state: (&str, bool),
-        labels: ToggleLabels<'_>,
-    );
-    fn toggle_button(
-        &mut self,
-        anchor: (f32, f32),
-        action: A,
-        name: (&str, bool),
-        labels: ToggleLabels<'_>,
-    );
+pub(crate) enum SwitchTarget {
+    Fill,
+    Compact,
+    Command,
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ToggleControls<A, P> for Ui<'_, A, P> {
-    fn toggle(
-        &mut self,
-        anchor: (f32, f32),
-        action: A,
-        state: (&str, bool),
-        labels: ToggleLabels<'_>,
-    ) {
-        let (name, checked) = state;
-        self.surface().toggle(
-            self.input,
-            anchor,
-            action,
-            checked,
-            (name, Kind::Toggle(checked)),
-            labels,
-        );
-    }
-    /// A switch exposed as a command button supporting both Invoke and Toggle.
-    fn toggle_button(
-        &mut self,
-        anchor: (f32, f32),
-        action: A,
-        (name, checked): (&str, bool),
-        labels: ToggleLabels<'_>,
-    ) {
-        self.surface().toggle(
-            self.input,
-            anchor,
-            action,
-            checked,
-            (name, Kind::ToggleButton(checked)),
-            labels,
-        );
-    }
+
+/// Resolve a single slot for hit testing, automation, focus and paint. A
+/// compact switch accepts only its trailing content, even in a wide row.
+pub(crate) fn switch<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    target: SwitchTarget,
+    action: A,
+    (name, checked): (&'a str, bool),
+    labels: ToggleLabels<'a>,
+) -> Element<'a, A, P> {
+    Element::widget(move |ui, mut area| {
+        if !TRACK_SIZE.fits_in(area) {
+            return;
+        }
+        if !matches!(target, SwitchTarget::Fill) {
+            let hit = toggle_hit(area.right, (area.top + area.bottom) * 0.5);
+            area.left = area.left.max(hit.left);
+            area.top = area.top.max(hit.top);
+            area.bottom = area.bottom.min(hit.bottom);
+        }
+        let state = ui.input.toggle_base(area, action, checked, || {
+            let kind = match target {
+                SwitchTarget::Command => Kind::ToggleButton(checked),
+                _ => Kind::Toggle(checked),
+            };
+            (name.into(), kind)
+        });
+        if ui.input.needs_paint(area) {
+            let label = if checked { labels.on } else { labels.off };
+            paint_switch(ui.surface(), area, label, state);
+        }
+    })
+    .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
 }
 #[cfg(test)]
 mod tests {

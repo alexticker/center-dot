@@ -53,5 +53,4 @@ pub(crate) mod extensions {
     pub(crate) use crate::controls::settings::rows::RowsControls;
     pub(crate) use crate::controls::settings::segments::SegmentsControls;
     pub(crate) use crate::controls::text::TextControls;
-    pub(crate) use crate::controls::toggle::ToggleControls;
 }
