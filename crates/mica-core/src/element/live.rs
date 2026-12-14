@@ -83,6 +83,7 @@ enum Layout {
     Fixed,
     One(Measurement),
     Multiple(Vec<Measurement>),
+    Reflow,
 }
 
 #[derive(Clone, Copy)]
@@ -93,8 +94,12 @@ struct Measurement {
 }
 
 impl Layout {
+    // Leave room for width and height probes during both measure and
+    // arrange. Custom panels can try arbitrarily many candidate widths.
+    const MAX_QUERIES: usize = 4;
+
     fn track(&mut self, limits: Constraints, size: Size) {
-        if limits.min_size() == limits.max_size() {
+        if matches!(self, Self::Reflow) || limits.min_size() == limits.max_size() {
             return;
         }
         let scale = crate::style::text_scale();
@@ -111,8 +116,11 @@ impl Layout {
             Self::Multiple(queries) => {
                 if let Some(old) = queries.iter_mut().find(|m| same(m)) {
                     *old = query;
-                } else {
+                } else if queries.len() < Self::MAX_QUERIES {
                     queries.push(query);
+                } else {
+                    // Never drop a dependency and then reuse stale geometry.
+                    *self = Self::Reflow;
                 }
             }
             _ => *self = Self::One(query),
@@ -130,6 +138,7 @@ impl Layout {
             Self::Fixed => false,
             Self::One(m) => changed(m),
             Self::Multiple(queries) => queries.iter().any(changed),
+            Self::Reflow => true,
         }
     }
 }
@@ -423,4 +432,27 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
     ui.input.column = Some(column);
     ui.focus_ring(fixed);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_width_probes_share_slots_and_many_distinct_widths_force_reflow() {
+        use crate::rendering::tests::Label;
+        let mut layout = Layout::default();
+        let label = Label("same measurement".into());
+        for i in 0..1000 {
+            let width = 80. + (i % 2) as f32;
+            let limits = Constraints::for_width(width);
+            layout.track(limits, Size::new(width, 24.));
+        }
+        assert!(matches!(&layout, Layout::Multiple(queries) if queries.len() == 2));
+        for i in 1..=1000 {
+            let limits = Constraints::for_width(i as f32);
+            layout.track(limits, Size::new(i as f32, 24.));
+        }
+        assert!(matches!(layout, Layout::Reflow));
+        assert!(layout.changed(&label, &Label("new text".into())));
+    }
 }
