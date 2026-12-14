@@ -1,6 +1,6 @@
 //! Fluent painting for primitives. These methods never register controls.
-//! The convenience methods on [crate::Ui] combine both steps.
-pub use crate::{Surface, Ui};
+//! [crate::Element] combines drawing with input and accessibility.
+pub use crate::Surface;
 use crate::{
     draw::{draw_fluent_button, draw_fluent_slider, draw_fluent_toggle_animated},
     primitives::{ButtonState, SliderState, ToggleState},

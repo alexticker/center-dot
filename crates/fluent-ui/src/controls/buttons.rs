@@ -54,13 +54,6 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         }
     }
 
-    pub fn shortcut_buttons(&mut self, y: f32, buttons: ShortcutButtons<'_, A>) {
-        let width = (self.card_width() - 178.).clamp(0., 336.);
-        self.shortcut_buttons_in(
-            rect_f(self.right() - 16. - width, y + 12., width, 32.),
-            buttons,
-        );
-    }
     pub fn shortcut_buttons_in(&mut self, r: D2D_RECT_F, buttons: ShortcutButtons<'_, A>) {
         use crate::layout::{Track, row};
         let measured = |text: &str| {

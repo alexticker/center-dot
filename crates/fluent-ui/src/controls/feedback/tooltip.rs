@@ -139,7 +139,7 @@ impl<A: Copy + PartialEq> ToolTip<A> {
 
     /// Returns milliseconds until a delayed pointer hint is due. Keyboard
     /// focus shows the hint immediately. Stop the timer on None.
-    pub fn paint<'a, P: Copy + PartialEq>(
+    pub(crate) fn paint<'a, P: Copy + PartialEq>(
         &mut self,
         ui: &Ui<'_, A, P>,
         fixed: impl Fn(A) -> bool,

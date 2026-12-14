@@ -46,7 +46,7 @@ pub fn rgb(c: u32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
     crate::theme::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 1.)
 }
 /// A single paint pass. Coordinates are in device-independent pixels.
-pub struct Ui<'a, A, P> {
+pub(crate) struct Ui<'a, A, P> {
     pub rt: &'a ID2D1DCRenderTarget,
     pub dw: &'a IDWriteFactory,
     pub pal: &'a ThemePalette,

@@ -1,27 +1,56 @@
-//! Windows controls with a retained tree, reactive bindings and Direct2D painting.
+//! Windows controls for Rust with Direct2D, DirectWrite and native UI Automation.
 //!
-//! Keep one [WindowRuntime] per window. Call [WindowRuntime::begin_frame],
-//! project existing controls or [Ui::mount] a [rendering::View], then call
-//! [Ui::finish] before [WindowRuntime::publish]. Use [Key] for stable siblings
-//! and [NodeId] for focus. Application actions can be shared across controls.
-//! [primitives] handle input and semantics. [Surface] provides Fluent visuals.
-//! [testing::TestApp] drives a scene with the same input path without a window.
+//! Implement [window::Application] and return the window's [Element] tree from
+//! [window::Application::view]. Panels measure children in DIPs. The runtime
+//! handles drawing, focus, hit testing and accessibility. Application state
+//! changes in [window::Application::event].
 //!
-//! ```
-//! use fluent_ui::{SettingsCard, ToggleLabels, Ui};
+//! ```no_run
+//! use fluent_ui::{
+//!     Element, ViewContext, layout::Track,
+//!     window::{self, Application, Context, Event},
+//! };
 //!
-//! #[derive(Clone, Copy, PartialEq)]
-//! enum Command { Notifications }
+//! #[derive(Clone, Copy, Debug, PartialEq)]
+//! enum Action { Add }
 //!
-//! fn paint(ui: &mut Ui<'_, Command, u8>, enabled: bool) {
-//!     let row = SettingsCard::new("\u{EA8F}", "Notifications")
-//!         .toggle(Command::Notifications, enabled);
-//!     ui.toggle_row(12., row, ToggleLabels { on: "On", off: "Off" });
+//! #[derive(Default)]
+//! struct Counter(u32);
+//!
+//! impl Application for Counter {
+//!     type Action = Action;
+//!     type Page = ();
+//!     const TITLE: &'static str = "Counter";
+//!
+//!     fn view(&mut self, env: ViewContext<Action>) -> Element<'_, Action> {
+//!         let count = Element::label(format!("Clicks {}", self.0), 20., env.pal.text_primary);
+//!         let add = Element::button("Add one", Action::Add, true);
+//!         Element::column(12., [
+//!             (Track::content(), count),
+//!             (Track::content(), add),
+//!         ]).inset([24.; 4])
+//!     }
+//!
+//!     fn event(&mut self, _: &mut Context<Self>, event: Event<Action>) -> bool {
+//!         if let Event::Activate(Action::Add) = event {
+//!             self.0 = self.0.saturating_add(1);
+//!             return true;
+//!         }
+//!         false
+//!     }
+//! }
+//!
+//! fn main() {
+//!     window::run(Counter::default()).expect("Window creation failed");
 //! }
 //! ```
 //!
-//! Modules expose controls by purpose. [window] is optional. For a custom
-//! message loop, integrate [Input], [draw] and [uia] directly.
+//! Use [Element::key] for siblings that can move. [Element::observe] binds
+//! a subtree to a value in a fixed slot. [Element::bound] mounts a
+//! [rendering::View] once per key. If changing content should move siblings,
+//! place a model-owned [rendering::Scene] in [Element::scene].
+//! [testing::TestApp] exercises these bindings and their input behavior
+//! without a window. See [window::run_many] for multiple top-level windows.
 pub mod accessibility;
 mod controls;
 pub mod core;
@@ -45,7 +74,8 @@ pub use element::Frame;
 pub use foundation::{layout, motion, theme, tokens};
 pub use input::{Hit, Input, Pointer, WindowRuntime};
 pub use platform::{dialog, ime, popup, uia, window};
-pub use ui::{Surface, Ui, rgb};
+pub(crate) use ui::Ui;
+pub use ui::{Surface, rgb};
 
 pub use controls::collections::ListItem;
 pub use controls::color::picker;

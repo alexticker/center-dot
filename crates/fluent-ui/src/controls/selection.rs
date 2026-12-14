@@ -9,10 +9,6 @@ use crate::{
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
-    /// The glyph occupies 20 DIPs centred inside a recommended 32-DIP row.
-    pub fn checkbox(&mut self, area: Rect, label: &str, id: A, checked: bool) {
-        self.checkbox_state(area, label, id, Some(checked));
-    }
     /// A mixed state (None) is useful for a "select all" parent checkbox.
     pub fn checkbox_state(&mut self, area: Rect, label: &str, id: A, checked: Option<bool>) {
         let state = self

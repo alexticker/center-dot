@@ -1,9 +1,5 @@
 //! Fixed-pitch compact rows and groups. Use SettingsCard for adaptive content.
-use crate::{
-    ToggleLabels, Ui,
-    draw::*,
-    settings::{SettingsCard, ToggleCard},
-};
+use crate::{ToggleLabels, Ui, draw::*, settings::ToggleCard};
 
 pub const ROW: f32 = 56.;
 pub const DETAIL: f32 = 46.;
@@ -31,11 +27,6 @@ impl SettingsGroup {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
-    pub fn row(&self, y: f32, icon: &str, name: &str) {
-        SettingsCard::new(icon, name)
-            .compact()
-            .draw(self.surface(), self.card_bounds(y));
-    }
     pub fn group(&self, group: SettingsGroup) {
         let height = group.bottom() - group.top;
         if !self

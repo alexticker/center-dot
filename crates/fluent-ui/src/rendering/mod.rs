@@ -214,7 +214,7 @@ impl<A> Scene<A> {
 }
 
 impl<A: Copy + PartialEq> Scene<A> {
-    pub fn paint<P: Copy + PartialEq>(&mut self, ui: &mut Ui<'_, A, P>, area: Rect) {
+    pub(crate) fn paint<P: Copy + PartialEq>(&mut self, ui: &mut Ui<'_, A, P>, area: Rect) {
         let surface = ui.surface();
         self.replay(ui.input, area, Some(ui.scale), |cmd, state| {
             state.paint(surface, cmd)
