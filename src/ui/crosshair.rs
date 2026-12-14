@@ -1,10 +1,12 @@
 //! Appearance and geometry cards for the active marker.
 use super::{Action, ColorTarget, Env, Field, Node, View, fields::field_name, toggle_labels};
 use crate::config::{COLORS, Config, Shape as MarkerShape};
-use fluent_ui::{
+use mica_fluent::{
     DETAIL, ROW,
     draw::{fill_rounded_rect, rect_f},
     layout::Track,
+    prelude::{IntoElement, button, column},
+    widget,
 };
 
 const GROUP_GAP: f32 = 12.;
@@ -14,25 +16,25 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
     let s = &c.style;
     let range = |icon, name, field| {
         Node::overlay([
-            Node::setting_title(icon, name),
+            widget::setting_title(icon, name),
             super::fields::slider(c, v, field),
         ])
     };
-    let switch = |icon, name, id, checked| {
+    let switch = |icon, name, id, checked: bool| {
         Node::overlay([
-            Node::setting_title(icon, name),
-            Node::toggle(id, (name, checked), toggle_labels(c)).inset([0., 0., 16., 0.]),
+            widget::setting_title(icon, name),
+            widget::toggle(id, (name, checked), toggle_labels(c)).inset([0., 0., 16., 0.]),
         ])
     };
     let color = |value, target, name| {
         Node::overlay([
-            Node::setting_title("", t("颜色", "Color")),
-            Node::color_button(name, value, Picker(target)),
+            widget::setting_title("", t("颜色", "Color")),
+            widget::color_button(name, value, Picker(target)),
         ])
     };
     let style = Node::overlay([
-        Node::setting_title("\u{E9E9}", t("样式", "Style")),
-        Node::segmented(
+        widget::setting_title("\u{E9E9}", t("样式", "Style")),
+        widget::segmented(
             84.,
             [
                 (t("圆点", "Dot"), Shape(MarkerShape::Dot)),
@@ -46,23 +48,25 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
     let main = t("主色", "Color");
     let mut appearance = vec![
         Node::overlay([
-            Node::setting_title("\u{E790}", main),
+            widget::setting_title("\u{E790}", main),
             Node::row(
                 9.,
                 [
                     (
                         Track::flex(1.),
-                        Node::swatches(main, &COLORS, s.color, Color),
+                        widget::swatches(main, &COLORS, s.color, Color),
                     ),
                     (
                         Track::fixed(70.),
-                        Node::named_button(
-                            t("自定义", "Custom"),
-                            Picker(ColorTarget::Main),
-                            !COLORS.contains(&s.color),
-                            format!("{} #{:06X}", t("自定义主色", "Custom color"), s.color),
-                        )
-                        .inset([0., 12., 0., 12.]),
+                        button(t("自定义", "Custom"))
+                            .name(format!(
+                                "{} #{:06X}",
+                                t("自定义主色", "Custom color"),
+                                s.color
+                            ))
+                            .accent_if(!COLORS.contains(&s.color))
+                            .on_click(Picker(ColorTarget::Main))
+                            .inset([0., 12., 0., 12.]),
                     ),
                 ],
             )
@@ -95,7 +99,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
                 );
             }
         });
-        let geometry = Node::settings_group(
+        let geometry = widget::settings_group(
             range("\u{E740}", field_name(Field::Arm, c), Field::Arm),
             ROW,
             [
@@ -124,7 +128,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
                 ));
             }
         }
-        let center = Node::settings_group(
+        let center = widget::settings_group(
             switch(
                 "\u{EA3B}",
                 t("中心点", "Center dot"),
@@ -148,7 +152,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
             t("描边颜色", "Outline color"),
         ));
     }
-    let outline = Node::settings_group(
+    let outline = widget::settings_group(
         switch(
             "\u{EA3A}",
             t("描边", "Outline"),
@@ -164,23 +168,23 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
             (Track::flex(1.), Node::empty()),
             (
                 Track::fixed(130.),
-                Node::button(t("保存为预设", "Save preset"), SavePreset, true),
+                button(t("保存为预设", "Save preset"))
+                    .accent()
+                    .on_click(SavePreset),
             ),
             (
                 Track::fixed(110.),
-                Node::button(t("恢复默认", "Reset style"), Reset, false),
+                button(t("恢复默认", "Reset style")).on_click(Reset),
             ),
         ],
     );
-    Node::stack(
-        GROUP_GAP,
-        [
-            Node::settings_group(style, ROW, appearance),
-            geometry,
-            center.key(super::CENTER_GROUP),
-            outline.key(super::OUTLINE_GROUP),
-            actions,
-        ],
-    )
-    .inset([env.left, v.clip_top(env.height) + 4., env.padding, 12.])
+    column()
+        .gap(GROUP_GAP)
+        .child(widget::settings_group(style, ROW, appearance))
+        .child(geometry)
+        .child(center.key(super::CENTER_GROUP))
+        .child(outline.key(super::OUTLINE_GROUP))
+        .child(actions)
+        .into_element()
+        .inset([env.left, v.clip_top(env.height) + 4., env.padding, 12.])
 }

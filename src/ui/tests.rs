@@ -1,5 +1,5 @@
 use super::*;
-use fluent_ui::{
+use mica_fluent::{
     NodeId, Pointer,
     draw::D2dCanvas,
     input::{Navigation, Phase},
@@ -92,7 +92,7 @@ impl SettingsFixture {
         if page == Page::Display {
             view.scroll = f32::INFINITY;
         }
-        let pal = ThemePalette::standard(false, rgb(0x305cb0));
+        let pal = mica_fluent::theme::standard(false, rgb(0x305cb0));
 
         let (w, h) = (width * dpi as i32 / 96, height * dpi as i32 / 96);
         Self {
@@ -129,8 +129,8 @@ impl SettingsFixture {
             Some(self.pal.window_bg),
             dirty,
             |rt, dw, _, width, height| {
-                fluent_ui::Frame::new(
-                    fluent_ui::Surface {
+                mica_fluent::Frame::new(
+                    mica_fluent::Surface {
                         rt,
                         dw,
                         pal: &self.pal,
@@ -438,7 +438,7 @@ fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_co
                 assert_eq!(
                     independent - height,
                     if enabled && cross {
-                        fluent_ui::DETAIL
+                        mica_fluent::DETAIL
                     } else {
                         0.
                     }

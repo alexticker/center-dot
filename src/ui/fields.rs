@@ -1,7 +1,7 @@
 //! Binding between editable pixels or percentages and persisted settings.
 use super::{Action, Node, View};
 use crate::config::{Config, MAX_OFFSET};
-use fluent_ui::number::NumberBox;
+use mica_fluent::{number::NumberBox, widget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -16,8 +16,8 @@ pub enum Field {
     Y,
 }
 impl Field {
-    pub(crate) fn key(self) -> fluent_ui::Key {
-        fluent_ui::Key("settings.field", self as u64)
+    pub(crate) fn key(self) -> mica_fluent::Key {
+        mica_fluent::Key("settings.field", self as u64)
     }
     pub fn bounds(self) -> (i32, i32) {
         match self {
@@ -82,7 +82,7 @@ pub(super) fn field_name(f: Field, c: &Config) -> &'static str {
 }
 
 pub(super) fn slider<'a>(c: &Config, v: &'a View, field: Field) -> Node<'a> {
-    Node::slider_number(
+    widget::slider_number(
         Action::Slide(field),
         field.slider_bounds(),
         NumberBox {
@@ -104,7 +104,7 @@ pub(super) fn slider<'a>(c: &Config, v: &'a View, field: Field) -> Node<'a> {
 mod tests {
     use super::*;
     use crate::ui::Hit;
-    use fluent_ui::draw::rect_f;
+    use mica_fluent::draw::rect_f;
     #[test]
     fn sliders_accept_both_ends_and_clamp_dragging() {
         for field in [
@@ -124,11 +124,14 @@ mod tests {
             };
             let (lo, hi) = field.slider_bounds();
             for (x, want) in [(-100., lo), (19., lo), (221., hi), (500., hi)] {
-                assert_eq!(hit.slider_value(x, (lo, hi)), want);
+                assert_eq!(
+                    mica_fluent::tokens::SLIDER_GEOMETRY.value(hit.area, x, (lo, hi)),
+                    want
+                );
             }
             let (lo, hi) = field.bounds();
-            assert_eq!(fluent_ui::number::fraction(lo, field.slider_bounds()), 0.);
-            assert_eq!(fluent_ui::number::fraction(hi, field.slider_bounds()), 1.);
+            assert_eq!(mica_fluent::number::fraction(lo, field.slider_bounds()), 0.);
+            assert_eq!(mica_fluent::number::fraction(hi, field.slider_bounds()), 1.);
             let mut c = Config::default();
             field.set(&mut c, hi + 1);
             assert_eq!(field.get(&c), hi);
@@ -152,7 +155,7 @@ mod tests {
             ] {
                 field.set(&mut cfg, value);
                 assert_eq!(
-                    fluent_ui::number::fraction(field.get(&cfg), field.slider_bounds()),
+                    mica_fluent::number::fraction(field.get(&cfg), field.slider_bounds()),
                     t
                 );
                 assert_eq!(field.get(&cfg), value);

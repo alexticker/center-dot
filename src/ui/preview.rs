@@ -1,11 +1,12 @@
 //! Preview geometry and the corresponding fixed area used by scrolling and UIA.
 use super::{Action, Env, LEFT, Node, PREVIEW_BASE_HEIGHT, Page, View};
 use crate::{config::Config, desktop::Screen};
-use fluent_ui::{
+use mica_fluent::{
     ButtonContent, Surface,
     draw::{fill_rounded_rect, rect_f, stroke_rounded_rect},
     rgb,
     uia::Kind,
+    widget,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 pub(super) fn mark_growth(height: f32) -> f32 {
@@ -129,7 +130,7 @@ pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> 
     let zoom_text = format!("{zoom}×");
     Node::overlay([
         background,
-        Node::overlay_button(
+        widget::overlay_button(
             Action::Background,
             c.tr("浅色预览背景", "Light preview background"),
             Kind::Toggle(v.light),
@@ -137,7 +138,7 @@ pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> 
             fg,
         )
         .at(rect_f(env.right() - 46., 75., 34., 30.)),
-        Node::overlay_text(
+        widget::overlay_text(
             Action::Zoom,
             c.tr("放大预览", "Zoom preview"),
             Kind::Toggle(v.zoom),

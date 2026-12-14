@@ -1,17 +1,19 @@
 use super::{Action, Env, Node};
 use crate::{config::Config, desktop::Screen, mark::Bitmap};
-use fluent_ui::ListItem;
-use fluent_ui::draw::rect_f;
+use mica_fluent::{
+    ListItem,
+    draw::rect_f,
+    prelude::{IntoElement, button, column},
+    widget,
+};
 
 pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
     let t = |a, b| c.tr(a, b);
-    let save = Node::named_button(
-        t("保存当前准星", "Save current"),
-        Action::SavePreset,
-        true,
-        t("保存为预设", "Save preset"),
-    )
-    .at(rect_f(env.right() - 148., 17., 148., 32.));
+    let save = button(t("保存当前准星", "Save current"))
+        .name(t("保存为预设", "Save preset"))
+        .accent()
+        .on_click(Action::SavePreset)
+        .at(rect_f(env.right() - 148., 17., 148., 32.));
     let mut rows = Vec::new();
     let builtins = crate::presets::builtins(c);
     let (width, height, scale) = (m.width(), m.height(), env.scale);
@@ -23,7 +25,7 @@ pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
             } else {
                 t("内置预设", "Built-in presets")
             };
-            rows.push(Node::caption(title, 14., env.pal.text_secondary).sized(0., 32.));
+            rows.push(widget::caption(title, 14., env.pal.text_secondary).sized(0., 32.));
         }
         let style = preset.style.clone();
         let thumbnail = Node::canvas(move |s, tile| {
@@ -38,7 +40,7 @@ pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
                 zoom,
             );
         });
-        rows.push(Node::list_item(
+        rows.push(widget::list_item(
             ListItem {
                 name: &preset.name,
                 actions: custom.then_some([
@@ -54,6 +56,10 @@ pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
     }
     Node::overlay([
         save,
-        Node::stack(4., rows).inset([env.left, 61., env.padding, 12.]),
+        column()
+            .gap(4.)
+            .children(rows)
+            .into_element()
+            .inset([env.left, 61., env.padding, 12.]),
     ])
 }

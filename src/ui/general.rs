@@ -1,7 +1,11 @@
 use super::{Action, Env, Node, View, toggle_labels};
 use crate::config::{Config, Shortcut, ThemeMode};
-use fluent_ui::draw::{rect_f, text_size};
-use fluent_ui::{SettingsCard, ShortcutButtons, ToggleCard};
+use mica_fluent::{
+    SettingsCard, ShortcutButtons, ToggleCard,
+    draw::{rect_f, text_size},
+    prelude::{IntoElement, button, column, settings_card},
+    widget,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleSetting {
@@ -38,18 +42,15 @@ const SHORTCUT_WIDTH: f32 = 320.;
 pub(super) fn general(env: &Env, c: &Config, v: &View) -> Node<'static> {
     let rows = rows(c, v);
     Node::overlay([
-        Node::button(c.tr("退出应用", "Quit app"), Action::Exit, false).at(rect_f(
-            env.right() - 105.,
-            17.,
-            105.,
-            32.,
-        )),
+        button(c.tr("退出应用", "Quit app"))
+            .on_click(Action::Exit)
+            .at(rect_f(env.right() - 105., 17., 105., 32.)),
         rows.inset([env.left, 60., env.padding, 12.]),
     ])
 }
 fn rows(c: &Config, v: &View) -> Node<'static> {
     let t = |a, b| c.tr(a, b);
-    let toggle = |setting: ToggleSetting| Node::toggle_row(setting.card(c, v), toggle_labels(c));
+    let toggle = |setting: ToggleSetting| widget::toggle_row(setting.card(c, v), toggle_labels(c));
     let modes = [
         (t("跟随系统", "System"), Action::Theme(ThemeMode::System)),
         (t("浅色", "Light"), Action::Theme(ThemeMode::Light)),
@@ -79,20 +80,18 @@ fn rows(c: &Config, v: &View) -> Node<'static> {
     let mut rows = vec![
         toggle(ToggleSetting::Launch),
         toggle(ToggleSetting::StartShown),
-        Node::adaptive_setting(
-            SettingsCard::new("\u{E790}", t("应用主题", "Appearance")),
-            204.,
-            Node::segments(modes, Action::Theme(c.theme)),
-        ),
-        Node::adaptive_setting(
-            SettingsCard::new("\u{E774}", t("语言", "Language")),
-            160.,
-            Node::segments(languages, Action::English(c.english)),
-        ),
-        Node::adaptive_setting(
-            SettingsCard::new("\u{E765}", t("显示 / 隐藏准星", "Toggle overlay")),
-            SHORTCUT_WIDTH,
-            Node::shortcut(ShortcutButtons {
+        settings_card(t("应用主题", "Appearance"))
+            .icon("\u{E790}")
+            .min_width(204.)
+            .content(widget::segments(modes, Action::Theme(c.theme))),
+        settings_card(t("语言", "Language"))
+            .icon("\u{E774}")
+            .min_width(160.)
+            .content(widget::segments(languages, Action::English(c.english))),
+        settings_card(t("显示 / 隐藏准星", "Toggle overlay"))
+            .icon("\u{E765}")
+            .min_width(SHORTCUT_WIDTH)
+            .content(widget::shortcut(ShortcutButtons {
                 recording: v.recording,
                 record: (Action::Record, &key, &record_name),
                 clear: (
@@ -105,8 +104,7 @@ fn rows(c: &Config, v: &View) -> Node<'static> {
                     t("恢复默认", "Reset"),
                     t("恢复默认快捷键", "Reset shortcut"),
                 ),
-            }),
-        ),
+            })),
     ];
     if !v.key_ok {
         let message = t(
@@ -116,7 +114,7 @@ fn rows(c: &Config, v: &View) -> Node<'static> {
         rows.push(Node::canvas(move |s, r| s.label(message, r, 12., s.pal.accent)).sized(0., 20.));
     }
     rows.extend([toggle(ToggleSetting::AutoCheck), update_card(c, v)]);
-    Node::stack(4., rows)
+    column().gap(4.).children(rows).into_element()
 }
 
 fn update_card(c: &Config, v: &View) -> Node<'static> {
@@ -163,11 +161,13 @@ fn update_card(c: &Config, v: &View) -> Node<'static> {
 
     let width = (text_size(label, 14., f32::INFINITY).width.ceil() + 24.).max(96.);
     let button = if matches!(v.update, State::Checking | State::Downloading(_)) {
-        Node::disabled_action(label, action)
+        button(label).disabled().on_click(action)
     } else {
-        Node::button(label, action, action == Action::InstallUpdate)
+        button(label)
+            .accent_if(action == Action::InstallUpdate)
+            .on_click(action)
     };
-    Node::described_setting("\u{E946}", title, status, width, button)
+    widget::described_setting("\u{E946}", title, status, width, button)
 }
 
 #[cfg(test)]

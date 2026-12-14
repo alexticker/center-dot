@@ -9,7 +9,7 @@ use crate::{
     ui::{self, Action, Input, MENU},
     update,
 };
-use fluent_ui::uia;
+use mica_fluent::uia;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
@@ -215,11 +215,11 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_IME_SETCONTEXT => {
-                return DefWindowProcW(h, msg, w, fluent_ui::ime::set_context_lparam(l));
+                return DefWindowProcW(h, msg, w, mica_fluent::ime::set_context_lparam(l));
             }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
-                let pending = fluent_ui::draw::DamageSet::pending(h);
+                let pending = mica_fluent::draw::DamageSet::pending(h);
                 let dc = BeginPaint(h, &mut paint);
                 APP.with(|state| {
                     if let Ok(mut a) = state.try_borrow_mut() {

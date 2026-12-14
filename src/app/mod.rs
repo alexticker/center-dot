@@ -17,7 +17,7 @@ use crate::{
     update,
 };
 use center_dot::config::Config;
-use fluent_ui::{draw::D2dCanvas, popup, theme};
+use mica_fluent::{draw::D2dCanvas, popup, theme};
 use std::cell::RefCell;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -46,8 +46,8 @@ struct App {
     menu: HWND,
     dot: HWND,
     user: Input,
-    frames: fluent_ui::motion::FrameQueue,
-    ime: fluent_ui::ime::Ime,
+    frames: mica_fluent::motion::FrameQueue,
+    ime: mica_fluent::ime::Ime,
     popup: Input,
     slide: Option<popup::Slide>,
     view: View,

@@ -1,7 +1,7 @@
 //! Typed UI actions, navigation and transient settings state.
 use super::{Field, ToggleSetting};
 use crate::config::{Shape, ThemeMode};
-use fluent_ui::number::NumberEdit;
+use mica_fluent::number::NumberEdit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Mark,
@@ -49,8 +49,8 @@ pub enum Action {
     Open,
     Exit,
 }
-pub type Hit = fluent_ui::Hit<Action>;
-pub type Input = fluent_ui::Input<Action, Page>;
+pub type Hit = mica_fluent::Hit<Action>;
+pub type Input = mica_fluent::Input<Action, Page>;
 
 impl Action {
     pub fn fixed(self) -> bool {

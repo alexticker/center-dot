@@ -8,7 +8,7 @@ use crate::{
     update,
 };
 use center_dot::config::{self, Config};
-use fluent_ui::{color, number::NumberEdit};
+use mica_fluent::{color, number::NumberEdit};
 use windows::Win32::{
     Foundation::HWND,
     UI::{Input::KeyboardAndMouse::UnregisterHotKey, WindowsAndMessaging::PostQuitMessage},

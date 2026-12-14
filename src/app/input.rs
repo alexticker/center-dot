@@ -2,7 +2,7 @@
 use super::{App, hide, repaint};
 use crate::ui::{self, Action};
 use center_dot::config::Shortcut;
-use fluent_ui::{Pointer, number::EditResult};
+use mica_fluent::{Pointer, number::EditResult};
 use windows::Win32::{
     Foundation::{HWND, LPARAM},
     UI::{
@@ -85,7 +85,7 @@ impl App {
             && let Some((field, draft)) = &mut self.view.number
         {
             draft.composition(
-                &fluent_ui::primitives::text::Composition::Cancel,
+                &mica_fluent::primitives::text::Composition::Cancel,
                 field.bounds(),
             );
             let field = *field;
@@ -167,7 +167,7 @@ impl App {
             }
             return true;
         }
-        use fluent_ui::input::Navigation;
+        use mica_fluent::input::Navigation;
         let menu = h == self.menu;
         let result = self.input(h).navigate(key, pressed(VK_SHIFT));
         match result {

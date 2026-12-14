@@ -2,7 +2,7 @@
 use super::{App, repaint};
 use crate::ui::{Action, Input};
 use center_dot::config::Config;
-use fluent_ui::uia::Request;
+use mica_fluent::uia::Request;
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
 
 fn key(a: Action, c: &Config) -> String {
@@ -81,7 +81,7 @@ mod tests {
     use super::key;
     use crate::ui::{Action, ToggleSetting, View};
     use center_dot::config::Config;
-    use fluent_ui::uia::Kind;
+    use mica_fluent::uia::Kind;
 
     #[test]
     fn settings_keep_stable_ids_across_languages_and_follow_the_current_value() {

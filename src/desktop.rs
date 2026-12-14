@@ -1,5 +1,5 @@
 use crate::{config::Config, icon, mark::Bitmap};
-use fluent_ui::theme::system_taskbar_light_theme;
+use mica_fluent::theme::system_taskbar_light_theme;
 use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,

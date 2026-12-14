@@ -17,7 +17,7 @@ repository = "https://github.com/alexticker/center-dot"
 description = "CenterDot — a small native Windows screen calibration overlay"
 
 [dependencies]
-fluent-ui = { path = "crates/fluent-ui" }
+mica-fluent = { path = "crates/mica-fluent" }
 semver = "1"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

@@ -15,11 +15,11 @@ use crate::{
     desktop::{Screen, selected},
     mark::Bitmap,
 };
-use fluent_ui::{
-    Icon, NavItem, Surface, ToggleLabels,
+use mica_fluent::{
+    Icon, NavItem, PageExt, Surface, ToggleLabels,
     draw::{draw_pixels, rect_f},
     popup::{MenuItem, Popup},
-    rgb,
+    rgb, widget,
 };
 
 pub const WIDTH: i32 = 760;
@@ -38,11 +38,11 @@ fn toggle_labels(c: &Config) -> ToggleLabels<'static> {
     }
 }
 pub const LEFT: f32 = 192.;
-pub(crate) const PREVIEW: fluent_ui::Key = fluent_ui::Key("settings.preview", 0);
-pub(crate) const CENTER_GROUP: fluent_ui::Key = fluent_ui::Key("settings.center", 0);
-pub(crate) const OUTLINE_GROUP: fluent_ui::Key = fluent_ui::Key("settings.outline", 0);
-type Node<'a> = fluent_ui::Element<'a, Action, Page>;
-type Env = fluent_ui::ViewContext<Action>;
+pub(crate) const PREVIEW: mica_fluent::Key = mica_fluent::Key("settings.preview", 0);
+pub(crate) const CENTER_GROUP: mica_fluent::Key = mica_fluent::Key("settings.center", 0);
+pub(crate) const OUTLINE_GROUP: mica_fluent::Key = mica_fluent::Key("settings.outline", 0);
+type Node<'a> = mica_fluent::Element<'a, Action, Page>;
+type Env = mica_fluent::ViewContext<Action>;
 
 fn mark_bitmap(s: Surface<'_>, scale: f32, b: &Bitmap, cx: f32, cy: f32, zoom: f32) {
     let w = b.width as f32 * zoom;
@@ -108,28 +108,25 @@ pub fn settings<'a>(env: Env, c: &'a Config, v: &'a View, screens: &'a [Screen])
     };
 
     let rail = Node::overlay([
-        Node::navigation(nav, Action::Page(v.page)),
-        Node::navigation_footer(status, color, c.shortcut.map(Shortcut::label)),
+        widget::navigation(nav, Action::Page(v.page)),
+        widget::navigation_footer(status, color, c.shortcut.map(Shortcut::label)),
     ]);
-    let header = if v.page == Page::Mark {
-        let name = if v.visible {
-            t("隐藏准星", "Hide crosshair")
+    let header =
+        if v.page == Page::Mark {
+            let name = if v.visible {
+                t("隐藏准星", "Hide crosshair")
+            } else {
+                t("显示准星", "Show crosshair")
+            };
+            Node::overlay([
+                widget::toggle_button(Action::Show, (name, v.visible), toggle_labels(c))
+                    .at(rect_f(env.right() - 84., 18., 82., 32.)),
+                preview::preview(&env, c, v, selected(screens, c)),
+            ])
+            .sized(0., v.clip_top(env.height))
         } else {
-            t("显示准星", "Show crosshair")
+            Node::empty()
         };
-        Node::overlay([
-            Node::toggle_button(Action::Show, (name, v.visible), toggle_labels(c)).at(rect_f(
-                env.right() - 84.,
-                18.,
-                82.,
-                32.,
-            )),
-            preview::preview(&env, c, v, selected(screens, c)),
-        ])
-        .sized(0., v.clip_top(env.height))
-    } else {
-        Node::empty()
-    };
     let body = match v.page {
         Page::Mark => crosshair::mark_page(&env, c, v),
         Page::Presets => presets::presets(&env, c, selected(screens, c)),
@@ -144,7 +141,7 @@ pub fn menu(c: &Config, v: &View) -> Node<'static> {
     } else {
         c.tr("显示准星", "Show crosshair")
     };
-    Node::menu(
+    widget::menu(
         MENU,
         [
             MenuItem {

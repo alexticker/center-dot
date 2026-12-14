@@ -3,11 +3,12 @@ use crate::{
     config::Config,
     desktop::{Screen, selected},
 };
-use fluent_ui::{
+use mica_fluent::{
     Key, ROW,
     draw::{fill_rect, fill_rounded_rect, rect_f, stroke_rounded_rect},
     layout::{Grid, GridCell, Track},
-    rgb,
+    prelude::{button, settings_card},
+    rgb, widget,
 };
 const TOP: f32 = 70.;
 const PREVIEW_HEIGHT: f32 = 154.;
@@ -81,11 +82,11 @@ pub(super) fn display<'a>(
     let full = |i| GridCell::new(i, 0).span(1, 2);
     let row = |icon, name, content| {
         Node::overlay([
-            Node::setting(
-                fluent_ui::SettingsCard::new(icon, name).compact(),
-                0.,
-                Node::empty(),
-            ),
+            settings_card(name)
+                .icon(icon)
+                .compact()
+                .width(0.)
+                .content(Node::empty()),
             content,
         ])
     };
@@ -99,7 +100,7 @@ pub(super) fn display<'a>(
     let notice = if on_screen {
         Node::empty()
     } else {
-        Node::caption(
+        widget::caption(
             t(
                 "准星已移出目标显示器，可重新居中",
                 "Marker outside the selected display. Recenter to bring it back.",
@@ -116,7 +117,7 @@ pub(super) fn display<'a>(
                 row(
                     "\u{E7F4}",
                     t("目标显示器", "Target display"),
-                    Node::stepper(info, actions),
+                    widget::stepper(info, actions),
                 ),
             ),
             (full(2), preview.invalidate_on(super::PREVIEW)),
@@ -128,7 +129,9 @@ pub(super) fn display<'a>(
             ),
             (
                 GridCell::new(ACTION_ROW, 1),
-                Node::button(t("重新居中", "Recenter"), Action::Center, true)
+                button(t("重新居中", "Recenter"))
+                    .accent()
+                    .on_click(Action::Center)
                     .key(Key("display.recenter", u64::from(c.english))),
             ),
         ],
@@ -139,7 +142,7 @@ pub(super) fn display<'a>(
 mod tests {
     use super::*;
     use crate::ui::LEFT;
-    use fluent_ui::layout::Constraints;
+    use mica_fluent::layout::Constraints;
 
     #[test]
     fn scroll_extent_tracks_the_final_row_as_the_preview_grows() {

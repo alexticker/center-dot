@@ -5,7 +5,7 @@ use crate::{
     ui::{self, Field, Input, MENU},
 };
 use center_dot::config;
-use fluent_ui::{
+use mica_fluent::{
     Frame, Surface,
     draw::{DamageSet, WindowTarget, apply_win11_backdrop, rect_f},
     motion, theme,
