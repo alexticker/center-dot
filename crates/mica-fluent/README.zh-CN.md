@@ -151,8 +151,8 @@ fn main() {
 - 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree/mod.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
 - `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
 - 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/bindings/mod.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
-- 根节点为绑定行组成的栈时，运行时可只更新属性发生变化的行，复用其余几何信息与输入目标。结构变化、文字高度变化、鼠标捕获和环境变化都可能触发完整布局。普通组合树局部重绘时仍可能执行 `view` 和输入投影。可以用帧统计确认实际工作量。
-- 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。
+- [运行时](../mica-core/src/element/live/scene.rs)在栈、网格、内边距、样式和滚动视口中都保留绑定。布局稳定时，只更新变化的输入目标，并按原顺序重绘与脏区相交的内容。结构或尺寸变化、鼠标捕获、环境改变，或脏区覆盖一次性绘制内容时，仍可能重新构建视图。
+- 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。父区域之外的子项也参与边界计算。若移动后的内容超出原脏区，运行时会补绘遗漏的区域。
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
 
 ## 交互示例
@@ -182,9 +182,9 @@ UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 
 
 内置组件还包括[命令](src/controls/commands.rs)、[选择与导航](src/controls/navigation/mod.rs)、[反馈](src/controls/feedback/mod.rs)、[整数编辑](src/controls/number.rs)和[内嵌拾色器](src/controls/color/picker.rs)。`color::choose` 可打开系统选色器。用 `Context::modal` 延后打开原生对话框，用 [`Popup`](../mica-core/src/platform/popup.rs) 定位托盘菜单。公开模块见[库入口](src/lib.rs)。
 
-需要在固定区域保留内部状态时，用 `Element::component(key, create, build)`。创建回调接收响应式作用域，可以在其中登记清理函数和创建异步任务。构建回调可以借用状态到当前帧绘制完成。更换键或状态类型后，运行时会释放旧作用域。如果父容器需要读取组件的理想高度，请显式指定尺寸。
+使用 [`Element::component(key, create, build)`](../mica-core/src/element/component.rs) 持有局部状态。每次声明只构建一次子项，布局和绘制期间可以借用状态，父容器会测量子项的理想尺寸。可在创建回调的作用域里登记清理函数和异步任务。更换键或状态类型后，运行时会释放旧作用域。
 
-要让自定义控件参与增量更新，可实现 [`Retained`](../mica-core/src/rendering/mod.rs)，再用 `Element::bound(key, action, read)` 绑定。控件负责测量、语义、输入状态和绘制。若属性变化不会影响尺寸，`same_layout` 可让引擎跳过重新测量。[引擎集成测试](../mica-core/tests/custom_elements.rs)展示了自绘滑块和更换控件类型时的焦点处理。[Fluent 集成测试](tests/custom_elements.rs)覆盖滚动面板、虚拟集合和组件清理。
+要让自定义控件参与增量更新，可实现 [`Retained`](../mica-core/src/rendering/mod.rs)，再用 `Element::bound(key, action, read)` 绑定。控件负责测量、语义、输入状态和绘制。可通过 `MIN_SIZE` 声明最小尺寸，空间不足时同步跳过绘制、命中测试和无障碍节点。若属性变化不会影响尺寸，`same_layout` 可让引擎跳过重新测量。[引擎集成测试](../mica-core/tests/custom_elements.rs)展示了自绘滑块和更换控件类型时的焦点处理。[Fluent 集成测试](tests/custom_elements.rs)覆盖滚动面板、虚拟集合和组件清理。
 
 ## 无窗口测试
 

@@ -19,7 +19,11 @@ In the [bound column test](src/widget/bindings/tests.rs), one update performs ze
 | 100 | 298.398 | 333.715 |
 | 1,000 | 297.530 | 328.371 |
 
-The constant-work path is specific to a root stack of bound controls. A changed paragraph height, active capture, environment change or mixed tree can run the full declaration and input projection. Panel measurements can be reused within a presentation. The repeater caches row heights and instantiates the viewport plus overscan. It can still rebuild visible templates. The [integration tests](tests/custom_elements.rs) exercise a million-item jump and public custom controls.
+The [projection cache](../mica-core/src/element/live/scene.rs) indexes final paint bounds in declaration order. A property change in a padded column, styled grid, or scroll viewport can reuse the layout. A changed paragraph height, active capture, environment change or damage overlapping a one-shot callback can require full declaration and input projection. Panel measurements can be reused within a presentation. The repeater caches row heights and instantiates the viewport plus overscan. It can still rebuild visible templates. The [integration tests](tests/custom_elements.rs) exercise a million-item jump and public custom controls.
+
+### Nested layout regression
+
+The [windowless probe](tests/runtime_perf.rs) also measures a 1,000-row column with 1 DIP of padding. One release run on this host measured 262.019 µs median and 289.912 µs P95 without padding, and 268.705 µs median and 296.017 µs P95 with padding. These values describe one run. The [regression tests](tests/composition.rs) use work counts and pixel comparisons instead of timing thresholds. In both cases the update builds, measures and arranges zero elements, and projects one target.
 
 ### Mica migration
 
@@ -38,7 +42,7 @@ The [nested row fixture](../mica-core/src/element/builders.rs) and [adaptive car
 
 The [intrinsic grid test](../mica-core/src/rendering/tests.rs) checks two different invalidations. A change to a meter's fill must repaint less than the 320 × 180 client area. An increase in its preferred height must move the next row, and the result must match a fresh frame. Partial painting in a grid can still involve a new declaration and input projection.
 
-A [bound leaf](../mica-core/src/element/live.rs) keeps one measurement inline. Repeated queries with the same constraints and text scale reuse the same slot. A second distinct query starts a short list. More than four distinct queries in one declaration trigger full layout on the next value change. This bounds the cost of recording measurements for custom panels that try many widths.
+A [bound leaf](../mica-core/src/element/live/mod.rs) keeps one measurement inline. Repeated queries with the same constraints and text scale reuse the same slot. A second distinct query starts a short list. More than four distinct queries in one declaration trigger full layout on the next value change. This bounds the cost of recording measurements for custom panels that try many widths.
 
 The same release probe ran three times per build in alternating order during the architecture review. The table shows the median of each reported percentile. Single-button median times increased by 0.7% and 0.5% respectively, within the observed run-to-run variation.
 
