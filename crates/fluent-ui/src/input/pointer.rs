@@ -204,6 +204,33 @@ mod tests {
         assert_eq!(slider.release(144., 0., None), Pointer::Set(2, 256));
     }
     #[test]
+    fn a_captured_slider_uses_its_new_track_and_range_without_losing_thumb_offset() {
+        let mut input = Input::<u8>::default();
+        let project = |input: &mut Input<u8>, x, width, bound: i32| {
+            input.begin_pass(false);
+            input.register_control(
+                rect_f(x, 0., width + 2. * SLIDER_THUMB_INSET, 32.),
+                1,
+                Drag::Slider(-bound, bound, 0),
+                || unreachable!(),
+            );
+            input.end_pass();
+        };
+        project(&mut input, 0., 100., 50);
+        let drag = |input: &mut Input<u8>, phase, x| {
+            input.pointer(phase, (x + SLIDER_THUMB_INSET + 5., 16.), None, |_| false)
+        };
+        assert_eq!(drag(&mut input, Phase::Down, 50.), Pointer::Idle);
+        let held = input.pressed_node().unwrap();
+        project(&mut input, 20., 200., 200);
+        assert_eq!(input.pressed_node(), Some(held));
+        assert_eq!(drag(&mut input, Phase::Move, 70.), Pointer::Set(1, -100));
+        assert_eq!(drag(&mut input, Phase::Up, 170.), Pointer::Set(1, 100));
+        assert!(!input.captured());
+        assert_eq!(drag(&mut input, Phase::Move, 190.), Pointer::Idle);
+    }
+
+    #[test]
     fn a_stationary_clamped_thumb_does_not_commit_the_track_limit() {
         let mut input = Input::<u8>::default();
         input.register_control(
