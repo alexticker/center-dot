@@ -51,6 +51,41 @@ fn volume(value: i32, enabled: bool) -> Element<'static, u8> {
 }
 
 #[test]
+fn component_state_lives_until_its_key_leaves_the_tree() {
+    use std::{cell::Cell, rc::Rc};
+    let disposed = Rc::new(Cell::new(0));
+    let mut app = TestApp::with_model(
+        120.,
+        32.,
+        (1u64, disposed.clone()),
+        |model, _| {
+            let counter = model.1.clone();
+            let id = model.0;
+            Element::<u64>::component(
+                Key("editor", id),
+                move |scope| {
+                    scope.on_cleanup(move || counter.set(counter.get() + 1));
+                    format!("Editor {id}")
+                },
+                move |name| Element::button(name.as_str(), id, false),
+            )
+        },
+        |_, _| false,
+    );
+    let first = app.tab().unwrap();
+    app.redraw();
+    assert_eq!(app.focused_node(), Some(first));
+    assert_eq!(disposed.get(), 0);
+    app.model.0 = 2;
+    app.redraw();
+    assert_eq!(disposed.get(), 1);
+    assert!(app.focused_node().is_none());
+    assert_ne!(app.node_at(0), Some(first));
+    drop(app);
+    assert_eq!(disposed.get(), 2);
+}
+
+#[test]
 fn external_skin_reuses_range_input_and_accessibility_at_high_dpi() {
     let mut app = TestApp::with_model(
         160.,
