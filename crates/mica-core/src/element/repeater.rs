@@ -112,7 +112,8 @@ struct Row<T> {
 
 /// State for [Element::items_repeater]. Keep this alongside the data source.
 /// The row estimate is used for unvisited rows only. Call [Self::remap] after
-/// reordering the source and [Self::invalidate] after changing an item's size.
+/// reordering the source. Realized rows measure in their current environment.
+/// Use [Self::invalidate] for offscreen size changes known to the data source.
 pub struct ItemsRepeater {
     count: usize,
     columns: usize,
@@ -270,11 +271,9 @@ impl ItemsRepeater {
         let old = self.offset().min(max);
         // Keep the end pinned even when the last rows are taller than their
         // estimates. Centering on the old offset would leave a moving thumb.
-        let target = self
-            .reveal
-            .take()
-            .map(|i| i / self.columns)
-            .or_else(|| (max > 0. && self.offset() >= max).then_some(self.heights.count - 1));
+        let reveal = self.reveal.take().map(|i| i / self.columns);
+        let pin_end = reveal.is_none() && max > 0. && self.offset() >= max;
+        let target = reveal.or_else(|| pin_end.then_some(self.heights.count - 1));
         let row = target.unwrap_or_else(|| self.heights.at(old));
         let top = self.heights.top(row);
         let count = self.heights.count;
@@ -282,15 +281,17 @@ impl ItemsRepeater {
             let first = idx * self.columns;
             let end = self.count.min(first.saturating_add(self.columns));
             let items: Vec<T> = (first..end).map(&mut item).collect();
-            let height = self.heights.get(idx).unwrap_or_else(|| {
-                let h = items
-                    .iter()
-                    .map(|v| measure(v, cell))
-                    .filter(|v| v.is_finite())
-                    .fold(1., f32::max);
-                self.heights.update(idx, h);
-                h
-            });
+            // Keep prefix sums for unmounted rows. A realized declaration may
+            // have changed height without a width or data source change, e.g.
+            // a signal-driven expander or an asynchronously loaded image.
+            let height = items
+                .iter()
+                .map(|v| measure(v, cell))
+                .filter(|v| v.is_finite())
+                .fold(1., f32::max);
+            if self.heights.get(idx) != Some(height) {
+                self.heights.update(idx, height);
+            }
             Row {
                 first,
                 height,
@@ -299,7 +300,9 @@ impl ItemsRepeater {
         };
         let anchor = build(row);
         let h = anchor.height as f64;
-        let mut y = if target.is_some() {
+        let mut y = if pin_end {
+            viewport - h
+        } else if target.is_some() {
             (top - old).clamp(0., (viewport - h).max(0.))
         } else {
             (top - old).max(-h)
@@ -356,10 +359,8 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     ) -> Self {
         let key = key.into();
         let height = state.extent().min(320.) as f32;
-        Self::control(
-            (),
-            move |_, _| crate::layout::Size::new(200., height),
-            move |(), ui, r| {
+        Self::empty()
+            .scope(move |_, ui, r| {
                 let w = (r.right - r.left).max(0.);
                 let h = (r.bottom - r.top).max(0.);
                 ui.group_scope(key, name, Container::List, |ui| {
@@ -399,8 +400,8 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                         });
                     });
                 });
-            },
-        )
+            })
+            .sized(200., height)
     }
 }
 
@@ -483,7 +484,24 @@ mod tests {
     }
 
     #[test]
-    fn stable_width_reuses_measurements_and_a_grid_uses_the_tallest_cell() {
+    fn end_anchor_allows_scrolling_inside_an_oversize_last_row() {
+        let mut rows = ItemsRepeater::new(1, 200.);
+        rows.layout(200., 100., |i| i as u64, |i| i, |_, _| 200.);
+        rows.scroll_to(100.);
+        for h in [200., 270., 130.] {
+            let (y, _) = rows.layout(200., 100., |i| i as u64, |i| i, |_, _| h);
+            assert_eq!(y, 100. - h);
+            assert_eq!(rows.offset(), f64::from(h - 100.));
+        }
+        assert!(rows.reveal(0));
+        assert_eq!(
+            rows.layout(200., 100., |i| i as u64, |i| i, |_, _| 130.).0,
+            0.
+        );
+    }
+
+    #[test]
+    fn stable_width_still_tracks_the_new_tallest_cell() {
         let mut r = ItemsRepeater::new(13, 32.);
         r.set_columns(3);
         let key = |i: usize| i as u64;
@@ -498,7 +516,15 @@ mod tests {
             },
         );
         assert_eq!(rows[0].height, 32.);
-        r.layout(330., 90., key, |i| i, |_, _| panic!("cached row"));
+        let (_, rows) = r.layout(
+            330.,
+            90.,
+            key,
+            |i| i,
+            |&i, _| if i == 1 { 68. } else { 32. },
+        );
+        assert_eq!(rows[0].height, 68.);
+        assert_eq!(r.heights.top(1), 68.);
         assert_eq!(r.navigate(1, 40), Some(4));
         assert_eq!(r.navigate(4, 35), Some(12));
         assert_eq!(r.navigate(12, 37), Some(11));
