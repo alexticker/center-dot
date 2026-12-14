@@ -216,6 +216,16 @@ pub fn draw_focus_ring(
     radius: f32,
     pal: &crate::theme::ThemePalette,
 ) {
-    stroke_rounded_rect(rt, inset(r, -0.5), radius + 0.5, 1., pal.focus_inner);
-    stroke_rounded_rect(rt, inset(r, -2.), radius + 2., 2., pal.focus_outer);
+    draw_focus_ring_colors(rt, r, radius, pal.focus_inner, pal.focus_outer);
+}
+
+pub(crate) fn draw_focus_ring_colors(
+    rt: &ID2D1RenderTarget,
+    r: D2D_RECT_F,
+    radius: f32,
+    inner: D2D1_COLOR_F,
+    outer: D2D1_COLOR_F,
+) {
+    stroke_rounded_rect(rt, inset(r, -0.5), radius + 0.5, 1., inner);
+    stroke_rounded_rect(rt, inset(r, -2.), radius + 2., 2., outer);
 }

@@ -107,12 +107,16 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             },
             move |child, ui, area| {
                 let pal = resources.resolve(*ui.pal);
+                let first = ui.input.cursor();
                 let mut local = Ui {
                     pal: &pal,
                     input: ui.input,
                     ..*ui
                 };
                 with_text_scale(pal.text_scale, || child.present(&mut local, area));
+                if !pal.high_contrast && resources.states.focus.is_some() {
+                    ui.input.record_focus_color(first, pal.focus_outer);
+                }
             },
         )
     }

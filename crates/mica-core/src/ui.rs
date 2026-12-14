@@ -85,12 +85,18 @@ impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'a, A, P> {
         self.surface().centered(text, area, size, color);
     }
     pub(crate) fn focus_ring(&self, fixed: impl Fn(A) -> bool) {
-        if let Some(h) = self.input.focus_ring_target()
+        if let Some((h, color)) = self.input.styled_focus_ring()
             && (fixed(h.action)
                 || self.input.top_layer().is_some()
                 || h.area.top >= self.input.clip_top)
         {
-            draw_focus_ring(self.rt, h.area, self.pal.focus_radius, self.pal);
+            draw_focus_ring_colors(
+                self.rt,
+                h.area,
+                self.pal.focus_radius,
+                self.pal.focus_inner,
+                color.unwrap_or(self.pal.focus_outer),
+            );
         }
     }
 }

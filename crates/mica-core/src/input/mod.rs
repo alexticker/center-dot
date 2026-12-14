@@ -27,7 +27,10 @@ use crate::{
     motion::{Motion, Track},
     uia::{self, Kind},
 };
-use windows::Win32::{Foundation::HWND, Graphics::Direct2D::Common::D2D_RECT_F};
+use windows::Win32::{
+    Foundation::HWND,
+    Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
+};
 
 /// Travel of the thumb center and the radius that captures a drag, in DIPs.
 /// The skin supplies these so pointer coordinates agree with its drawing.
@@ -151,6 +154,7 @@ pub struct WindowRuntime<A, P = ()> {
     thumb_offset: f32,
     thumb_start: Option<f32>,
     custom_focus: Option<NodeId>,
+    focus_colors: Vec<(std::ops::Range<usize>, Color)>,
     focus_id: Option<NodeId>,
     hover_id: Option<NodeId>,
     pub motion: Motion<A, P>,
@@ -199,6 +203,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             thumb_offset: 0.,
             thumb_start: None,
             custom_focus: None,
+            focus_colors: Vec::new(),
             focus_id: None,
             hover_id: None,
             motion: Motion::default(),
@@ -302,6 +307,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.groups.clear();
         self.clip_top = 0.;
         self.custom_focus = None;
+        self.focus_colors.clear();
         self.accessible = accessible;
     }
     /// Commit after all overlays, before publishing the accessibility snapshot.
@@ -403,13 +409,29 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         false
     }
     pub fn focus_ring_target(&self) -> Option<Hit<A>> {
-        let t = &self.targets[self.focused_index()?];
+        self.styled_focus_ring().map(|(hit, _)| hit)
+    }
+    /// The ring is drawn after the layers. Child scopes close first, so the
+    /// first matching range is the nearest ancestor with an explicit color.
+    pub(crate) fn record_focus_color(&mut self, start: usize, color: Color) {
+        let end = self.cursor();
+        if start < end {
+            self.focus_colors.push((start..end, color));
+        }
+    }
+    pub(crate) fn styled_focus_ring(&self) -> Option<(Hit<A>, Option<Color>)> {
+        let i = self.focused_index()?;
+        let t = &self.targets[i];
         if Some(t.control.id) == self.custom_focus {
             return None;
         }
         let hit = t.control.hit;
         let area = t.control.viewport.intersect(hit.area);
-        (area == hit.area).then_some(hit)
+        let color = self
+            .focus_colors
+            .iter()
+            .find_map(|(range, color)| range.contains(&i).then_some(*color));
+        (area == hit.area).then_some((hit, color))
     }
     pub fn focused(&self) -> Option<Hit<A>> {
         self.get(self.focused_index()?)
@@ -474,6 +496,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     pub(crate) fn remove_overlay(&mut self, start: usize) {
         self.routes.retain(|route| route.index < start);
         self.targets.truncate(start);
+        self.focus_colors.retain_mut(|(range, _)| {
+            range.end = range.end.min(start);
+            range.start < range.end
+        });
         self.groups.retain(|(range, _)| range.end <= start);
     }
     pub fn register(

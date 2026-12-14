@@ -57,3 +57,51 @@ fn local_states_inherit_unset_colors_and_respect_system_contrast() {
     });
     assert_eq!(text_scale(), 1.);
 }
+
+#[test]
+fn tab_focus_uses_the_closest_scope_and_respects_high_contrast() {
+    use crate::{prelude::*, rgb, testing::TestApp};
+
+    const ROOT: u32 = 0x225588;
+    const OUTER: u32 = 0x884466;
+    const INNER: u32 = 0x338855;
+    fn focus(color: u32) -> Resources {
+        Resources {
+            states: ControlColors {
+                focus: Some(rgb(color)),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+    let mut app: TestApp<u8> = TestApp::new(200., 160., |_| {
+        // Repeated actions still have distinct focus stops.
+        let group = column()
+            .gap(8.)
+            .child(button("Outer").on_click(1).style(Resources::default()))
+            .child(button("Inner").on_click(1).style(focus(INNER)))
+            .into_element()
+            .style(focus(OUTER));
+        column()
+            .gap(8.)
+            .padding(8.)
+            .child(group)
+            .child(button("Outside").on_click(1))
+            .into_element()
+    });
+    let mut palette = crate::theme::standard(false, rgb(0x005fb8));
+    palette.focus_outer = rgb(ROOT);
+    for high_contrast in [false, true] {
+        palette.high_contrast = high_contrast;
+        app.theme(palette, 96);
+        for (i, color) in [OUTER, INNER, ROOT].into_iter().enumerate() {
+            assert_eq!(app.tab(), app.node_at(i));
+            app.redraw();
+            let y = app.runtime().get(i).unwrap().area.top as i32;
+            assert_eq!(
+                app.pixel(100, y - 2),
+                if high_contrast { ROOT } else { color }
+            );
+        }
+    }
+}
