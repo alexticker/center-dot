@@ -85,7 +85,10 @@ pub use controls::color::picker;
 pub use controls::commands::CommandItem;
 pub use controls::feedback::tooltip;
 pub use controls::navigation::{Icon, NavItem, PageLayout, ScrollBar};
+pub use controls::repeater::ItemsRepeater;
 pub use controls::settings::{DETAIL, ROW, SettingsCard, SettingsGroup, ToggleCard};
+pub use controls::suggest::{AutoSuggestBox, SuggestionKey, SuggestionStatus};
+pub use controls::teaching::TeachingTip;
 pub use controls::{ButtonContent, ShortcutButtons, ToggleLabels};
 pub use controls::{
     collections, color, commands, feedback, navigation, number, search, settings, text,

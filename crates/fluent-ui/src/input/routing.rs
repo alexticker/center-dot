@@ -15,6 +15,9 @@ pub(crate) enum ControlEvent<A> {
 }
 
 pub(crate) trait Behavior<A, P>: Default + 'static {
+    /// A nonmodal surface keeps text input on its owner while painting
+    /// suggestions above siblings and outside the containing scroll clip.
+    const NONMODAL: bool = false;
     fn event(input: &mut Input<A, P>, owner: NodeId, event: ControlEvent<A>) -> Navigation<A>;
     fn paint_layer(_ui: &mut Ui<'_, A, P>, _owner: NodeId) {}
 }
@@ -28,6 +31,7 @@ pub(super) struct Route<A, P> {
     kind: TypeId,
     event: Handler<A, P>,
     paint: fn(&mut Ui<'_, A, P>, NodeId),
+    nonmodal: bool,
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
@@ -54,6 +58,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             kind: TypeId::of::<B>(),
             event: B::event,
             paint: B::paint_layer,
+            nonmodal: B::NONMODAL,
         });
         if self.tree.state::<B>(owner).is_none() {
             self.tree.put_state(owner, Box::<B>::default());
@@ -116,6 +121,14 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     pub(crate) fn finish_layers(&mut self) {
+        if self.input.top_layer().is_none() {
+            for i in 0..self.input.routes.len() {
+                let route = &self.input.routes[i];
+                if route.nonmodal {
+                    (route.paint)(self, route.owner);
+                }
+            }
+        }
         // Project in stack order, independent of the trigger traversal order.
         for index in 0..self.input.layers.depth() {
             if let Some((owner, kind)) = self.input.layers.trigger_at(index)

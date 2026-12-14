@@ -67,7 +67,7 @@ pub struct Element<'a, A, P = ()> {
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
-    fn widget(present: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
+    pub(crate) fn widget(present: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
         Self {
             content: Content::Widget(Box::new(present)),
             key: None,

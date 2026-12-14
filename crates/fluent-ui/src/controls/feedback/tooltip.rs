@@ -236,7 +236,7 @@ fn anchor<A: Copy + PartialEq, P: Copy + PartialEq>(
     (r.left < r.right && r.top < r.bottom).then_some(r)
 }
 
-fn place(a: D2D_RECT_F, vw: f32, vh: f32, w: f32, h: f32) -> Option<D2D_RECT_F> {
+pub(crate) fn place(a: D2D_RECT_F, vw: f32, vh: f32, w: f32, h: f32) -> Option<D2D_RECT_F> {
     let xmax = vw - MARGIN - w;
     let ymax = vh - MARGIN - h;
     if xmax < MARGIN || ymax < MARGIN {

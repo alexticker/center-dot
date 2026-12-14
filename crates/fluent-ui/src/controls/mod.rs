@@ -9,9 +9,12 @@ pub mod feedback;
 pub(crate) mod menu;
 pub mod navigation;
 pub mod number;
+pub mod repeater;
 pub mod search;
 mod selection;
 pub mod settings;
+pub mod suggest;
+pub mod teaching;
 pub mod text;
 mod toggle;
 

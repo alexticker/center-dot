@@ -1,6 +1,7 @@
 //! Exercise control painting, hit testing and accessibility in the same projection.
 
 mod actions;
+mod advanced;
 mod canvas;
 mod collections;
 mod color;
