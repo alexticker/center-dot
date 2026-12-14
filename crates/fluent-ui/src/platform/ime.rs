@@ -257,6 +257,37 @@ mod tests {
     use crate::primitives::text::Composition::*;
 
     #[test]
+    fn inline_insert_messages_respect_no_move_and_cancel_only_once() {
+        let mut ime = Ime::default();
+        // These inline payloads never query the native input context.
+        for (flags, caret) in [(CS_INSERTCHAR | CS_NOMOVECARET, 0), (CS_INSERTCHAR, 3)] {
+            let update = ime.message(
+                HWND::default(),
+                WM_IME_COMPOSITION,
+                WPARAM('拼' as usize),
+                LPARAM(flags as isize),
+            );
+            assert_eq!(
+                update,
+                Some(vec![Update {
+                    text: "拼".into(),
+                    caret
+                }])
+            );
+            assert!(ime.composing());
+        }
+        assert_eq!(
+            ime.message(HWND::default(), WM_IME_COMPOSITION, WPARAM(0), LPARAM(0)),
+            Some(vec![Cancel])
+        );
+        assert_eq!(
+            ime.message(HWND::default(), WM_IME_ENDCOMPOSITION, WPARAM(0), LPARAM(0)),
+            Some(vec![])
+        );
+        assert!(!ime.composing());
+    }
+
+    #[test]
     fn imm_payload_lengths_are_bytes_and_cursor_offsets_are_utf16() {
         let wide: Vec<_> = "中😀a".encode_utf16().collect();
         let text = decode_text(&wide, 8).unwrap();
