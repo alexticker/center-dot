@@ -1,6 +1,6 @@
 # Performance and validation
 
-Measured on 2026-12-14, Windows x64, Rust 1.93.1, NVIDIA GeForce RTX 4070 SUPER. The headless results below use the source at `59c4c1b`. The native presentation section retains historical measurements. These results describe this machine and workloads. They are unsuitable as fixed time limits for CI.
+Measured on 2026-12-14, Windows x64, Rust 1.93.1, NVIDIA GeForce RTX 4070 SUPER. The button, Gallery and native measurements below were collected during this refactor. The CenterDot and UIA section preserves the earlier `59c4c1b` reference measurements. These results describe this machine and workloads. They are unsuitable as fixed time limits for CI.
 
 ## What to enable
 
@@ -16,9 +16,11 @@ In the [bound column test](src/widget/tests.rs), one update performs zero elemen
 
 | Mounted buttons | Padding, DIP | P50, µs | P95, µs |
 |---:|---:|---:|---:|
-| 100 | 0 | 314.191 | 421.737 |
-| 1,000 | 0 | 321.598 | 449.245 |
-| 1,000 | 1 | 349.793 | 533.800 |
+| 100 | 0 | 333.195 | 448.925 |
+| 1,000 | 0 | 300.616 | 401.738 |
+| 1,000 | 1 | 316.741 | 462.723 |
+
+The [interaction tests](tests/incremental.rs) use 1,000 mounted rows. Pointer entry reprojects one row and crossing a row boundary reprojects two. The view builder stays idle. [Memoized rows](tests/memoized.rs) can reuse leaf construction, measurements and subscriptions across reordering. Order reconciliation and arrangement still visit the list. [Animation tests](../mica-core/tests/motion.rs) verify that target changes and ticks can replay a single visual without building, measuring or projecting controls.
 
 The [projection cache](../mica-core/src/rendering/scene/mod.rs) uses spatial indexes for replayable commands and borrowed paint callbacks. An update can pass through the gaps between those callbacks even when the window has more regions than the OS damage budget. The [mixed paint tests](../mica-core/tests/subtree_damage.rs) compare the resulting pixels with a fresh declaration. Explicit model invalidations, geometry changes and user interaction can require a new declaration.
 
@@ -38,35 +40,35 @@ The [Gallery fixture](../mica-gallery/src/performance/runner.rs) uses 960 × 600
 
 | Scale | Scenario | P50, ms | P95, ms | Area |
 |---|---|---:|---:|---:|
-| 100% | Scroll · full | 2.190 | 2.558 | 100.00% |
-| 100% | Scroll · pane | 1.524 | 1.701 | 70.52% |
-| 100% | Settings · full | 1.967 | 2.221 | 100.00% |
-| 100% | Counter · full | 1.767 | 1.914 | 100.00% |
-| 100% | Counter · local | 0.260 | 0.294 | 0.94% |
-| 100% | CheckBox · full | 1.840 | 2.164 | 100.00% |
-| 100% | CheckBox · local | 0.274 | 0.331 | 3.60% |
-| 100% | Corners · full | 1.147 | 1.336 | 100.00% |
-| 100% | Corners · two | 0.138 | 0.177 | 1.41% |
-| 150% | Scroll · full | 4.613 | 5.134 | 100.00% |
-| 150% | Scroll · pane | 3.503 | 4.160 | 70.52% |
-| 150% | Settings · full | 3.598 | 3.979 | 100.00% |
-| 150% | Counter · full | 3.434 | 4.672 | 100.00% |
-| 150% | Counter · local | 0.339 | 0.425 | 0.94% |
-| 150% | CheckBox · full | 3.801 | 5.714 | 100.00% |
-| 150% | CheckBox · local | 0.389 | 0.518 | 3.61% |
-| 150% | Corners · full | 2.603 | 3.880 | 100.00% |
-| 150% | Corners · two | 0.193 | 0.648 | 1.41% |
-| 225% | Scroll · full | 11.564 | 18.324 | 100.00% |
-| 225% | Scroll · pane | 8.815 | 13.299 | 70.55% |
-| 225% | Settings · full | 10.270 | 12.848 | 100.00% |
-| 225% | Counter · full | 9.428 | 11.264 | 100.00% |
-| 225% | Counter · local | 0.429 | 0.583 | 0.94% |
-| 225% | CheckBox · full | 8.547 | 11.742 | 100.00% |
-| 225% | CheckBox · local | 0.668 | 0.773 | 3.62% |
-| 225% | Corners · full | 6.839 | 11.539 | 100.00% |
-| 225% | Corners · two | 0.199 | 0.320 | 1.43% |
+| 100% | Scroll · full | 2.211 | 2.576 | 100.00% |
+| 100% | Scroll · pane | 1.586 | 1.877 | 70.52% |
+| 100% | Settings · full | 2.346 | 2.732 | 100.00% |
+| 100% | Counter · full | 2.180 | 2.616 | 100.00% |
+| 100% | Counter · local | 0.274 | 0.336 | 0.94% |
+| 100% | CheckBox · full | 1.921 | 2.204 | 100.00% |
+| 100% | CheckBox · local | 0.268 | 0.322 | 3.60% |
+| 100% | Corners · full | 1.161 | 1.300 | 100.00% |
+| 100% | Corners · two | 0.145 | 0.225 | 1.41% |
+| 150% | Scroll · full | 4.916 | 6.157 | 100.00% |
+| 150% | Scroll · pane | 3.945 | 4.489 | 70.52% |
+| 150% | Settings · full | 4.000 | 5.024 | 100.00% |
+| 150% | Counter · full | 4.032 | 5.928 | 100.00% |
+| 150% | Counter · local | 0.375 | 0.611 | 0.94% |
+| 150% | CheckBox · full | 4.822 | 6.689 | 100.00% |
+| 150% | CheckBox · local | 0.402 | 0.470 | 3.61% |
+| 150% | Corners · full | 2.921 | 3.813 | 100.00% |
+| 150% | Corners · two | 0.231 | 0.490 | 1.41% |
+| 225% | Scroll · full | 11.916 | 17.452 | 100.00% |
+| 225% | Scroll · pane | 8.762 | 15.093 | 70.55% |
+| 225% | Settings · full | 10.773 | 16.493 | 100.00% |
+| 225% | Counter · full | 10.364 | 15.606 | 100.00% |
+| 225% | Counter · local | 0.709 | 0.986 | 0.94% |
+| 225% | CheckBox · full | 10.050 | 15.487 | 100.00% |
+| 225% | CheckBox · local | 0.677 | 0.853 | 3.62% |
+| 225% | Corners · full | 6.759 | 9.987 | 100.00% |
+| 225% | Corners · two | 0.198 | 0.283 | 1.43% |
 
-At 150% scaling, the counter updated 0.94% of the client and replayed the existing scene in 0.339 ms at the median. A whole-window redraw took 3.434 ms. Scrolling changes most of the visible pane and has a much smaller relative benefit. The corresponding pixel checks compare the counter and checkbox against a full render.
+At 150% scaling, the counter updated 0.94% of the client and replayed the existing scene in 0.375 ms at the median. A whole-window redraw took 4.032 ms. Scrolling changes most of the visible pane and has a much smaller relative benefit. The corresponding pixel checks compare the counter and checkbox against a full render.
 
 For distant updates, the software path can share a memory section between WIC and the DIB. This avoids copying the entire bounding box at EndDraw. The Gallery corners represent 1.41% at 150%. The smaller native fixture below uses two 80 × 32 buttons with 6 px bleed at 96 DPI. Their combined damage is 8,096 px², compared with a 350,064 px² enclosing rectangle and 384,000 px² client.
 
@@ -88,32 +90,32 @@ Release build, 640 × 600 at 96 DPI on a private Win32 desktop. Four warm-ups an
 
 | Path | Layer cache | Compositor animation | Regions | P50 | P95 | Submit P50 | Wait P50 |
 |---|---|---|---:|---:|---:|---:|---:|
-| Dc | false | false | 1 | 1.672 | 2.132 | 1.672 | 0.000 |
-| Dc | false | false | 2 | 1.125 | 1.986 | 1.125 | 0.000 |
-| Dc | true | false | 1 | 1.731 | 2.503 | 1.731 | 0.000 |
-| Dc | true | false | 2 | 1.163 | 2.233 | 1.163 | 0.000 |
-| Composition | false | false | 1 | 6.934 | 7.151 | 0.139 | 6.764 |
-| Composition | false | false | 2 | 6.899 | 7.177 | 0.183 | 6.673 |
-| Composition | true | false | 1 | 6.947 | 7.182 | 0.237 | 6.671 |
-| Composition | true | false | 2 | 6.864 | 7.074 | 0.203 | 6.635 |
-| Composition | false | true | 1 | 6.910 | 7.244 | 0.166 | 6.712 |
-| Composition | false | true | 2 | 6.909 | 7.074 | 0.186 | 6.658 |
-| Composition | true | true | 1 | 6.945 | 7.118 | 0.200 | 6.678 |
-| Composition | true | true | 2 | 6.893 | 7.075 | 0.214 | 6.622 |
+| Dc | false | false | 1 | 0.809 | 1.085 | 0.809 | 0.000 |
+| Dc | false | false | 2 | 1.444 | 2.079 | 1.444 | 0.000 |
+| Dc | true | false | 1 | 0.714 | 0.960 | 0.714 | 0.000 |
+| Dc | true | false | 2 | 1.776 | 3.046 | 1.776 | 0.000 |
+| Composition | false | false | 1 | 6.189 | 6.446 | 0.230 | 5.908 |
+| Composition | false | false | 2 | 6.152 | 6.315 | 0.372 | 5.825 |
+| Composition | true | false | 1 | 6.170 | 6.385 | 0.296 | 5.837 |
+| Composition | true | false | 2 | 6.151 | 6.286 | 0.254 | 5.916 |
+| Composition | false | true | 1 | 6.199 | 6.365 | 0.175 | 6.000 |
+| Composition | false | true | 2 | 6.162 | 6.374 | 0.240 | 5.930 |
+| Composition | true | true | 1 | 6.200 | 6.303 | 0.193 | 5.985 |
+| Composition | true | true | 2 | 6.153 | 6.404 | 0.316 | 5.824 |
 
-- Peak cached bitmaps reached 10,240 bytes with caching enabled and zero with it disabled. The isolated native test process peaked at 132,116,480 bytes of working set, including readback fixtures.
+- Peak cached bitmaps reached 10,240 bytes with caching enabled and zero with it disabled. The isolated native test process peaked at 117,329,920 bytes of working set, including readback fixtures.
 - Both backends received zero WM_PAINT and WM_TIMER messages in a 500 ms idle observation. This does not measure process-wide wakeups or long-term memory stability.
 - The GPU test alternated regions, changed DPI and injected EndDraw, Present and Commit failures. It reconstructed submitted dirty pixels from GPU readback for comparison with a full render. GPU execution time, final desktop pixels and the separate decorative visual were not captured.
 
 ## Correctness and coverage
 
-The [shared coverage runner](../../scripts/coverage.ps1) measured instrumented production lines on Windows x64. Core and Fluent unit tests covered 14,064 of 18,080 lines (77.79%). Including integration and Gallery tests yielded the headless totals below. The script ran from outside the workspace. It excludes test modules, benchmarks, documentation examples and desktop-only probes from these counts.
+The [shared coverage runner](../../scripts/coverage.ps1) measured instrumented production lines on Windows x64. Core and Fluent unit tests covered 15,828 of 20,346 lines (77.79%). Including integration and Gallery tests yielded the headless totals below. It excludes test modules, benchmarks, documentation examples and desktop-only probes from these counts.
 
 | Library | Headless lines covered | Coverage |
 |---|---:|---:|
-| Mica Core | 9,426 / 12,262 | 76.87% |
-| Mica Fluent | 5,533 / 5,818 | 95.10% |
-| Both | 14,959 / 18,080 | 82.74% |
+| Mica Core | 11,617 / 14,699 | 79.03% |
+| Mica Fluent | 5,364 / 5,647 | 94.99% |
+| Both | 16,981 / 20,346 | 83.46% |
 
 The headless host uses a software surface. Native focus and capture, real IME composition, COM provider callbacks and GPU device recovery need a separate desktop run.
 
