@@ -214,6 +214,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
         self.reindex(|t| t.seen);
     }
 
+    /// Retarget changed controls at the current time. Untouched siblings
+    /// keep their tracks and are not sampled during this projection.
+    pub(crate) fn start_patch(&mut self, now: Instant) {
+        self.now = now;
+    }
+
     fn reindex(&mut self, keep: impl Fn(&Tween<A>) -> bool) {
         self.index.0.clear();
         let mut retained = 0;

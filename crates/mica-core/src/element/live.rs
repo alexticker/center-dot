@@ -359,6 +359,11 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
         ui.input.reset_projection();
         return false;
     }
+    if ui.input.motion.enabled {
+        ui.input
+            .motion
+            .start_patch(ui.input.clock.unwrap_or_else(std::time::Instant::now));
+    }
     let mut changed = column.changes.take();
     changed.sort_unstable();
     for &index in &changed {
