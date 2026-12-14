@@ -35,6 +35,19 @@ Use [gallery.ps1](tests/gallery.ps1) directly only on an idle desktop with Galle
 
 For a custom Cargo target directory, pass the executable path to the script with `-Binary`.
 
+### Measure library line coverage
+
+The [coverage script](tests/coverage.ps1) uses PowerShell 7.4 and LLVM tools compatible with your Rust compiler. It looks in the Rust toolchain, PATH and Visual Studio. Pass `-LlvmBin` to select the directory containing `llvm-cov.exe` and `llvm-profdata.exe`.
+
+```powershell
+pwsh -File crates/fluent-ui/tests/coverage.ps1
+pwsh -File crates/fluent-ui/tests/coverage.ps1 -IncludeDesktop
+```
+
+The first command runs without windows. It reports library unit tests alone, then adds Gallery tests. The second command also runs the isolated desktop checks for all samples, the native color dialog and the performance page. Keep the session unlocked for this run. Instrumentation affects timings.
+
+The per-file CSVs in `target/fluent-ui-coverage/<run>` count instrumented lines under `src/`. They exclude `tests.rs`, `tests/` and inline `#[cfg(test)]` items. Doc tests and ignored tests run separately. The raw LCOV exports retain test code and examples.
+
 ## Add a window
 
 This package inherits workspace dependencies and is marked `publish = false`. Use a path relative to the consuming manifest. The root package uses this entry.

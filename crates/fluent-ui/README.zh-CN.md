@@ -35,6 +35,19 @@ pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/ex
 
 如果自定义了 Cargo 构建目录，可通过脚本的 `-Binary` 参数指定可执行文件路径。
 
+### 测量组件库行覆盖率
+
+[覆盖率脚本](tests/coverage.ps1) 需要 PowerShell 7.4 和与 Rust 编译器兼容的 LLVM 工具。脚本依次在 Rust 工具链、PATH 和 Visual Studio 中查找。也可以用 `-LlvmBin` 指定包含 `llvm-cov.exe` 和 `llvm-profdata.exe` 的目录。
+
+```powershell
+pwsh -File crates/fluent-ui/tests/coverage.ps1
+pwsh -File crates/fluent-ui/tests/coverage.ps1 -IncludeDesktop
+```
+
+第一条命令全程无窗口，先统计组件库单测，再加入 Gallery 测试。第二条还会在独立桌面运行全部示例、原生颜色编辑对话框和性能页检查，运行期间请保持会话解锁。插桩会影响计时结果。
+
+每次运行在 `target/fluent-ui-coverage/<run>` 下生成逐文件 CSV，只统计 `src/` 中有计数的源码行，排除 `tests.rs`、`tests/` 和内联 `#[cfg(test)]` 项。文档测试和标记为忽略的测试单独运行。原始 LCOV 导出仍保留测试代码和示例。
+
 ## 创建窗口
 
 该包继承工作区依赖，设置了 `publish = false`。路径相对于使用方的 `Cargo.toml`。根包采用以下写法。
