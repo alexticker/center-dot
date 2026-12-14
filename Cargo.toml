@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/fluent-ui"]
-default-members = [".", "crates/fluent-ui"]
+members = ["crates/fluent-ui", "crates/mica-core"]
+default-members = [".", "crates/fluent-ui", "crates/mica-core"]
 resolver = "3"
 
 [workspace.dependencies]
