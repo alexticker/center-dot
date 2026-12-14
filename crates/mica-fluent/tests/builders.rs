@@ -1,0 +1,245 @@
+//! Exercise the same public imports an application uses. These tests render
+//! offscreen with real input projection, DirectWrite and automation semantics.
+use mica_fluent::{prelude::*, testing::TestApp, uia::Kind};
+
+#[test]
+fn nested_builders_reflow_cards_and_deliver_typed_actions() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Action {
+        Toggle,
+        Opacity,
+        Save,
+        Discard,
+    }
+
+    fn appearance(title: &str) -> impl IntoElement<'_, Action> {
+        settings_group(title)
+            .child(
+                settings_card("Enable outline").icon("\u{E7C1}").content(
+                    toggle_switch()
+                        .name("Outline")
+                        .checked(true)
+                        .on_change(Action::Toggle),
+                ),
+            )
+            .child(
+                settings_card("Opacity")
+                    .description("Adjust transparency")
+                    .min_width(144.)
+                    .content(
+                        slider()
+                            .name("Opacity")
+                            .range(-50, 50)
+                            .value(90)
+                            .on_change(Action::Opacity),
+                    ),
+            )
+    }
+
+    let mut app = TestApp::new(540., 600., |_| {
+        column()
+            .padding(8.)
+            .gap(12.)
+            .child(text("Settings").typography(Typography::Title))
+            .child(appearance("Appearance"))
+            .child(
+                row()
+                    .gap(8.)
+                    .align_center()
+                    .child(
+                        button("Save")
+                            .accent()
+                            .name("Save settings")
+                            .on_click(Action::Save),
+                    )
+                    .child(button("Discard").disabled().on_click(Action::Discard)),
+            )
+            .into_element()
+    });
+    let nodes = app.semantics(|a| format!("{a:?}"));
+    assert_eq!(nodes[0].kind(), &Kind::Toggle(true));
+    assert_eq!(nodes[0].name(), "Outline");
+    assert_eq!(nodes[1].kind(), &Kind::Slider(-50, 50, 50));
+    assert_eq!(nodes[2].name(), "Save settings");
+    assert_eq!(nodes[3].kind(), &Kind::DisabledButton);
+    let save = nodes[2].bounds();
+    let discard = nodes[3].bounds();
+    assert_eq!(save.right + 8., discard.left);
+    assert_eq!(app.click(discard.left + 8., discard.top + 8.), None);
+    assert_eq!(app.click(save.left + 8., save.top + 8.), Some(Action::Save));
+    app.resize(240., 600.);
+    let narrow = app.semantics(|a| format!("{a:?}"));
+    assert!(narrow[2].bounds().top > save.top);
+}
+
+#[test]
+fn bound_builders_share_the_retained_stack_and_update_one_projection() {
+    let mut app: TestApp<u8, _> = TestApp::with_model(
+        260.,
+        144.,
+        None,
+        |model, env| {
+            let (volume, visible, name) = model
+                .get_or_insert_with(|| {
+                    (
+                        env.runtime.signal(10),
+                        env.runtime.signal(true),
+                        env.runtime.signal(String::from("Save")),
+                    )
+                })
+                .clone();
+            let all_visible = visible.clone();
+            column()
+                .gap(4.)
+                .child(
+                    slider()
+                        .name("Volume")
+                        .value(bind("level", move || volume.get()))
+                        .on_change(0),
+                )
+                .child(
+                    toggle_switch()
+                        .name("Visible")
+                        .checked(bind("visible", move || visible.get()))
+                        .on_change(1),
+                )
+                .child(
+                    button(bind("title", move || name.get()))
+                        .accent()
+                        .on_click(2),
+                )
+                .child(
+                    checkbox("All visible")
+                        .checked(bind("all", move || all_visible.get().then_some(true)))
+                        .on_change(3),
+                )
+                .into_element()
+        },
+        |_, _| false,
+    );
+    let initial = app.snapshot(|n| n.to_string());
+    app.model.as_ref().unwrap().0.set(88);
+    assert!(app.refresh());
+    let stats = app.stats();
+    assert_eq!(
+        (stats.built, stats.measured, stats.arranged, stats.projected),
+        (0, 0, 0, 1)
+    );
+    let next = app.snapshot(|n| n.to_string());
+    assert_eq!(next.changes_since(&initial).properties, ["0"]);
+    assert_eq!(next.nodes[0].kind(), &Kind::Slider(0, 100, 88));
+    let (_, visible, name) = app.model.as_ref().unwrap();
+    visible.set(false);
+    name.set("Apply".into());
+    assert!(app.refresh());
+    assert_eq!(app.stats().projected, 3);
+    let snapshot = app.snapshot(|n| n.to_string());
+    assert_eq!(snapshot.nodes[1].kind(), &Kind::Toggle(false));
+    assert_eq!(snapshot.nodes[2].name(), "Apply");
+    assert_eq!(snapshot.nodes[3].kind(), &Kind::Mixed);
+    app.redraw();
+    snapshot.assert_matches(&app.snapshot(|n| n.to_string()));
+}
+
+#[test]
+fn text_builder_measures_with_the_same_weight_used_for_wrapping() {
+    use mica_fluent::{
+        draw::{WEIGHT_SEMIBOLD, text_size_with_weight},
+        tokens,
+    };
+    let title = "An unusually wide title that spans several lines";
+    let paragraph: Element<u8> = text(title).typography(Typography::Title).into_element();
+    for width in [96., 208., 420.] {
+        assert_eq!(
+            paragraph.height_for(width),
+            text_size_with_weight(title, tokens::TITLE, WEIGHT_SEMIBOLD, width).height
+        );
+    }
+}
+
+#[test]
+fn static_and_bound_controls_share_pixels_hit_targets_and_semantics() {
+    use mica_fluent::{Pointer, input::Phase};
+    let mut fixed: TestApp<u8> = TestApp::new(240., 160., |_| {
+        column()
+            .gap(4.)
+            .child(slider().value(45).on_change(1))
+            .child(slider().value(12).on_change(2))
+            .child(toggle_switch().name("Alerts").checked(true).on_change(3))
+            .child(checkbox("Sound").checked(None).on_change(4))
+            .into_element()
+    });
+    let mut bound: TestApp<u8> = TestApp::new(240., 160., |_| {
+        column()
+            .gap(4.)
+            .child(slider().value(bind("first", || 45)).on_change(1))
+            .child(slider().value(bind("second", || 12)).on_change(2))
+            .child(
+                toggle_switch()
+                    .name("Alerts")
+                    .checked(bind("alerts", || true))
+                    .on_change(3),
+            )
+            .child(
+                checkbox("Sound")
+                    .checked(bind("sound", || None))
+                    .on_change(4),
+            )
+            .into_element()
+    });
+    let original = fixed.snapshot(|a| a.to_string());
+    original.assert_matches(&bound.snapshot(|a| a.to_string()));
+    assert_eq!(original.nodes[2].name(), "Alerts");
+    let gap = original.hits[0].bottom + 2.;
+    for app in [&mut fixed, &mut bound] {
+        assert_eq!(app.pointer(Phase::Down, 120., gap), Pointer::Idle);
+        assert!(!app.runtime().captured());
+        app.pointer(Phase::Up, 120., gap);
+        assert_eq!(app.pointer(Phase::Down, 9., gap + 6.), Pointer::Set(2, 0));
+        app.pointer(Phase::Up, 9., gap + 6.);
+        assert_eq!(app.click(230., original.hits[2].top + 12.), Some(3));
+    }
+}
+
+#[test]
+fn natural_size_follows_visible_text_and_text_scale() {
+    use mica_fluent::{
+        layout::{Constraints, Size},
+        style,
+    };
+    const LABEL: &str = "Open advanced settings";
+    let limits = Constraints::new(Size::default(), Size::new(1200., 500.));
+    let measure = |element: Element<u8>| element.measure(limits);
+    for scale in [1., 1.75] {
+        style::with_text_scale(scale, || {
+            let expected = measure(button(LABEL).on_click(1));
+            assert!(expected.width > 96.);
+            assert_eq!(expected.height, style::control_height());
+            assert_eq!(measure(button(LABEL).name("Open").on_click(1)), expected);
+            assert_eq!(measure(button(LABEL).disabled().on_click(1)), expected);
+            assert_eq!(
+                measure(button(bind("label", || LABEL.to_owned())).on_click(1)),
+                expected
+            );
+            let checkbox_size = measure(checkbox("Alerts").checked(true).on_change(2));
+            assert_eq!(checkbox_size.height, expected.height);
+            assert_eq!(
+                measure(
+                    checkbox("Alerts")
+                        .checked(bind("alerts", || true))
+                        .on_change(2)
+                ),
+                checkbox_size
+            );
+            assert_eq!(
+                measure(
+                    toggle_switch()
+                        .name(LABEL)
+                        .checked(bind("toggle", || true))
+                        .on_change(3)
+                ),
+                measure(toggle_switch().name(LABEL).checked(true).on_change(3)),
+            );
+        });
+    }
+}

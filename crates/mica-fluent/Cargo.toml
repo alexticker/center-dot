@@ -1,0 +1,13 @@
+[package]
+name = "mica-fluent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Fluent Design controls and themes for Mica"
+
+[dependencies]
+mica-core = { path = "../mica-core" }
+windows-core.workspace = true
+windows-numerics.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Direct2D", "Win32_Graphics_DirectWrite"] }
