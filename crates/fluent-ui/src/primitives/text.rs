@@ -371,6 +371,23 @@ mod tests {
     }
 
     #[test]
+    fn undo_history_evicts_only_the_oldest_edits_and_forking_discards_redo() {
+        let mut edit = TextEdit::new("");
+        for _ in 0..HISTORY + 1 {
+            assert!(edit.insert("字"));
+        }
+        for _ in 0..HISTORY {
+            assert!(edit.undo());
+        }
+        assert!(!edit.undo());
+        assert_eq!(edit.text(), "字");
+        assert!(edit.redo());
+        assert!(edit.insert("a"));
+        assert!(!edit.redo());
+        assert_eq!(edit.text(), "字字a");
+    }
+
+    #[test]
     fn movement_selection_and_deletion_treat_a_grapheme_as_one_character() {
         for cluster in ["a\u{301}", "🇨🇳", "👩🏽‍🔧", "👨‍👩‍👧‍👦", "1️⃣", "क्ष", "한"]
         {

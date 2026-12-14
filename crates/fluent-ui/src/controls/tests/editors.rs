@@ -95,6 +95,34 @@ fn search_projects_committed_text_and_restores_full_field_after_clear() {
 }
 
 #[test]
+fn cancelling_search_preedit_preserves_the_selection_for_replacement_and_undo() {
+    let mut input = Window::default();
+    let mut query = SearchBox::default();
+    query.set_text("中😀文");
+    paint(&mut input, |ui| {
+        ui.search_box(rect_f(40., 40., 240., 32.), 1, 2, "Filter", &query)
+    });
+    query.set_caret("中".len(), false);
+    assert!(query.place_caret(230., true));
+    query.composition(&Composition::Update {
+        text: "zi".into(),
+        caret: 2,
+    });
+    assert!(query.key_with_paste(8, false, None)); // Backspace belongs to the IME.
+    assert!(query.composing());
+    assert!(query.key_with_paste(27, false, None));
+    assert!(!query.composing());
+    assert_eq!(&query.text()[query.selection()], "😀文");
+    query.key_with_paste(86, true, Some("字"));
+    assert_eq!(query.text(), "中字");
+    assert!(!query.selected());
+    assert!(!query.place_caret(230., true)); // The old layout is now stale.
+    query.key_with_paste(90, true, None);
+    assert_eq!(query.text(), "中😀文");
+    assert_eq!(&query.text()[query.selection()], "😀文");
+}
+
+#[test]
 fn narrow_search_does_not_steal_clicks_from_the_previous_control() {
     let mut input = Window::default();
     let mut query = SearchBox::default();
