@@ -31,6 +31,7 @@ impl Spectrum {
         }
     }
 }
+
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     /// Combine with sliders for keyboard and assistive access to all HSV channels.
     pub fn color_spectrum(
@@ -127,6 +128,58 @@ pub struct ColorPicker<'a, A> {
     pub actions: PickerActions<A>,
     pub swatches: &'a [u32],
 }
+/// Shared geometry for the inline picker and its containing scroll viewport.
+struct PickerLayout {
+    swatch_columns: usize,
+    swatch_y: f32,
+    height: f32,
+    stacked: bool,
+    model: f32,
+    channel_y: f32,
+    pitch: f32,
+    control: f32,
+    sample: f32,
+}
+impl PickerLayout {
+    fn new(width: f32, labels: &PickerLabels<'_>, count: usize) -> Self {
+        let inner = (width - 36.).max(0.);
+        let control = crate::style::control_height();
+        let sample = (114. * crate::style::text_scale()).min(inner * 0.6);
+        let stacked = inner
+            < label_width(labels.model, 14., WEIGHT_NORMAL) + 184. * crate::style::text_scale()
+            || inner < label_width(labels.swatches, 14., WEIGHT_NORMAL) + 24. + count as f32 * 37.
+            || crate::style::text_scale() > 1.3;
+        let model = 215.;
+        let channel_y = model
+            + if stacked {
+                control * 2. + 16.
+            } else {
+                control + 17.
+            };
+        let pitch = control + if stacked { 32. } else { 9. };
+        let swatch_columns = ((inner / 37.) as usize).max(1);
+        let swatch_y = channel_y + 4. * pitch + if stacked { control } else { 0. };
+        let rows = count.max(1).div_ceil(swatch_columns);
+        Self {
+            control,
+            sample,
+            model,
+            channel_y,
+            pitch,
+            stacked,
+            swatch_y,
+            swatch_columns,
+            height: swatch_y + 68. + (rows - 1) as f32 * 42.,
+        }
+    }
+}
+
+impl<A> ColorPicker<'_, A> {
+    pub fn height_for(&self, width: f32) -> f32 {
+        PickerLayout::new(width, &self.labels, self.swatches.len()).height
+    }
+}
+
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     /// A complete picker card. Allow 320 DIPs plus room for the swatch row.
     /// The host decides whether to open a native dialog for the hex command.
@@ -145,30 +198,59 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             swatches,
         } = picker;
         let x = ui.left + 18.;
-        let width = ui.card_width() - 36.;
-        let outer = rect_f(ui.left, top, ui.card_width(), 496.);
+        let width = (ui.card_width() - 36.).max(0.);
+        let layout = PickerLayout::new(ui.card_width(), &labels, swatches.len());
+        let outer = rect_f(ui.left, top, ui.card_width(), layout.height);
         draw_fluent_card(ui.rt, outer, 0., false, ui.pal);
         let [field, sample] = row(
             rect_f(x, top + 18., width, 182.),
             16.,
-            [Track::flex(1.), Track::fixed(114.)],
+            [Track::flex(1.), Track::fixed(layout.sample)],
         );
         ui.color_spectrum(field, actions.spectrum, labels.spectrum, color, spectrum);
-        ui.color_preview(rect_f(sample.left, sample.top, 114., 138.), color);
+        ui.color_preview(
+            rect_f(
+                sample.left,
+                sample.top,
+                layout.sample,
+                170. - layout.control,
+            ),
+            color,
+        );
         ui.button(
-            rect_f(sample.left, top + 168., 114., 32.),
+            rect_f(
+                sample.left,
+                top + 200. - layout.control,
+                layout.sample,
+                layout.control,
+            ),
             &format!("#{:08X}", color.argb()),
             actions.hex,
             false,
         );
         ui.label(
             labels.model,
-            rect_f(x, top + 215., 136., 34.),
+            rect_f(
+                x,
+                top + layout.model,
+                if layout.stacked { width } else { width - 166. },
+                layout.control,
+            ),
             14.,
             ui.pal.text_primary,
         );
         ui.segments(
-            rect_f(ui.right() - 174., top + 216., 156., 32.),
+            rect_f(
+                if layout.stacked { x } else { ui.right() - 174. },
+                top + layout.model
+                    + if layout.stacked {
+                        layout.control + 4.
+                    } else {
+                        0.
+                    },
+                if layout.stacked { width } else { 156. },
+                layout.control,
+            ),
             &[
                 ("RGB", (actions.mode)(false)),
                 ("HSV", (actions.mode)(true)),
@@ -178,11 +260,25 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         let channels = if hsv { Channel::HSV } else { Channel::RGB };
         for (i, ch) in channels.into_iter().chain([Channel::Alpha]).enumerate() {
             let name = (labels.channel)(ch);
-            let y = top + 264. + i as f32 * 41.;
+            let y = top + layout.channel_y + i as f32 * layout.pitch;
+            let label_width = if layout.stacked {
+                (width - 66.).max(0.)
+            } else {
+                88.
+            };
             let value = color.channel(ch);
-            ui.label(name, rect_f(x, y, 88., 26.), 14., ui.pal.text_primary);
+            ui.label(
+                name,
+                rect_f(x, y, label_width, layout.control - 6.),
+                14.,
+                ui.pal.text_primary,
+            );
             ui.slider(
-                rect_f(x + 105., y + 3., width - 172., 20.),
+                if layout.stacked {
+                    rect_f(x + 9., y + layout.control + 3., (width - 18.).max(0.), 20.)
+                } else {
+                    rect_f(x + 105., y + 3., (width - 172.).max(0.), 20.)
+                },
                 Slider {
                     name,
                     action: (actions.channel)(ch),
@@ -192,24 +288,36 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             );
             ui.centered(
                 &value.to_string(),
-                rect_f(ui.right() - 64., y, 46., 26.),
+                rect_f(ui.right() - 78., y, 60., layout.control - 6.),
                 14.,
                 ui.pal.text_primary,
             );
         }
         ui.label(
             labels.swatches,
-            rect_f(x, top + 436., 105., 40.),
+            rect_f(
+                x,
+                top + layout.swatch_y + if layout.stacked { -layout.control } else { 8. },
+                width,
+                layout.control + 8.,
+            ),
             14.,
             ui.pal.text_primary,
         );
-        ui.swatches(
-            (ui.right() - 16., top + 428.),
-            labels.color,
-            swatches,
-            color.argb() & 0xffffff,
-            actions.swatch,
-        );
+        for (row, chunk) in swatches.chunks(layout.swatch_columns).enumerate() {
+            ui.keyed(crate::Key("picker.swatches", row as u64), |row_ui| {
+                row_ui.swatches(
+                    (
+                        row_ui.right() - 16.,
+                        top + layout.swatch_y + row as f32 * 42.,
+                    ),
+                    labels.color,
+                    chunk,
+                    color.argb() & 0xffffff,
+                    actions.swatch,
+                );
+            });
+        }
         outer.bottom
     }
 }

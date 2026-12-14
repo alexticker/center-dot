@@ -270,9 +270,25 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self::widget(move |ui, r| ui.color_preview(r, color)).sized(48., 48.)
     }
     pub fn color_picker(picker: ColorPicker<'a, A>) -> Self {
-        Self::card_content(move |ui, r| {
-            ui.color_picker(r.top, picker);
-        })
+        Self::with_content(
+            picker,
+            |picker, c| {
+                let w = c.max_size().width.min(600.);
+                Size::new(
+                    w,
+                    picker.height_for(if c.max_size().width.is_finite() {
+                        c.max_size().width
+                    } else {
+                        w
+                    }),
+                )
+            },
+            |picker, ui, r| {
+                Self::in_card(ui, r, |ui, r| {
+                    ui.color_picker(r.top, picker);
+                })
+            },
+        )
     }
     pub fn list_row(name: impl Into<Label<'a>>, id: A, selected: bool) -> Self {
         let name = name.into();
