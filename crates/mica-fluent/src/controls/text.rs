@@ -37,9 +37,14 @@ fn origin_x(width: f32, available: f32, cursor: f32, right: bool) -> f32 {
     }
 }
 
+pub(crate) enum Field {
+    Plain,
+    Search { show_icon: bool },
+}
+
 pub(crate) trait TextControls<A, P>: Sized {
     fn text_box(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit);
-    fn text_field(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit, search: bool);
+    fn text_field(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit, kind: Field);
     fn edit_line(
         &mut self,
         area: Rect,
@@ -53,22 +58,22 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, 
     /// Plain text with ValuePattern and TextPattern support. Keep the editor in
     /// application state and route focused input to its key and IME methods.
     fn text_box(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit) {
-        self.text_field(area, id, placeholder, state, false);
+        self.text_field(area, id, placeholder, state, Field::Plain);
     }
 
-    fn text_field(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit, search: bool) {
+    fn text_field(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit, kind: Field) {
         let p = self.pal;
+        let show_icon = matches!(kind, Field::Search { show_icon: true });
         let mut field = area;
-        if search && !state.text().is_empty() {
+        if show_icon && !state.text().is_empty() {
             field.right -= 32.;
         }
         let (hover, _) = self.input.register(field, id, || {
             (
                 placeholder.to_owned(),
-                if search {
-                    Kind::Search(state.text().to_owned())
-                } else {
-                    Kind::Text(state.text().to_owned())
+                match kind {
+                    Field::Search { .. } => Kind::Search(state.text().to_owned()),
+                    Field::Plain => Kind::Text(state.text().to_owned()),
                 },
             )
         });
@@ -104,7 +109,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, 
                 p.control_strong_border
             },
         );
-        let available = (w - if search { 50. } else { 22. }).max(0.);
+        let available = (w - if show_icon { 50. } else { 22. }).max(0.);
         let pad = if state.is_multiline() { 6. } else { 0. };
         let inner = rect_f(
             area.left + 11.,
@@ -133,7 +138,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, 
         right: bool,
     ) {
         let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let project = |ui: &mut Self, geometry: Geometry| {
+            if !right {
+                ui.input.attach_editor(|| Editor {
+                    policy: edit.policy(),
+                    selection: edit.selection(),
+                    geometry: geometry.clone(),
+                });
+            }
+            edit.cache_hit(geometry);
+        };
         if w < 1. || h < 1. {
+            // Keep UIA policy and selection, dropping the previous size's hit map.
+            project(self, Geometry::default());
             return;
         }
         let view = edit.display();
@@ -205,14 +222,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, 
             },
             multiline,
         };
-        if !right {
-            self.input.attach_editor(|| Editor {
-                policy: edit.policy(),
-                selection: edit.selection(),
-                geometry: geometry.clone(),
-            });
-        }
-        edit.cache_hit(geometry);
+        project(self, geometry);
         let cursor = rect_f(
             origin.x + cursor.left,
             origin.y + cursor.top,

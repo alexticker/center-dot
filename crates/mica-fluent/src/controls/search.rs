@@ -1,5 +1,6 @@
 //! A single-line query with keyboard editing and UI Automation Value support.
 use crate::controls::extensions::TextControls;
+use crate::controls::text::Field;
 use crate::{Ui, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
@@ -18,7 +19,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SearchControls<A, P> for Ui<'_, A
         // Reserve the trailing icon only when the remaining text area is
         // usable. A narrow field must never register a button over a sibling.
         let show_icon = w > 50. && h >= 16.;
-        self.text_field(area, id, placeholder, state.editor(), show_icon);
+        self.text_field(
+            area,
+            id,
+            placeholder,
+            state.editor(),
+            Field::Search { show_icon },
+        );
         if !show_icon {
             return;
         }

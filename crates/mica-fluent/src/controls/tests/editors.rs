@@ -214,6 +214,46 @@ fn search_projects_committed_text_and_restores_full_field_after_clear() {
 }
 
 #[test]
+fn resizing_search_preserves_its_role_and_edit_policy_when_the_icon_or_text_disappears() {
+    use crate::{testing::TestApp, text::TextInputClient, uia::Request};
+    let mut query = SearchBox::default();
+    query.set_text("Find me");
+    let policy = query.editor().policy();
+    let mut app = TestApp::with_model(
+        120.,
+        32.,
+        query,
+        |query, _| crate::widget::search_box::<u8, ()>(1, 2, "Filter", query),
+        |_, _| false,
+    );
+    let id = app.node_at(0).unwrap();
+    for (width, height, icon) in [
+        (120., 32., true),
+        (44., 32., false),
+        (20., 32., false),
+        (120., 12., false),
+        (120., 32., true),
+    ] {
+        app.resize(width, height);
+        let nodes = app.semantics(|a| a.to_string());
+        assert_eq!(app.node_at(0), Some(id));
+        assert_eq!(nodes.len(), if icon { 2 } else { 1 });
+        assert_eq!(nodes[0].kind(), &Kind::Search("Find me".into()));
+        assert_eq!(nodes[0].editor_policy(), Some(policy));
+        assert_eq!(
+            nodes[0].bounds().right,
+            if icon { width - 32. } else { width }
+        );
+        assert!(
+            app.automation(id, Request::Text("字".repeat(policy.limit + 1)))
+                .is_none()
+        );
+        let bounds = app.model.editor().bounds_for_range(0..1);
+        assert_eq!(bounds.is_empty(), width == 20.);
+    }
+}
+
+#[test]
 fn cancelling_search_preedit_preserves_the_selection_for_replacement_and_undo() {
     let mut input = Window::default();
     let mut query = SearchBox::default();
