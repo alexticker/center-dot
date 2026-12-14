@@ -98,3 +98,37 @@ impl ISelectionProvider_Impl for Child_Impl {
         .into())
     }
 }
+
+impl ISelectionProvider2_Impl for Child_Impl {
+    fn FirstSelectedItem(&self) -> Result<IRawElementProviderSimple> {
+        self.selection_endpoint(false)
+    }
+    fn LastSelectedItem(&self) -> Result<IRawElementProviderSimple> {
+        self.selection_endpoint(true)
+    }
+    fn CurrentSelectedItem(&self) -> Result<IRawElementProviderSimple> {
+        // These containers are single-selection. Focus may be on a different
+        // member while navigating a toolbar or dropdown with the keyboard.
+        self.selection_endpoint(false)
+    }
+    fn ItemCount(&self) -> Result<i32> {
+        let data = self.tree.data.lock().unwrap();
+        let owner = data.index(self.id).ok_or_else(unavailable)?;
+        Ok(data.hierarchy.selection(owner).count() as i32)
+    }
+}
+
+impl Child_Impl {
+    fn selection_endpoint(&self, last: bool) -> Result<IRawElementProviderSimple> {
+        let data = self.tree.data.lock().unwrap();
+        let owner = data.index(self.id).ok_or_else(unavailable)?;
+        let mut members = data.hierarchy.selection(owner);
+        let index = if last {
+            members.next_back()
+        } else {
+            members.next()
+        }
+        .ok_or_else(Error::empty)?;
+        Ok(self.tree.child(data.nodes[index].id).into())
+    }
+}

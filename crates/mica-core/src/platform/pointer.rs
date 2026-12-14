@@ -1,12 +1,22 @@
 //! Translate Win32 mouse messages at the boundary. State lives in WindowRuntime.
-use crate::{Pointer, ScrollBar, WindowRuntime, input::Phase};
+use crate::{
+    Pointer, ScrollBar, WindowRuntime,
+    input::{Modifiers, Phase, PointerDevice, PointerEvent, PointerKind},
+};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT},
+    Graphics::Gdi::ScreenToClient,
     UI::{
         Input::KeyboardAndMouse::{
             GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
         },
-        WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE},
+        Input::Pointer::{
+            GetPointerInfo, POINTER_FLAG_CANCELED, POINTER_FLAG_PRIMARY, POINTER_INFO,
+        },
+        WindowsAndMessaging::{
+            PT_PEN, PT_TOUCH, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
+        },
     },
 };
 /// SetCapture belongs to the thread. Releasing an obsolete lease must
@@ -58,7 +68,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         })
     }
 
-    fn sync_native_capture(&mut self, hwnd: HWND, phase: Phase, captured: bool) {
+    pub(crate) fn sync_native_capture(&mut self, hwnd: HWND, phase: Phase, captured: bool) {
         unsafe {
             if self.captured() && !captured {
                 SetCapture(hwnd);
@@ -86,9 +96,53 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
 
 pub(super) fn phase(msg: u32) -> Option<Phase> {
     match msg {
-        WM_LBUTTONDOWN => Some(Phase::Down),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => Some(Phase::Down),
         WM_LBUTTONUP => Some(Phase::Up),
         WM_MOUSEMOVE => Some(Phase::Move),
         _ => None,
     }
+}
+
+pub(super) fn client_position(hwnd: HWND, mut point: POINT, dpi: u32) -> Option<(f32, f32)> {
+    if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+        return None;
+    }
+    let scale = 96. / dpi.max(1) as f32;
+    Some((point.x as f32 * scale, point.y as f32 * scale))
+}
+
+/// Touch and pen are implicitly captured by Windows. Only the primary
+/// contact drives the single-focus control state machine. Leave unknown
+/// devices to DefWindowProc to preserve their compatibility mouse input.
+pub(super) fn contact_event(
+    hwnd: HWND,
+    msg: u32,
+    id: u32,
+    dpi: u32,
+    modifiers: Modifiers,
+) -> Option<PointerEvent> {
+    let mut info = POINTER_INFO::default();
+    unsafe { GetPointerInfo(id, &mut info) }.ok()?;
+    let device = match info.pointerType {
+        PT_TOUCH => PointerDevice::Touch,
+        PT_PEN => PointerDevice::Pen,
+        _ => return None,
+    };
+    if !info.pointerFlags.contains(POINTER_FLAG_PRIMARY) {
+        return None;
+    }
+    let kind = match msg {
+        _ if info.pointerFlags.contains(POINTER_FLAG_CANCELED) => PointerKind::Cancel,
+        WM_POINTERDOWN => PointerKind::Down,
+        WM_POINTERUPDATE => PointerKind::Move,
+        WM_POINTERUP => PointerKind::Up,
+        _ => return None,
+    };
+    Some(PointerEvent {
+        kind,
+        device,
+        id,
+        modifiers,
+        position: client_position(hwnd, info.ptPixelLocation, dpi)?,
+    })
 }

@@ -5,7 +5,7 @@ use crate::{
     Hit, Pointer, ScrollBar, WindowRuntime,
     damage::Damage,
     element::Rect,
-    input::{Navigation, Phase},
+    input::{EventResponse, Navigation, Phase, PointerDevice, PointerEvent, PointerKind, Shortcut},
     uia::Request,
 };
 
@@ -87,16 +87,36 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Route<'_, A, P> {
 pub(crate) trait EventHost<A: Copy + PartialEq, P: Copy + PartialEq> {
     fn route(&mut self) -> Route<'_, A, P>;
     fn deliver(&mut self, event: Event<A>) -> bool;
-    fn pointer_input(&mut self, phase: Phase, xy: (f32, f32)) -> Pointer<A>;
+    fn pointer_input(&mut self, phase: Phase, event: PointerEvent) -> Pointer<A>;
+    fn native_window(&self) -> Option<windows::Win32::Foundation::HWND> {
+        None
+    }
+    fn prepare_press(&mut self) {}
 
     fn route_event(&mut self, event: Event<A>) -> bool {
+        self.route_event_at(event, None)
+    }
+
+    fn route_event_at(&mut self, event: Event<A>, target: Option<crate::NodeId>) -> bool {
         let input = self.route().input;
         let layer = input.top_layer();
+        let origin = match event {
+            Event::Activate(action) => input.targets_for(action),
+            _ => target,
+        };
+        match input.local_event(&event, origin) {
+            EventResponse::Handled => return true,
+            EventResponse::Emit(action) => {
+                self.route_model(Event::Activate(action));
+                return true;
+            }
+            EventResponse::Pass => {}
+        }
         if layer.is_some() && event.page_input() {
-            return true;
+            return !matches!(event, Event::Key { .. });
         }
         if let Event::Activate(action) = event {
-            let used = input.activate_control(action);
+            let used = input.activate_control_at(action, origin);
             // A choice can dismiss the layer and still reach the model.
             if used || layer != input.top_layer() {
                 input.reactive().wake(Damage::Full);
@@ -105,17 +125,32 @@ pub(crate) trait EventHost<A: Copy + PartialEq, P: Copy + PartialEq> {
                 return true;
             }
         }
-        let runtime = input.reactive().clone();
+        self.route_model(event)
+    }
+
+    fn route_model(&mut self, event: Event<A>) -> bool {
+        let runtime = self.route().input.reactive().clone();
         // Losing the native window can hide a hint or a modal surface.
         // An ignored key or focus notification needs no model redraw.
         let fallback = matches!(event, Event::Blur);
         runtime.window_event(|| self.deliver(event), fallback)
     }
 
-    fn route_key(&mut self, code: u32, ctrl: bool, shift: bool) -> Navigation<A> {
-        if self.route().input.top_layer().is_none()
-            && self.route_event(Event::Key { code, ctrl, shift })
-        {
+    fn route_key(&mut self, key: Shortcut) -> Navigation<A> {
+        if let Some(action) = self.route().input.shortcut_target(key) {
+            self.route_event(Event::Activate(action));
+            return Navigation::Activate(action);
+        }
+        let code = key.code;
+        let crate::input::Modifiers { ctrl, shift, alt } = key.modifiers;
+        if alt {
+            if self.route().input.alt_key(code) {
+                self.route().input.reactive().wake(Damage::Full);
+                return Navigation::Handled;
+            }
+            return Navigation::Pass;
+        }
+        if self.route_event(Event::Key { code, ctrl, shift }) {
             return Navigation::Handled;
         }
         let mut route = self.route();
@@ -183,34 +218,125 @@ pub(crate) trait EventHost<A: Copy + PartialEq, P: Copy + PartialEq> {
             Request::Text(text) => Event::Text(action, text),
             Request::TextSelection(range, _) => Event::TextSelection(action, range),
         };
-        self.route_event(event);
+        let target = self.route().input.node_at(index);
+        self.route_event_at(event, target);
         true
     }
 
-    fn route_pointer(&mut self, phase: Phase, (x, y): (f32, f32), shift: bool) -> Pointer<A> {
+    fn cancel_pointer(&mut self) {
+        if let Some(mut event) = self.route().input.contact() {
+            event.kind = PointerKind::Cancel;
+            self.filter_pointer(event);
+        }
+        self.route()
+            .input
+            .track_interaction(WindowRuntime::cancel_capture);
+    }
+
+    fn finish_pointer(&mut self, event: PointerEvent) {
+        self.route().input.track_interaction(|input| {
+            input.cancel_capture();
+            if event.device == PointerDevice::Touch {
+                input.mouse_leave();
+            }
+        });
+    }
+
+    fn filter_pointer(&mut self, event: PointerEvent) -> bool {
         let route = self.route();
-        let page_press = phase == Phase::Down && route.input.top_layer().is_none();
+        let response = route.input.local_pointer(event, route.fixed);
+        if let EventResponse::Emit(a) = response {
+            self.route_model(Event::Activate(a));
+        }
+        !matches!(response, EventResponse::Pass)
+    }
+
+    fn route_pointer(&mut self, event: PointerEvent) -> Pointer<A> {
+        if let Some(contact) = self.route().input.contact()
+            && (event.id != contact.id || event.device != contact.device)
+        {
+            return Pointer::Idle;
+        }
+        if event.kind == PointerKind::Cancel {
+            self.cancel_pointer();
+            return Pointer::Idle;
+        }
+        let selection = self.route().input.selection_drag();
+        if self.filter_pointer(event) {
+            if event.kind == PointerKind::Up {
+                self.finish_pointer(event);
+            }
+            return Pointer::Idle;
+        }
+        let Some(phase) = event.phase() else {
+            return Pointer::Idle;
+        };
+        let (x, y) = event.position;
+        let page_press = phase == Phase::Down && self.route().input.top_layer().is_none();
+        if page_press {
+            self.prepare_press();
+        }
+        let route = self.route();
+        if phase != Phase::Down
+            && let Some((id, previous)) = selection
+        {
+            if event.position != previous
+                && route.input.focused_node() == Some(id)
+                && let Some(action) = route.input.command(id)
+            {
+                self.route_event_at(
+                    Event::PlaceCaret {
+                        action,
+                        x,
+                        y,
+                        extend: true,
+                    },
+                    Some(id),
+                );
+            }
+            if phase == Phase::Up {
+                self.finish_pointer(event);
+            }
+            return Pointer::Idle;
+        }
         let had_focus =
             page_press && (route.input.focus.is_some() || route.input.text_caret().is_some());
         if page_press
-            && route.input.text_caret().is_some()
             && let Some(id) = route.input.focused_node()
+            && (route.input.text_caret().is_some() || route.input.is_editor(id))
             && route.input.target_at(x, y, route.fixed) == Some(id)
             && let Some(action) = route.input.command(id)
             && self.route_event(Event::PlaceCaret {
                 action,
                 x,
                 y,
-                extend: shift,
+                extend: event.modifiers.shift,
             })
         {
+            let hwnd = self.native_window();
+            self.route().input.track_interaction(|input| {
+                let captured = input.captured();
+                input.start_selection(id, event);
+                if let Some(hwnd) = hwnd
+                    && event.device == PointerDevice::Mouse
+                {
+                    input.sync_native_capture(hwnd, phase, captured);
+                }
+            });
             return Pointer::Idle;
         }
-        let result = self.pointer_input(phase, (x, y));
+        let previous_focus = page_press
+            .then(|| self.route().input.focused_node())
+            .flatten();
+        let pressed = self.route().input.pressed_node();
+        let result = self.pointer_input(phase, event);
+        if phase == Phase::Down {
+            self.route().input.start_gesture(event, false);
+        }
         // Root and nested scrollbar grabs retain keyboard focus.
         if had_focus && self.route().input.focus.is_none() && !matches!(result, Pointer::Scroll(_))
         {
-            self.route_event(Event::Focus(None));
+            self.route_event_at(Event::Focus(None), previous_focus);
         }
         match result {
             Pointer::Idle => {}
@@ -219,11 +345,16 @@ pub(crate) trait EventHost<A: Copy + PartialEq, P: Copy + PartialEq> {
                 self.route_event(Event::Activate(action));
             }
             Pointer::Set(action, value) => {
-                self.route_event(Event::Set(action, value));
+                self.route_event_at(Event::Set(action, value), pressed);
             }
             Pointer::Point(action, x, y) => {
-                self.route_event(Event::Point(action, x, y));
+                self.route_event_at(Event::Point(action, x, y), pressed);
             }
+        }
+        if phase == Phase::Up && event.device == PointerDevice::Touch {
+            self.route()
+                .input
+                .track_interaction(WindowRuntime::mouse_leave);
         }
         result
     }

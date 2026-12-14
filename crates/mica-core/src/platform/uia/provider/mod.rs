@@ -50,6 +50,10 @@ pub(super) fn doubles(values: &[f64]) -> Result<*mut SAFEARRAY> {
     }
 }
 impl Tree {
+    fn same_instance(&self, other: &Self) -> bool {
+        // The window manager may reuse an HWND after the old tree was retired.
+        std::sync::Arc::ptr_eq(&self.data, &other.data)
+    }
     pub(super) fn root(&self) -> Root {
         Root { tree: self.clone() }
     }
@@ -109,8 +113,8 @@ pub(super) struct Root {
     IValueProvider,
     IScrollItemProvider,
     IExpandCollapseProvider,
-    ISelectionProvider,
-    ITextProvider,
+    ISelectionProvider2,
+    ITextProvider2,
     IItemContainerProvider,
     ISelectionItemProvider
 )]
@@ -176,14 +180,16 @@ impl IRawElementProviderSimple_Impl for Child_Impl {
         let kind = node.kind;
         let this: IRawElementProviderSimple = self.to_interface();
         match (id, kind) {
-            (UIA_TextPatternId, _) if node.editor.is_some() => this.cast(),
+            (UIA_TextPatternId | UIA_TextPattern2Id, _) if node.editor.is_some() => this.cast(),
             (UIA_ItemContainerPatternId, _) if node.collection.is_some() => this.cast(),
             (
                 UIA_InvokePatternId,
                 Kind::Button | Kind::Link | Kind::ToggleButton(_) | Kind::Menu | Kind::Choice(_),
             ) => this.cast(),
             (UIA_SelectionItemPatternId, k) if k.selected().is_some() => this.cast(),
-            (UIA_SelectionPatternId, k) if k.owns_selection() => this.cast(),
+            (UIA_SelectionPatternId | UIA_SelectionPattern2Id, k) if k.owns_selection() => {
+                this.cast()
+            }
             (UIA_ScrollItemPatternId, Kind::Container(_)) => Err(Error::empty()),
             (
                 UIA_ExpandCollapsePatternId,
@@ -197,8 +203,27 @@ impl IRawElementProviderSimple_Impl for Child_Impl {
         }
     }
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
+        if matches!(id, UIA_PositionInSetPropertyId | UIA_SizeOfSetPropertyId) {
+            let data = self.tree.data.lock().unwrap();
+            let item = &data.nodes[data.index(self.id).ok_or_else(unavailable)?];
+            if let (Some(index), Some(parent)) = (item.item, item.parent)
+                && let Some((len, _)) = data.nodes.get(parent).and_then(|n| n.collection)
+            {
+                return Ok(virtual_item::position(id, index, len));
+            }
+            return Ok(VARIANT::default());
+        }
         let n = self.node()?;
         Ok(match id {
+            UIA_IsSelectionPatternAvailablePropertyId
+            | UIA_IsSelectionPattern2AvailablePropertyId => n.kind.owns_selection().into(),
+            UIA_IsSelectionItemPatternAvailablePropertyId => n.kind.selected().is_some().into(),
+            UIA_SelectionItemIsSelectedPropertyId => {
+                n.kind.selected().map(VARIANT::from).unwrap_or_default()
+            }
+            UIA_IsTextPatternAvailablePropertyId | UIA_IsTextPattern2AvailablePropertyId => {
+                n.editor.is_some().into()
+            }
             UIA_ControlTypePropertyId => match n.kind {
                 Kind::Container(Container::Group | Container::Selection) => UIA_GroupControlTypeId,
                 Kind::Container(Container::List) => UIA_ListControlTypeId,

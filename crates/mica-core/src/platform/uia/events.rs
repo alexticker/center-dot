@@ -118,6 +118,14 @@ impl Tree {
                     changed(UIA_IsOffscreenPropertyId, before.into(), after.into());
                 }
             }
+            if o.editor.is_some() != n.editor.is_some() {
+                for id in [
+                    UIA_IsTextPatternAvailablePropertyId,
+                    UIA_IsTextPattern2AvailablePropertyId,
+                ] {
+                    changed(id, o.editor.is_some().into(), n.editor.is_some().into());
+                }
+            }
             if let (Some(a), Some(b)) = (&o.editor, &n.editor) {
                 if a.policy.read_only != b.policy.read_only {
                     changed(
@@ -126,7 +134,7 @@ impl Tree {
                         b.policy.read_only.into(),
                     );
                 }
-                if a.selection != b.selection {
+                if o.text_selection() != n.text_selection() {
                     unsafe {
                         let _ = UiaRaiseAutomationEvent(&p, UIA_Text_TextSelectionChangedEventId);
                     }

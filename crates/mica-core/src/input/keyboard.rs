@@ -23,7 +23,9 @@ pub enum Navigation<A> {
 impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub fn advance(&mut self, delta: isize) {
         let current = self.focused_index();
-        let len = self.targets.len();
+        let scope = self.events.traversal(current, self.targets.len());
+        let first = scope.start;
+        let len = scope.end;
         let eligible = |&i: &usize| {
             let t = &self.targets[i];
             !t.passive && self.layers.admits(t.control.layer)
@@ -32,19 +34,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         // only for a larger jump that might wrap more than once.
         let steps = delta.unsigned_abs();
         let skip = if current.is_some() && steps > 1 {
-            (steps - 1) % (0..len).filter(eligible).count()
+            (steps - 1) % scope.filter(eligible).count()
         } else {
             0
         };
         let next = match (delta, current) {
             (0, Some(i)) => Some(i),
             (1.., _) => {
-                let start = current.map_or(0, |i| i + 1);
-                (start..len).chain(0..start).filter(eligible).nth(skip)
+                let start = current.map_or(first, |i| i + 1);
+                (start..len).chain(first..start).filter(eligible).nth(skip)
             }
             _ => {
                 let start = current.unwrap_or(len);
-                (0..start)
+                (first..start)
                     .rev()
                     .chain((start..len).rev())
                     .filter(eligible)
@@ -129,8 +131,11 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         } else {
             (37, 39)
         };
+        let scope = self.events.traversal(Some(i), self.targets.len());
         let eligible = |&n: &usize| {
-            !self.targets[n].passive && self.layers.admits(self.targets[n].control.layer)
+            scope.contains(&n)
+                && !self.targets[n].passive
+                && self.layers.admits(self.targets[n].control.layer)
         };
         match code {
             35 => range.clone().rev().find(eligible),

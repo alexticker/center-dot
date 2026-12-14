@@ -128,6 +128,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     /// Consume a control trigger or leave the action for the application.
     pub fn activate_control(&mut self, action: A) -> bool {
         let origin = self.targets_for(action);
+        self.activate_control_at(action, origin)
+    }
+
+    pub(crate) fn activate_control_at(&mut self, action: A, origin: Option<NodeId>) -> bool {
         let Some(route) = self
             .active_trigger()
             .or(origin)
@@ -141,11 +145,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     fn paint_route(&mut self, route: Route<A, P>) {
+        // Deferred panels are still children of their declarative trigger.
+        let parent = self.input.events.current;
+        self.input.events.current = self.input.listener(route.owner);
         if let Some(palette) = route.palette {
             self.with_palette(&palette, |ui| (route.paint)(ui, route.owner));
         } else {
             (route.paint)(self, route.owner);
         }
+        self.input.events.current = parent;
     }
 
     pub(crate) fn finish_layers(&mut self) {

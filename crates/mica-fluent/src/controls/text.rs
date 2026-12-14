@@ -143,6 +143,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for WidgetCont
                 ui.input.attach_editor(|| Editor {
                     policy: edit.policy(),
                     selection: edit.selection(),
+                    caret: edit.caret(),
                     geometry: geometry.clone(),
                 });
             }

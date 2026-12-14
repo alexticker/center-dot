@@ -100,6 +100,7 @@ struct Links {
     owner: Option<usize>,
     manages_selection: bool,
     selected: Option<bool>,
+    order: usize,
 }
 
 /// Indexed fragment relationships for a single accessible frame. All indices
@@ -111,6 +112,9 @@ pub struct Hierarchy {
     links: Vec<Links>,
     // Parents precede children here. Useful for a bottom-up bounds pass.
     order: Vec<usize>,
+    // Sparse selection index, ordered by container and reading order.
+    // A provider query need only walk the selected members of its own group.
+    selected: std::collections::BTreeSet<(usize, usize)>,
 }
 
 impl Hierarchy {
@@ -129,6 +133,7 @@ impl Hierarchy {
         let count = links.len();
         let mut roots = Children::default();
         let mut order = Vec::with_capacity(count);
+        let mut selected = std::collections::BTreeSet::new();
         let mut path = Vec::new();
         let mut visited = vec![false; count];
         for start in 0..count {
@@ -166,6 +171,12 @@ impl Hierarchy {
                 links[i].previous = previous;
                 links[i].parent = at;
                 links[i].owner = owner;
+                links[i].order = order.len();
+                if let Some(group) = owner
+                    && links[i].selected == Some(true)
+                {
+                    selected.insert((group, order.len()));
+                }
                 order.push(i);
                 at = Some(i);
             }
@@ -174,6 +185,7 @@ impl Hierarchy {
             roots,
             links,
             order,
+            selected,
         }
     }
 
@@ -207,16 +219,26 @@ impl Hierarchy {
         link.owner
     }
     /// Selected descendants, excluding the members of nested selection groups.
-    pub fn selection(&self, owner: usize) -> impl Iterator<Item = usize> + '_ {
-        self.order.iter().copied().filter(move |&i| {
-            let link = &self.links[i];
-            link.owner == Some(owner) && link.selected == Some(true)
-        })
+    pub fn selection(&self, owner: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.selected
+            .range((owner, 0)..=(owner, usize::MAX))
+            .map(|&(_, order)| self.order[order])
     }
 
     /// An existing hierarchy can be reused if order, roles and parents match.
     pub(crate) fn update_selection(&mut self, index: usize, selected: Option<bool>) {
-        self.links[index].selected = selected;
+        let link = &mut self.links[index];
+        if link.selected != selected
+            && let Some(group) = link.owner
+        {
+            let member = (group, link.order);
+            if selected == Some(true) {
+                self.selected.insert(member);
+            } else {
+                self.selected.remove(&member);
+            }
+        }
+        link.selected = selected;
     }
 
     pub(crate) fn parent_first(&self) -> &[usize] {
@@ -229,7 +251,7 @@ mod tests {
     use super::*;
     #[test]
     fn late_containers_keep_reading_order_and_own_only_their_selection() {
-        let tree = Hierarchy::from_nodes([
+        let mut tree = Hierarchy::from_nodes([
             (Some(3), &Kind::TreeItem(true)),
             (None, &Kind::Button),
             (Some(0), &Kind::TreeItem(false)),
@@ -245,6 +267,11 @@ mod tests {
         assert_eq!(tree.selection_container(2), Some(4));
         assert_eq!(tree.selection_container(5), None);
         assert_eq!(tree.selection(4).collect::<Vec<_>>(), [0]);
+        assert_eq!(tree.selection(5).collect::<Vec<_>>(), [6]);
+        tree.update_selection(2, Some(true));
+        assert_eq!(tree.selection(4).collect::<Vec<_>>(), [0, 2]);
+        tree.update_selection(0, Some(false));
+        assert_eq!(tree.selection(4).collect::<Vec<_>>(), [2]);
         assert_eq!(tree.selection(5).collect::<Vec<_>>(), [6]);
     }
     #[test]

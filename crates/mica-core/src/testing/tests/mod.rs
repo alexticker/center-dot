@@ -1,3 +1,4 @@
+mod events;
 mod routing;
 use super::*;
 use crate::{
@@ -12,6 +13,10 @@ struct Toggle(bool);
 
 impl Retained for Toggle {
     type Visual = f32;
+
+    fn interaction(&self) -> Option<crate::input::Drag> {
+        Some(crate::input::Drag::Click)
+    }
 
     fn measure(&self, _: Constraints) -> Size {
         Size::new(100., 24.)

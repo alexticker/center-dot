@@ -308,7 +308,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         self.invalidate_model(self.node_damage(id));
     }
 
-    fn next_frame(&self) -> Damage {
+    pub(crate) fn next_frame(&self) -> Damage {
         if !self.motion.active {
             return Damage::Empty;
         }

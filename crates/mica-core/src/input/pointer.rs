@@ -57,6 +57,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         self.down.is_some() || self.scrolling() || self.scrolls.captured()
     }
     pub fn cancel_capture(&mut self) {
+        self.events.gesture = None;
         self.down = None;
         self.scroll_grab = None;
         self.scrolls.cancel();

@@ -1,4 +1,8 @@
 //! Per-window interaction state, hit targets and UI Automation publication.
+mod events;
+pub use events::{
+    EventResponse, Modifiers, PointerDevice, PointerEvent, PointerKind, RoutedEvent, Shortcut,
+};
 mod geometry;
 pub(crate) mod inspector;
 mod keyboard;
@@ -80,6 +84,8 @@ struct Control<A> {
 
 struct Target<A> {
     passive: bool,
+    text_input: bool,
+    listener: events::Link,
     paint_bounds: Rect,
     control: Control<A>,
     description: Option<(String, Kind)>,
@@ -118,6 +124,7 @@ pub struct WindowRuntime<A, P = ()> {
     regions: Vec<semantics::Region>,
     region: Option<usize>,
     routes: Vec<routing::Route<A, P>>,
+    events: events::Events<A>,
     actions: Vec<A>,
     pub clip_top: f32,
     targets: Vec<Target<A>>,
@@ -162,6 +169,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             regions: vec![],
             region: None,
             routes: vec![],
+            events: Default::default(),
             actions: vec![],
             clip_top: 0.,
             targets: vec![],
@@ -253,6 +261,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         self.scrolls.begin();
         self.dependencies.begin();
         self.routes.clear();
+        self.events.clear();
         self.actions.clear();
         if self
             .focus_id
@@ -470,6 +479,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     }
     pub(crate) fn remove_overlay(&mut self, start: usize) {
         self.routes.retain(|route| route.index < start);
+        self.events.truncate(start);
         self.targets.truncate(start);
         self.focus_colors.retain_mut(|(range, _)| {
             range.end = range.end.min(start);
@@ -592,6 +602,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         }
         self.target_by_slot[id.slot()] = self.cursor() as u32;
         let target = Target {
+            listener: prior.map_or(self.events.current, |t| t.listener),
             paint_bounds: hit.area,
             control: Control {
                 id,
@@ -602,6 +613,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
             },
             key,
             passive,
+            text_input: false,
             group: prior.map_or(self.region, |t| t.group),
             semantic_parent: prior.and_then(|t| t.semantic_parent),
             description: (self.accessible || self.inspector_enabled()).then(|| describe(id)),

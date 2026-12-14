@@ -165,6 +165,7 @@ fn editor(text: &str, limit: usize, multiline: bool, read_only: bool) -> Node {
             read_only,
         },
         selection: 0..0,
+        caret: 0,
         geometry: Default::default(),
     }));
     n
@@ -252,6 +253,81 @@ fn partial_snapshot_keeps_unchanged_nodes_and_merges_pending_full_refresh() {
 }
 
 #[test]
+fn caret_pattern_preserves_selection_direction_and_isolated_tree_identity() -> Result<()> {
+    use windows_core::{BOOL, BSTR};
+    let text = "a👩🏽‍🔧b";
+    let selection = 1..text.len() - 1;
+    let project = |backward| {
+        let mut node = editor(text, 50, false, false).with_identity(77);
+        node.focus = true;
+        let editor = Arc::get_mut(node.editor.as_mut().unwrap()).unwrap();
+        editor.selection = selection.clone();
+        editor.caret = if backward {
+            selection.start
+        } else {
+            selection.end
+        };
+        node
+    };
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let other = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let id = {
+        let mut data = tree.data.lock().unwrap();
+        data.publish(vec![project(false)]);
+        data.changes();
+        data.nodes[0].id
+    };
+    other.data.lock().unwrap().publish(vec![project(false)]);
+    unsafe {
+        let provider: IRawElementProviderSimple = tree.child(id).into();
+        let text2: ITextProvider2 = provider.GetPatternProvider(UIA_TextPattern2Id)?.cast()?;
+        let mut active = BOOL::default();
+        let forward = text2.GetCaretRange(&mut active)?;
+        assert!(active.as_bool());
+        assert_eq!(forward.GetText(-1)?, BSTR::from(""));
+        forward.ExpandToEnclosingUnit(TextUnit_Character)?;
+        assert_eq!(forward.GetText(-1)?, BSTR::from("b"));
+        {
+            let mut data = tree.data.lock().unwrap();
+            let frame = data.frame;
+            assert!(data.patch(frame, 1, vec![(0, project(true))]).is_some());
+            let changes = data.changes().unwrap();
+            assert!(!changes.structure);
+            assert_eq!(changes.properties.len(), 1);
+        }
+        let backward = text2.GetCaretRange(&mut active)?;
+        backward.ExpandToEnclosingUnit(TextUnit_Character)?;
+        assert_eq!(backward.GetText(-1)?, BSTR::from("👩🏽‍🔧"));
+        let peer: IRawElementProviderSimple = other.child(id).into();
+        let other_text: ITextProvider = peer.GetPatternProvider(UIA_TextPatternId)?.cast()?;
+        assert_eq!(
+            backward
+                .Compare(&other_text.DocumentRange()?)
+                .unwrap_err()
+                .code(),
+            E_INVALIDARG
+        );
+        let mut inactive = project(true);
+        inactive.focus = false;
+        tree.data.lock().unwrap().publish(vec![inactive]);
+        text2.GetCaretRange(&mut active)?;
+        assert!(!active.as_bool());
+        tree.data.lock().unwrap().publish(vec![]);
+        assert_eq!(
+            text2.GetCaretRange(&mut active).unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn document_range_moves_by_grapheme_and_rejects_a_replaced_editor() -> Result<()> {
     use windows_core::BSTR;
     let tree = Tree {
@@ -334,6 +410,7 @@ fn text_pattern_reads_directwrite_lines_and_the_committed_selection() -> Result<
                     ui.input.attach_editor(|| Editor {
                         policy: edit.policy,
                         selection: edit.selection(),
+                        caret: edit.caret(),
                         geometry: Geometry {
                             line: Some(
                                 multiline_layout(ui.dw, edit.text(), area.right - area.left)
@@ -483,6 +560,18 @@ fn virtual_item_binds_only_to_the_requested_row_and_collection_revision() -> Res
             .GetPatternProvider(UIA_ItemContainerPatternId)?
             .cast()?;
         let p = list.FindItemByProperty(None, UIA_AutomationIdPropertyId, &"item/999999".into())?;
+        let check_position = || -> Result<()> {
+            assert_eq!(
+                i32::try_from(&p.GetPropertyValue(UIA_PositionInSetPropertyId)?)?,
+                1_000_000
+            );
+            assert_eq!(
+                i32::try_from(&p.GetPropertyValue(UIA_SizeOfSetPropertyId)?)?,
+                1_000_000
+            );
+            Ok(())
+        };
+        check_position()?;
         let fragment: IRawElementProviderFragment = p.cast()?;
         assert!(fragment.Navigate(NavigateDirection_Parent).is_ok());
         assert!(fragment.GetRuntimeId().is_err());
@@ -496,6 +585,7 @@ fn virtual_item_binds_only_to_the_requested_row_and_collection_revision() -> Res
         last.item = Some(999999);
         tree.data.lock().unwrap().publish(vec![container(2), last]);
         item.Realize()?;
+        check_position()?;
         let runtime_id = fragment.GetRuntimeId()?;
         windows::Win32::System::Ole::SafeArrayDestroy(runtime_id)?;
         assert!(p.GetPatternProvider(UIA_InvokePatternId).is_ok());
@@ -745,6 +835,18 @@ fn com_fragments_navigate_groups_and_return_live_selection() -> Result<()> {
         let owner = item.SelectionContainer()?;
         let selection: ISelectionProvider =
             owner.GetPatternProvider(UIA_SelectionPatternId)?.cast()?;
+        let detailed: ISelectionProvider2 =
+            owner.GetPatternProvider(UIA_SelectionPattern2Id)?.cast()?;
+        assert_eq!(detailed.ItemCount()?, 1);
+        for member in [
+            detailed.FirstSelectedItem()?,
+            detailed.CurrentSelectedItem()?,
+            detailed.LastSelectedItem()?,
+        ] {
+            assert!(bool::try_from(
+                &member.GetPropertyValue(UIA_SelectionItemIsSelectedPropertyId)?
+            )?);
+        }
         assert!(!selection.CanSelectMultiple()?.as_bool());
         let picked = selection.GetSelection()?;
         assert_eq!(SafeArrayGetVartype(picked)?, VT_UNKNOWN);
@@ -759,6 +861,8 @@ fn com_fragments_navigate_groups_and_return_live_selection() -> Result<()> {
         assert!(live.IsSelected()?.as_bool());
         tree.data.lock().unwrap().publish(frame(false));
         assert!(!live.IsSelected()?.as_bool());
+        assert_eq!(detailed.ItemCount()?, 0);
+        assert!(detailed.CurrentSelectedItem().is_err());
         let empty = selection.GetSelection()?;
         assert_eq!(SafeArrayGetUBound(empty, 1)?, -1);
         SafeArrayDestroy(empty)?;

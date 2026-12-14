@@ -81,6 +81,19 @@ impl Policy {
 pub trait HitTest {
     fn at(&self, text: &str, x: f32, y: f32) -> usize;
     fn bounds(&self, text: &str, range: Range<usize>) -> Vec<crate::element::Rect>;
+    /// The wrapped line containing the caret, excluding the hard line break.
+    fn visual_line(&self, _text: &str, _at: usize) -> Option<Range<usize>> {
+        None
+    }
+    fn viewport_height(&self) -> Option<f32> {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Column {
+    Dip(f32),
+    Graphemes(usize),
 }
 
 /// A bounded text buffer, selection and undo history. Positions are byte
@@ -97,7 +110,7 @@ pub struct TextEdit {
     pub(crate) scroll: Option<crate::input::ScrollOffset>,
     reveal: Cell<bool>,
     max_scroll: Cell<f32>,
-    column: Option<f32>,
+    column: Option<Column>,
 }
 impl fmt::Debug for TextEdit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -313,6 +326,26 @@ impl TextEdit {
         self.set_caret(byte, extend);
         true
     }
+
+    /// Select the word, symbol or whitespace segment at a pointer position.
+    /// Like caret placement, use window DIPs and the committed glyph map.
+    pub fn select_word_at(&mut self, x: f32, y: f32) -> bool {
+        let Some(byte) = self.point_to_index(x, y) else {
+            return false;
+        };
+        let text = self.text();
+        let at = byte.min(text.len().saturating_sub(1));
+        let Some((i, word)) = text
+            .split_word_bound_indices()
+            .find(|(i, w)| *i + w.len() > at)
+        else {
+            return false;
+        };
+        self.set_selection(
+            grapheme_boundary(text, i, false)..grapheme_boundary(text, i + word.len(), true),
+        );
+        true
+    }
     /// Scroll inside a multi-line field without changing selection.
     pub fn scroll_by(&self, delta: f32) -> bool {
         let Some(scroll) = &self.scroll else {
@@ -440,21 +473,71 @@ impl TextEdit {
         false
     }
 
-    fn vertical(&mut self, down: bool, extend: bool) {
+    fn line(&self) -> Range<usize> {
+        let (text, at) = (self.text(), self.caret());
+        if let Some(line) = self
+            .hit
+            .borrow()
+            .as_ref()
+            .and_then(|g| g.visual_line(text, at))
+        {
+            return line;
+        }
+        text[..at].rfind('\n').map_or(0, |i| i + 1)
+            ..text[at..].find('\n').map_or(text.len(), |i| at + i)
+    }
+
+    fn paragraph(&mut self, down: bool, extend: bool) {
+        let (text, at) = (self.text(), self.caret());
+        let target = if down {
+            text[at..].find('\n').map_or(text.len(), |i| at + i + 1)
+        } else {
+            text[..at]
+                .strip_suffix('\n')
+                .unwrap_or(&text[..at])
+                .rfind('\n')
+                .map_or(0, |i| i + 1)
+        };
+        self.set_caret(target, extend);
+    }
+
+    fn vertical(&mut self, down: bool, extend: bool, page: bool) {
         let at = self.caret();
         if let Some(r) = self.bounds_for_range(at..at).first() {
-            let x = self.column.unwrap_or(r.left);
+            let x = match self.column {
+                Some(Column::Dip(x)) => x,
+                _ => r.left,
+            };
             let h = r.bottom - r.top;
-            if let Some(next) = self.point_to_index(x, r.top + h * if down { 1.5 } else { -0.5 }) {
+            let distance = if page {
+                let viewport = self
+                    .hit
+                    .borrow()
+                    .as_ref()
+                    .and_then(|g| g.viewport_height())
+                    .unwrap_or(h);
+                (viewport - h).max(h)
+            } else {
+                h
+            };
+            let y = r.top + h * 0.5 + if down { distance } else { -distance };
+            if let Some(next) = self.point_to_index(x, y) {
                 self.set_caret(next, extend);
-                self.column = Some(x);
+                self.column = Some(Column::Dip(x));
                 return;
             }
+        }
+        if page {
+            self.set_caret(if down { self.text().len() } else { 0 }, extend);
+            return;
         }
         // Keyboard input can precede the next layout, e.g. immediately after a paste.
         let s = self.text();
         let left = s[..at].rfind('\n').map_or(0, |i| i + 1);
-        let column = s[left..at].graphemes(true).count();
+        let column = match self.column {
+            Some(Column::Graphemes(column)) => column,
+            _ => s[left..at].graphemes(true).count(),
+        };
         let target = if down {
             s[at..].find('\n').map(|i| at + i + 1)
         } else {
@@ -471,6 +554,7 @@ impl TextEdit {
                 .map(str::len)
                 .sum::<usize>();
             self.set_caret(start + width, extend);
+            self.column = Some(Column::Graphemes(column));
         }
     }
 
@@ -518,7 +602,10 @@ impl TextEdit {
             13 if self.is_multiline() => {
                 self.insert("\n");
             }
-            38 | 40 if self.is_multiline() => self.vertical(key == 40, shift),
+            38 | 40 if self.is_multiline() && ctrl => self.paragraph(key == 40, shift),
+            33 | 34 | 38 | 40 if self.is_multiline() => {
+                self.vertical(matches!(key, 34 | 40), shift, key <= 34)
+            }
             65 if ctrl => self.select_all(),
             67 | 88 if ctrl => {
                 if self.selected() && copy(self.selected_text()) && key == 88 {
@@ -548,12 +635,8 @@ impl TextEdit {
             }
             35..=37 | 39 => {
                 let at = match key {
-                    35 if self.is_multiline() && !ctrl => self.text()[self.caret()..]
-                        .find('\n')
-                        .map_or(self.text().len(), |i| i + self.caret()),
-                    36 if self.is_multiline() && !ctrl => {
-                        self.text()[..self.caret()].rfind('\n').map_or(0, |i| i + 1)
-                    }
+                    35 if self.is_multiline() && !ctrl => self.line().end,
+                    36 if self.is_multiline() && !ctrl => self.line().start,
                     35 => self.text().len(),
                     36 => 0,
                     37 if self.selected() && !shift => selection.start,
@@ -627,6 +710,22 @@ mod tests {
 
     fn key(e: &mut TextEdit, code: u32, ctrl: bool, shift: bool) {
         assert!(e.input(code, ctrl, shift, None, |_| panic!("unexpected copy")));
+    }
+
+    #[test]
+    fn vertical_navigation_restores_a_unicode_column_after_a_short_line() {
+        let mut edit = TextEdit::multiline("1234\n😀\n🇨🇳🧑🏾‍🔧abc");
+        edit.set_caret(3, false);
+        key(&mut edit, 40, false, false);
+        assert_eq!(edit.caret(), "1234\n😀".len());
+        key(&mut edit, 40, false, false);
+        assert_eq!(edit.caret(), "1234\n😀\n🇨🇳🧑🏾‍🔧a".len());
+        key(&mut edit, 38, true, true);
+        assert_eq!(edit.selected_text(), "🇨🇳🧑🏾‍🔧a");
+        key(&mut edit, 38, true, false);
+        assert_eq!(edit.caret(), "1234\n".len());
+        key(&mut edit, 40, true, true);
+        assert_eq!(edit.selected_text(), "😀\n");
     }
 
     #[test]

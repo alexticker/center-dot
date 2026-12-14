@@ -76,6 +76,17 @@ impl Geometry {
 }
 
 impl HitTest for Geometry {
+    fn visual_line(&self, text: &str, at: usize) -> Option<Range<usize>> {
+        self.line.as_ref()?;
+        let lines = self.lines(text);
+        let next = lines.partition_point(|&start| start <= at);
+        let start = lines[next - 1];
+        let end = lines.get(next).copied().unwrap_or(text.len());
+        Some(start..end - usize::from(text[start..end].ends_with('\n')))
+    }
+    fn viewport_height(&self) -> Option<f32> {
+        Some(self.clip.bottom - self.clip.top)
+    }
     fn at(&self, text: &str, x: f32, y: f32) -> usize {
         let y = if self.multiline {
             y - self.origin.y
@@ -108,7 +119,10 @@ impl HitTest for Geometry {
 
 pub struct Editor {
     pub policy: Policy,
+    /// The anchor and caret in ascending UTF-8 byte order.
     pub selection: Range<usize>,
+    /// The moving endpoint, which can be the start of a backward selection.
+    pub caret: usize,
     pub geometry: Geometry,
 }
 

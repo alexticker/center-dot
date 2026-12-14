@@ -15,6 +15,16 @@ use windows::Win32::{
 };
 use windows_core::{Error, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
+/// UIA set positions are one-based, even for a row not yet realized.
+pub(super) fn position(id: UIA_PROPERTY_ID, index: usize, len: usize) -> VARIANT {
+    let value = if id == UIA_PositionInSetPropertyId {
+        index.saturating_add(1)
+    } else {
+        len
+    };
+    i32::try_from(value).unwrap_or(-1).into()
+}
+
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
@@ -56,7 +66,7 @@ impl IItemContainerProvider_Impl for Child_Impl {
         let first = if let Some(item) = start.as_ref() {
             let previous = if let Ok(row) = item.cast_object_ref::<Row>() {
                 if row.owner != self.id
-                    || row.tree.hwnd != self.tree.hwnd
+                    || !row.tree.same_instance(&self.tree)
                     || row.revision != revision
                 {
                     return Err(unavailable());
@@ -64,7 +74,7 @@ impl IItemContainerProvider_Impl for Child_Impl {
                 row.index
             } else {
                 let child = item.cast_object_ref::<Child>()?;
-                if child.tree.hwnd != self.tree.hwnd {
+                if !child.tree.same_instance(&self.tree) {
                     return Err(invalid());
                 }
                 let data = self.tree.data.lock().unwrap();
@@ -123,6 +133,15 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             return unsafe { item.GetPropertyValue(id) };
         }
         match id {
+            UIA_PositionInSetPropertyId | UIA_SizeOfSetPropertyId => {
+                let data = self.tree.data.lock().unwrap();
+                let owner = data.index(self.owner).ok_or_else(unavailable)?;
+                let (len, revision) = data.nodes[owner].collection.ok_or_else(unavailable)?;
+                if revision != self.revision || self.index >= len {
+                    return Err(unavailable());
+                }
+                Ok(position(id, self.index, len))
+            }
             UIA_AutomationIdPropertyId => Ok(format!("item/{}", self.index).as_str().into()),
             UIA_IsOffscreenPropertyId => Ok(true.into()),
             _ => Err(unavailable()),

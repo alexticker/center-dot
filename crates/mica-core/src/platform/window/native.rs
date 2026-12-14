@@ -129,7 +129,9 @@ unsafe extern "system" fn procedure<T: Application>(
                 && GetUpdateRect(h, None, false).as_bool()
             {
                 host.invalidation = match msg {
-                    WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP => "Pointer",
+                    WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP
+                    | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_POINTERDOWN
+                    | WM_POINTERUPDATE | WM_POINTERUP => "Pointer",
                     WM_MOUSEWHEEL => "Scroll",
                     WM_TIMER => "Timer",
                     WM_KEYDOWN | WM_CHAR => "Keyboard",
@@ -186,6 +188,7 @@ fn class_for<T: Application>(instance: HINSTANCE) -> Result<HSTRING> {
     };
     unsafe {
         let class = WNDCLASSW {
+            style: CS_DBLCLKS,
             hInstance: instance,
             lpszClassName: windows_core::PCWSTR(name.as_ptr()),
             lpfnWndProc: Some(procedure::<T>),

@@ -4,7 +4,9 @@
 mod frame;
 mod hints;
 pub(crate) mod routing;
-use crate::input::{Navigation, Phase};
+use crate::input::{
+    Modifiers, Navigation, Phase, PointerDevice, PointerEvent, PointerKind, Shortcut,
+};
 pub use hints::{HintPainter, ToolTip};
 use routing::{EventHost, Route};
 
@@ -226,7 +228,20 @@ fn repaint(h: HWND) {
 fn pressed(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
+fn modifiers() -> Modifiers {
+    Modifiers {
+        ctrl: pressed(VK_CONTROL),
+        shift: pressed(VK_SHIFT),
+        alt: pressed(VK_MENU),
+    }
+}
 impl<T: Application> EventHost<T::Action, T::Page> for Host<T> {
+    fn native_window(&self) -> Option<HWND> {
+        Some(self.ctx.hwnd)
+    }
+    fn prepare_press(&mut self) {
+        self.cancel_composition();
+    }
     fn route(&mut self) -> Route<'_, T::Action, T::Page> {
         Route {
             input: &mut self.ctx.input,
@@ -256,16 +271,20 @@ impl<T: Application> EventHost<T::Action, T::Page> for Host<T> {
         }
         handled
     }
-    fn pointer_input(&mut self, phase: Phase, xy: (f32, f32)) -> Pointer<T::Action> {
+    fn pointer_input(&mut self, phase: Phase, event: PointerEvent) -> Pointer<T::Action> {
         let hwnd = self.ctx.hwnd;
         if phase == Phase::Down && self.ctx.input.top_layer().is_none() {
             self.ime.set_caret(hwnd, None);
         }
         let route = self.route();
         let scroll = Some((route.bar(), route.size.0));
-        route
-            .input
-            .host_pointer(Some(hwnd), phase, xy, scroll, route.fixed)
+        route.input.host_pointer(
+            (event.device == PointerDevice::Mouse).then_some(hwnd),
+            phase,
+            event.position,
+            scroll,
+            route.fixed,
+        )
     }
 }
 impl<T: Application> Host<T> {
@@ -365,7 +384,10 @@ impl<T: Application> Host<T> {
             repaint(self.ctx.hwnd);
             return true;
         }
-        self.route_key(code, pressed(VK_CONTROL), pressed(VK_SHIFT)) != Navigation::Pass
+        self.route_key(Shortcut {
+            code,
+            modifiers: modifiers(),
+        }) != Navigation::Pass
     }
     fn access(&mut self) {
         let h = self.ctx.hwnd;
@@ -431,14 +453,27 @@ impl<T: Application> Host<T> {
                 }
                 repaint(h);
             }
-            WM_MOUSEWHEEL if self.ctx.input.top_layer().is_some() => {
-                if !self.ctx.input.captured() && self.ctx.input.layer_wheel((w.0 >> 16) as i16) {
-                    repaint(h);
-                }
-            }
             WM_MOUSEWHEEL if !self.ctx.input.captured() => {
                 let delta = -(f32::from((w.0 >> 16) as i16)) * 48. / WHEEL_DELTA as f32;
-                let delta = self.ctx.input.wheel_message(h, l, self.dpi, delta);
+                let point = POINT {
+                    x: l.0 as i16 as i32,
+                    y: (l.0 >> 16) as i16 as i32,
+                };
+                let Some(position) = super::pointer::client_position(h, point, self.dpi) else {
+                    return false;
+                };
+                let mut event = PointerEvent::mouse(PointerKind::Wheel(delta), position);
+                event.modifiers = modifiers();
+                if self.filter_pointer(event) {
+                    return true;
+                }
+                if self.ctx.input.top_layer().is_some() {
+                    if self.ctx.input.layer_wheel((w.0 >> 16) as i16) {
+                        repaint(h);
+                    }
+                    return true;
+                }
+                let delta = self.ctx.input.wheel(position, delta);
                 if delta != 0. {
                     let viewport = if self.tip.visible() {
                         None
@@ -448,7 +483,8 @@ impl<T: Application> Host<T> {
                     self.route().wheel(delta, viewport);
                 }
             }
-            WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE => {
+            WM_LBUTTONUP | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_MOUSEMOVE | WM_RBUTTONDOWN
+            | WM_RBUTTONDBLCLK | WM_RBUTTONUP => {
                 let scale = self.dpi as f32 / 96.;
                 let xy = (l.0 as i16 as f32 / scale, (l.0 >> 16) as i16 as f32 / scale);
                 if T::INSPECTOR && self.ctx.input.inspector_pointer(Some(xy)) {
@@ -459,14 +495,40 @@ impl<T: Application> Host<T> {
                     }
                 }
                 let previous = self.ctx.input.hovered_node();
-                let phase = super::pointer::phase(msg).unwrap();
-                if phase == Phase::Down && self.ctx.input.top_layer().is_none() {
-                    self.cancel_composition();
+                let kind = match msg {
+                    WM_LBUTTONDOWN => PointerKind::Down,
+                    WM_LBUTTONUP => PointerKind::Up,
+                    WM_LBUTTONDBLCLK => PointerKind::DoubleClick,
+                    WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => PointerKind::SecondaryDown,
+                    WM_RBUTTONUP => PointerKind::SecondaryUp,
+                    _ => PointerKind::Move,
+                };
+                let mut event = PointerEvent::mouse(kind, xy);
+                if self.ctx.input.observes_pointer() || event.phase() == Some(Phase::Down) {
+                    event.modifiers = modifiers();
                 }
-                self.route_pointer(phase, xy, phase == Phase::Down && pressed(VK_SHIFT));
+                self.route_pointer(event);
                 if self.tip.visible() && previous != self.ctx.input.hovered_node() {
                     // The old hint extends outside its anchor.
                     repaint(h);
+                }
+            }
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                let Some(event) =
+                    super::pointer::contact_event(h, msg, w.0 as u16 as u32, self.dpi, modifiers())
+                else {
+                    return false;
+                };
+                self.route_pointer(event);
+            }
+            WM_POINTERCAPTURECHANGED => {
+                if self
+                    .ctx
+                    .input
+                    .contact()
+                    .is_some_and(|e| e.id == w.0 as u16 as u32 && e.device != PointerDevice::Mouse)
+                {
+                    self.cancel_pointer();
                 }
             }
             WM_MOUSELEAVE => {
@@ -478,23 +540,25 @@ impl<T: Application> Host<T> {
                     repaint(h);
                 }
             }
-            WM_CAPTURECHANGED => {
-                self.ctx
+            WM_CAPTURECHANGED
+                if self
+                    .ctx
                     .input
-                    .track_interaction(WindowRuntime::cancel_capture);
+                    .contact()
+                    .is_none_or(|e| e.device == PointerDevice::Mouse) =>
+            {
+                self.cancel_pointer();
             }
             WM_KILLFOCUS => {
                 self.cancel_composition();
                 self.ime.set_caret(h, None);
                 self.tip.reset();
+                self.cancel_pointer();
                 self.ctx.input.dismiss_layers();
-                self.ctx.input.cancel_capture();
                 self.dispatch(Event::Blur);
                 return false;
             }
-            WM_SYSKEYDOWN if pressed(VK_MENU) && self.ctx.input.alt_key(w.0 as u32) => {
-                repaint(h);
-            }
+            WM_SYSKEYDOWN if pressed(VK_MENU) && self.key(w.0 as u32) => {}
             WM_SYSKEYDOWN if w.0 == VK_LEFT.0 as usize && pressed(VK_MENU) => {
                 return self.dispatch(Event::Back);
             }

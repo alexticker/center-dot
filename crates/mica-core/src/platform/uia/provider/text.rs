@@ -5,7 +5,7 @@ use crate::text::edit::{HitTest, grapheme_boundary, utf8_offset};
 use std::{ops::Range, sync::Mutex};
 use unicode_segmentation::UnicodeSegmentation;
 use windows::Win32::{
-    Foundation::E_OUTOFMEMORY,
+    Foundation::{E_OUTOFMEMORY, E_POINTER},
     System::{
         Com::SAFEARRAY,
         Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement},
@@ -49,6 +49,25 @@ fn ranges(items: &[ITextRangeProvider]) -> Result<*mut SAFEARRAY> {
 
 fn unsupported() -> Error {
     Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32))
+}
+
+impl ITextProvider2_Impl for Child_Impl {
+    fn RangeFromAnnotation(&self, _: Ref<IRawElementProviderSimple>) -> Result<ITextRangeProvider> {
+        // Plain-text editors have no annotation children.
+        Err(invalid())
+    }
+
+    fn GetCaretRange(&self, active: *mut BOOL) -> Result<ITextRangeProvider> {
+        if active.is_null() {
+            return Err(Error::from_hresult(E_POINTER));
+        }
+        let node = self.node()?;
+        let editor = node.editor.as_ref().ok_or_else(unavailable)?;
+        let at = grapheme_boundary(node.text().ok_or_else(unavailable)?, editor.caret, false);
+        // The snapshot folds native focus and active-window state together.
+        unsafe { active.write(node.focus.into()) };
+        Ok(range(&self.tree, self.id, at..at))
+    }
 }
 
 impl ITextProvider_Impl for Child_Impl {
@@ -155,6 +174,9 @@ impl TextRange_Impl {
     fn current(&self) -> Result<(Node, Range<usize>)> {
         let data = self.tree.data.lock().unwrap();
         let n = data.nodes[data.index(self.owner).ok_or_else(unavailable)?].clone();
+        if n.editor.is_none() {
+            return Err(unavailable());
+        }
         let text = n.text().ok_or_else(unavailable)?;
         let r = self.bytes.lock().unwrap();
         let bounded =
@@ -163,7 +185,7 @@ impl TextRange_Impl {
     }
     fn other(&self, range: Ref<ITextRangeProvider>) -> Result<Range<usize>> {
         let item = range.ok()?.cast_object_ref::<TextRange>()?;
-        if item.owner != self.owner || item.tree.hwnd != self.tree.hwnd {
+        if item.owner != self.owner || !item.tree.same_instance(&self.tree) {
             return Err(invalid());
         }
         Ok(item.current()?.1)

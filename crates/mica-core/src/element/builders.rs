@@ -172,6 +172,48 @@ mod tests {
     type View = Element<'static, u8>;
 
     #[test]
+    fn display_none_removes_the_entire_input_and_automation_subtree() {
+        use crate::{
+            input::{Navigation, Shortcut},
+            testing::TestApp,
+            uia::Kind,
+        };
+        use taffy::prelude::{Display, Style};
+
+        let mut app = TestApp::new(140., 60., |_| {
+            let hidden = || Style {
+                display: Display::None,
+                ..Style::default()
+            };
+            let control = |id| {
+                View::interactive(id, "Hidden", Kind::Button, |_, _, _, _| {})
+                    .shortcut(Shortcut::new(83).ctrl())
+            };
+            Element::overlay([
+                View::taffy(Style::default(), [(hidden(), control(1))]),
+                View::taffy(
+                    hidden(),
+                    [(Style::default(), control(2).at(rect_f(0., 0., 80., 30.)))],
+                ),
+                row()
+                    .item(hidden(), control(3).at(rect_f(0., 0., 80., 30.)))
+                    .item(
+                        Style::default(),
+                        View::interactive(4, "Visible", Kind::Button, |_, _, _, _| {})
+                            .at(rect_f(88., 0., 40., 30.)),
+                    )
+                    .into_element(),
+            ])
+        });
+        assert_eq!(app.semantics(|a| a.to_string()).len(), 1);
+        assert_eq!(app.click(8., 8.), None);
+        assert_eq!(app.shortcut(Shortcut::new(83).ctrl()), Navigation::Pass);
+        assert_eq!(app.tab(), app.node_at(0));
+        assert_eq!(app.enter(), Some(4));
+        assert_eq!(app.click(92., 8.), Some(4));
+    }
+
+    #[test]
     fn flex_items_redistribute_surplus_after_a_maximum_is_reached() {
         use taffy::prelude::{Style, auto, length};
         let first = Style {

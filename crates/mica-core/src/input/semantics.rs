@@ -39,10 +39,17 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
             .map(|g| (g.key, index))
     }
     pub fn attach_editor(&mut self, editor: impl FnOnce() -> crate::text::Editor) {
-        if self.accessible
-            && let Some(t) = self.targets.last_mut()
-        {
-            t.editor = Some(std::sync::Arc::new(editor()));
+        let target = match self.frame.patch_target {
+            Some(index) => self.targets.get_mut(index),
+            None => self.targets.last_mut(),
+        };
+        if let Some(t) = target {
+            // Pointer selection also works in read-only fields and when no
+            // automation client is connected. Keep the snapshot lazy.
+            t.text_input = true;
+            if self.accessible {
+                t.editor = Some(std::sync::Arc::new(editor()));
+            }
         }
     }
     pub fn begin_region(&mut self, key: Key, name: &str, role: Container) {

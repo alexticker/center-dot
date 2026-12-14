@@ -10,7 +10,7 @@
 use crate::{
     Element, Frame, FrameStats, NodeId, Pointer, Surface, ViewContext, WindowRuntime,
     draw::{D2dCanvas, DamageSet},
-    input::{Navigation, Phase},
+    input::{Modifiers, Navigation, Phase, PointerEvent, PointerKind, Shortcut},
     reactive::Runtime,
     theme::ThemePalette,
     uia,
@@ -94,12 +94,12 @@ impl<A: Copy + PartialEq, M, P: Copy + PartialEq, T> EventHost<A, P> for TestHos
     fn deliver(&mut self, event: Event<A>) -> bool {
         (self.event)(&mut self.model, event)
     }
-    fn pointer_input(&mut self, phase: Phase, xy: (f32, f32)) -> Pointer<A> {
+    fn pointer_input(&mut self, phase: Phase, event: PointerEvent) -> Pointer<A> {
         let route = self.route();
         let scroll = Some((route.bar(), route.size.0));
         route
             .input
-            .host_pointer(None, phase, xy, scroll, route.fixed)
+            .host_pointer(None, phase, event.position, scroll, route.fixed)
     }
 }
 
@@ -264,6 +264,16 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         self.input.motion.enabled = true;
         self.redraw();
     }
+    /// Advance the clock, scheduling only active animation bounds. Returns
+    /// false on an idle tick with no other pending work.
+    /// Call `advance(Duration::ZERO)` once before a transition to sample
+    /// the initial values with animations enabled.
+    pub fn tick(&mut self, elapsed: Duration) -> bool {
+        self.now += elapsed;
+        self.input.motion.enabled = true;
+        self.input.reactive().wake(self.input.next_frame());
+        self.refresh()
+    }
     pub fn set_clipboard(&mut self, text: impl Into<String>) {
         self.clipboard = text.into();
     }
@@ -276,6 +286,10 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         self.refresh();
         if self.input.captured() {
             return delta;
+        }
+        if self.filter_pointer(PointerEvent::mouse(PointerKind::Wheel(delta), point)) {
+            self.refresh();
+            return 0.;
         }
         if self.input.top_layer().is_some() {
             // A downward scroll is positive in DIPs, negative in Win32.
@@ -391,8 +405,19 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
 
     pub fn key_with_modifiers(&mut self, code: u32, ctrl: bool, shift: bool) -> Navigation<A> {
+        self.shortcut(Shortcut {
+            code,
+            modifiers: Modifiers {
+                ctrl,
+                shift,
+                alt: false,
+            },
+        })
+    }
+
+    pub fn shortcut(&mut self, key: Shortcut) -> Navigation<A> {
         self.refresh();
-        let navigation = self.route_key(code, ctrl, shift);
+        let navigation = self.route_key(key);
         self.refresh();
         navigation
     }
@@ -415,7 +440,7 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
 
     pub fn cancel_capture(&mut self) {
-        self.input.track_interaction(WindowRuntime::cancel_capture);
+        self.cancel_pointer();
         self.refresh();
     }
 
@@ -424,8 +449,20 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
 
     pub fn pointer_with_shift(&mut self, phase: Phase, x: f32, y: f32, shift: bool) -> Pointer<A> {
+        let kind = match phase {
+            Phase::Down => PointerKind::Down,
+            Phase::Move => PointerKind::Move,
+            Phase::Up => PointerKind::Up,
+        };
+        let mut event = PointerEvent::mouse(kind, (x, y));
+        event.modifiers.shift = shift;
+        self.pointer_event(event)
+    }
+
+    /// Inject a primary contact, secondary click or double click in window DIPs.
+    pub fn pointer_event(&mut self, event: PointerEvent) -> Pointer<A> {
         self.refresh();
-        let outcome = self.route_pointer(phase, (x, y), shift);
+        let outcome = self.route_pointer(event);
         self.refresh();
         outcome
     }

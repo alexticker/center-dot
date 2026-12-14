@@ -75,6 +75,10 @@ impl Node {
     pub fn editor_policy(&self) -> Option<crate::text::edit::Policy> {
         self.editor.as_ref().map(|e| e.policy)
     }
+    /// Ordered UTF-8 byte range and its active endpoint.
+    pub fn text_selection(&self) -> Option<(std::ops::Range<usize>, usize)> {
+        self.editor.as_ref().map(|e| (e.selection.clone(), e.caret))
+    }
     pub fn automation_id(&self) -> &str {
         &self.key
     }
@@ -186,8 +190,8 @@ impl Node {
             && self.arrow == other.arrow
             && self.collection == other.collection
             && self.screen == other.screen
-            && self.editor.as_ref().map(|e| (&e.selection, e.policy))
-                == other.editor.as_ref().map(|e| (&e.selection, e.policy))
+            && self.editor_policy() == other.editor_policy()
+            && self.text_selection() == other.text_selection()
     }
     fn instance(&self) -> (&str, Option<u64>) {
         (&self.key, self.identity)
