@@ -6,7 +6,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Build a component
 
-Compose a view with [row, column and IntoElement](src/builders.rs). Each child becomes an [Element](src/element/mod.rs) once. A declaration may borrow application data for the frame. A keyed component owns its [state and subscriptions](src/element/custom.rs) until the key or state type changes or the component unmounts.
+Compose a view with [row, column and IntoElement](src/element/builders.rs). Each child becomes an [Element](src/element/mod.rs) once. A declaration may borrow application data for the frame. A keyed component owns its [state and subscriptions](src/element/custom.rs) until the key or state type changes or the component unmounts.
 
 | Need | API |
 |---|---|

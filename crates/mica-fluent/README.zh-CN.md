@@ -103,7 +103,7 @@ fn main() {
 
 ## 迁移现有应用
 
-导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/builders.rs)、[Fluent 构建器](src/builders.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
+导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/builders.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
 
 | 原有接口 | 当前写法 |
 | --- | --- |
@@ -120,17 +120,17 @@ fn main() {
 
 ## 布局与滚动
 
-- [布局](../mica-core/src/element/layout.rs)采用设备独立像素（DIP）。`column()` 使用子项的自然高度。`row()` 按理想宽度排列，空间不足时按比例压缩，再测量需要换行的子项。`.align_center()` 在交叉轴上居中。指定轨道时，用 `Element::row` 或 `Element::column` 配合 `Track::content()`、`Track::fixed(n)` 和 `Track::flex(weight)`。[Grid](../mica-core/src/foundation/layout/grid/measure.rs) 支持跨行和跨列，先分配列宽再测量行高，暂不支持宽高循环依赖。
+- [布局](../mica-core/src/element/layout.rs)采用设备独立像素（DIP）。`column()` 使用子项的自然高度。`row()` 按理想宽度排列，空间不足时按比例压缩，再测量需要换行的子项。`.align_center()` 在交叉轴上居中。指定轨道时，用 `Element::row` 或 `Element::column` 配合 `Track::content()`、`Track::fixed(n)` 和 `Track::flex(weight)`。[Grid](../mica-core/src/layout/grid/measure.rs) 支持跨行和跨列，先分配列宽再测量行高，暂不支持宽高循环依赖。
 - `inset` 设置内边距，`overlay` 叠放子项，`at` 指定绝对位置。叠放容器会测量绝对位置子项的最远边缘。自绘画布的尺寸由父容器分配，也可以通过 `sized` 或 `measured` 声明。
 - [Gallery](../mica-gallery/src/main.rs) 把正文放在固定标题栏下方。[CenterDot](../../src/ui/mod.rs) 的设置页使用固定预览，正文坐标包含顶部预留区域。宿主根据本次布局限制滚动位置。切换页面时可保存实际偏移，返回时恢复。
 - 展开根页面栈或网格中的某组内容时，可调用 `input.request_reveal(key)`，让该组在下次布局时滚入视口。[嵌套滚动](../mica-core/src/input/scroll.rs)使用 `Element::scroll_view(&offset, child, height)`，模型持有 `input::ScrollOffset`。滚轮优先交给最内层容器，剩余移动量传给父级。滚动条拖动、焦点定位和命中测试共用布局投影。
-- [`Element::style`](../mica-core/src/style.rs) 在子树内设置主题色、文字和卡片颜色、内边距、文字缩放与控件状态色。高对比度模式优先保留系统配色。[设置卡片](src/controls/settings/mod.rs)支持说明换行和控件下移。可用 `SettingsCard::height_for(width, trailing_width)` 获取测量高度。
+- [`Element::style`](../mica-core/src/style/mod.rs) 在子树内设置主题色、文字和卡片颜色、内边距、文字缩放与控件状态色。高对比度模式优先保留系统配色。[设置卡片](src/controls/settings/mod.rs)支持说明换行和控件下移。可用 `SettingsCard::height_for(width, trailing_width)` 获取测量高度。
 
 ## 数据与局部更新
 
 在 UI 线程通过 `env.runtime` 创建信号，保存在应用模型中。绑定中调用 `get()` 会订阅变化，`peek()` 仅读取当前值。多次相关写入可放进 `batch`。[作用域](../mica-core/src/reactive/mod.rs)管理副作用、派生值与清理回调。[选择器](../mica-core/src/reactive/selector.rs)只通知选中状态发生变化的项。单选用 `scope.selector(current).is(id)`，多选用 `scope.set_selector(set).contains(id)`，整个集合共用一个选择器。
 
-- 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/core/mod.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
+- 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
 - `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
 - 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/bindings.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
 - 根节点为绑定行组成的栈时，运行时可只更新属性发生变化的行，复用其余几何信息与输入目标。结构变化、文字高度变化、鼠标捕获和环境变化都可能触发完整布局。普通组合树局部重绘时仍可能执行 `view` 和输入投影。可以用帧统计确认实际工作量。
@@ -143,12 +143,12 @@ fn main() {
 
 | 控件 | 模型和事件 |
 | --- | --- |
-| [ItemsRepeater](../mica-core/src/repeater.rs) | 在模型中保存 `ItemsRepeater::new(count, estimated_height)`。向 `Element::items_repeater` 提供稳定 ID 函数和子项构建器。`set_columns` 按每行最高单元格确定行高。尺寸变化调用 `invalidate(index)`，增删重排调用 `remap(count, locate)`。`navigate` 和 `reveal` 支持键盘及无障碍定位。 |
+| [ItemsRepeater](../mica-core/src/element/repeater.rs) | 在模型中保存 `ItemsRepeater::new(count, estimated_height)`。向 `Element::items_repeater` 提供稳定 ID 函数和子项构建器。`set_columns` 按每行最高单元格确定行高。尺寸变化调用 `invalidate(index)`，增删重排调用 `remap(count, locate)`。`navigate` 和 `reveal` 支持键盘及无障碍定位。 |
 | [AutoSuggestBox](src/controls/suggest.rs) | 文本提交后发起查询，声明下一帧前调用 `poll`。按键先交给 `key`，再处理编辑器输入。处理 `Retry`、`Chosen` 和鼠标选择。失焦时调用 `dismiss` 取消请求。本地数据可通过 `set_results` 提供。 |
 | [多行 TextBox](../mica-core/src/primitives/text.rs) | 用 `TextEdit::multiline` 配合 `widget::text_box`。`place_caret_at(x, y, extend)` 支持换行后的二维命中。示例中可以切换只读模式。 |
 | [TeachingTip](src/controls/teaching.rs) | 分别声明触发按钮、可选操作和关闭按钮的动作。提示会避开窗口边界，跟随裁剪后的目标。目标移出视口或卸载后提示关闭，触发按钮仍在时恢复其焦点。 |
 
-ItemsRepeater 示例可以跳到百万行的最后一项，在开头插入或移除数据，并切换列表与网格。未访问项先使用估计高度。[稀疏高度块](../mica-core/src/repeater.rs)与双精度偏移在重新测量时保留首个可见项的 ID 和行内位置。常规呈现时仍会为视口与预取范围调用子项构建器，长期状态应按 ID 存在模型中。固定行高可用直接计算索引的 `widget::virtual_list` 与 `widget::virtual_grid`。
+ItemsRepeater 示例可以跳到百万行的最后一项，在开头插入或移除数据，并切换列表与网格。未访问项先使用估计高度。[稀疏高度块](../mica-core/src/element/repeater.rs)与双精度偏移在重新测量时保留首个可见项的 ID 和行内位置。常规呈现时仍会为视口与预取范围调用子项构建器，长期状态应按 ID 存在模型中。固定行高可用直接计算索引的 `widget::virtual_list` 与 `widget::virtual_grid`。
 
 UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 顺序枚举。应用在 `Event::Realize(key, index)` 中调用 `repeater.reveal(index)`。集合成员或顺序改变后旧的虚拟项句柄失效。固定行高的辅助控件仅公开已实例化的项。
 
@@ -212,7 +212,7 @@ fn updates_preserve_keyboard_focus() {
 
 自定义宿主为每个窗口保留一个 `WindowRuntime`，用 `theme::current_palette(dark)` 获取 Fluent 配色。将客户区更新区域传给 `D2dCanvas::render_window`，用 `begin_paint_regions` 开始对应的输入投影。用绘制目标、运行时、DIP 尺寸和缩放比例构造 `Frame::new`，每帧调用一次 `show`。成功绘制后再发布无障碍树。若 `take_recovery_redraw()` 返回 true，请求完整重绘。可参考 [CenterDot 宿主](../../src/app/render.rs)。
 
-开启 `Application::INSPECTOR` 后，F12 用于切换检查器。Gallery 中按 F7 可固定采样点，F8 显示脏区，F9 高亮布局边界。调试帧会整窗重绘，单独排除在正常窗口耗时统计之外。[`FrameStats`](../mica-core/src/diagnostics.rs) 记录构建、测量、排列、遍历、输入投影及绘制数量。
+开启 `Application::INSPECTOR` 后，F12 用于切换检查器。Gallery 中按 F7 可固定采样点，F8 显示脏区，F9 高亮布局边界。调试帧会整窗重绘，单独排除在正常窗口耗时统计之外。[`FrameStats`](../mica-core/src/runtime/diagnostics.rs) 记录构建、测量、排列、遍历、输入投影及绘制数量。
 
 ## 性能测试
 
@@ -240,6 +240,6 @@ pwsh -File crates/mica-gallery/tests/gallery-isolated.ps1 -Binary target/release
 
 ## 设计参考
 
-视觉设计只参考微软资源。优先核对 [WinUI 控件模板和主题资源](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev)，交互用法参照 [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) 和 [Windows 设计指南](https://learn.microsoft.com/windows/apps/design/)。自定义组合控件的布局尺寸由本项目定义。通用尺寸、颜色和动画时长分别见[设计参数](src/tokens.rs)、[主题](src/theme.rs)和[动画](../mica-core/src/foundation/motion.rs)。
+视觉设计只参考微软资源。优先核对 [WinUI 控件模板和主题资源](https://github.com/microsoft/microsoft-ui-xaml/tree/main/controls/dev)，交互用法参照 [WinUI Gallery](https://github.com/microsoft/WinUI-Gallery) 和 [Windows 设计指南](https://learn.microsoft.com/windows/apps/design/)。自定义组合控件的布局尺寸由本项目定义。通用尺寸、颜色和动画时长分别见[设计参数](src/tokens.rs)、[主题](src/theme.rs)和[动画](../mica-core/src/runtime/motion.rs)。
 
 [MIT 许可证](../../LICENSE)

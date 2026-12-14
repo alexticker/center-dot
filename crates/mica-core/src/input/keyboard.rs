@@ -152,7 +152,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         let i = self.focused_index()?;
         let control = self.targets[i].control;
         if let Drag::Slider(lo, hi, v, _) = control.drag {
-            let step = crate::primitives::range_step(lo, hi);
+            let step = crate::input::range_step(lo, hi);
             let next = match code {
                 33 => v.saturating_add(step),
                 34 => v.saturating_sub(step),

@@ -13,8 +13,8 @@ mod semantics;
 mod tests;
 use crate::platform::wake::WindowWake;
 use crate::{
-    core::{Identity, Key, NodeId, Tree},
     reactive,
+    runtime::{Identity, Key, NodeId, Tree},
 };
 use geometry::Viewport;
 type Rect = D2D_RECT_F;
@@ -32,39 +32,11 @@ use windows::Win32::{
     Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
 };
 
-/// Travel of the thumb center and the radius that captures a drag, in DIPs.
-/// The skin supplies these so pointer coordinates agree with its drawing.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SliderGeometry {
-    pub inset: f32,
-    pub grip_radius: f32,
-}
-
-impl SliderGeometry {
-    pub fn track(self, area: Rect) -> Rect {
-        let inset = self
-            .inset
-            .max(0.)
-            .min((area.right - area.left).max(0.) * 0.5);
-        Rect {
-            left: area.left + inset,
-            right: area.right - inset,
-            ..area
-        }
-    }
-    pub fn value(self, area: Rect, x: f32, (lo, hi): (i32, i32)) -> i32 {
-        let track = self.track(area);
-        let fraction = (x - track.left) / (track.right - track.left).max(f32::EPSILON);
-        (lo as f64 + (fraction.clamp(0., 1.) as f64 * (hi as f64 - lo as f64)).round()) as i32
-    }
-}
-/// A slider's normalized position. Painting and pointer capture share this mapping.
-pub fn fraction(value: i32, (lo, hi): (i32, i32)) -> f32 {
-    if hi <= lo {
-        return 0.;
-    }
-    ((value.clamp(lo, hi) as f64 - lo as f64) / (hi as f64 - lo as f64)) as f32
-}
+mod interaction;
+mod range;
+pub use interaction::{ButtonState, SliderState, ToggleState};
+pub(crate) use range::range_step;
+pub use range::{SliderGeometry, fraction};
 
 #[derive(Clone, Copy)]
 pub struct Hit<A> {

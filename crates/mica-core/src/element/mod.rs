@@ -2,10 +2,13 @@
 //! may borrow the model until presentation. No drawing or input registration
 //! takes place during construction or measurement.
 
+pub mod builders;
 pub mod custom;
 mod layout;
 pub(crate) mod live;
 mod observe;
+mod repeater;
+pub use repeater::ItemsRepeater;
 
 use crate::{
     Key, Surface, Ui,

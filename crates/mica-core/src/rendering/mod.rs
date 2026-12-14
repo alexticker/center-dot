@@ -34,6 +34,7 @@
 //!     Element::bound("download", 1, move || Meter(progress.get().min(100)))
 //! }
 //! ```
+pub mod damage;
 mod projection;
 #[cfg(test)]
 pub(crate) mod tests;

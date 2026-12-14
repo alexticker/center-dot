@@ -1,5 +1,6 @@
 //! Window and subtree resources. Scale text before looking up DirectWrite
 //! layouts so measurement and rasterization share the same cache key.
+pub mod theme;
 use crate::{Element, Ui, theme::ThemePalette};
 use std::cell::Cell;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Color;

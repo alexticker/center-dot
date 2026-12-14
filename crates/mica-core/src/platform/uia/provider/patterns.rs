@@ -61,7 +61,7 @@ impl IRangeValueProvider_Impl for Child_Impl {
     }
     fn LargeChange(&self) -> Result<f64> {
         let (lo, hi, _) = self.range()?;
-        Ok(f64::from(crate::primitives::range_step(lo, hi)))
+        Ok(f64::from(crate::input::range_step(lo, hi)))
     }
     fn SmallChange(&self) -> Result<f64> {
         self.range()?;

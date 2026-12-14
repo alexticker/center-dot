@@ -6,7 +6,7 @@
 
 ## 组件开发
 
-用 [row、column 和 IntoElement](src/builders.rs) 组合视图。子项加入容器时转换为统一的 [Element](src/element/mod.rs)，声明可以在当前帧内借用应用数据。带键组件的[局部状态和订阅](src/element/custom.rs)会在卸载、换键或状态类型变化时释放。
+用 [row、column 和 IntoElement](src/element/builders.rs) 组合视图。子项加入容器时转换为统一的 [Element](src/element/mod.rs)，声明可以在当前帧内借用应用数据。带键组件的[局部状态和订阅](src/element/custom.rs)会在卸载、换键或状态类型变化时释放。
 
 | 需求 | 接口 |
 |---|---|

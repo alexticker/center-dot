@@ -369,7 +369,7 @@ mod tests {
     }
     #[test]
     fn compaction_and_slot_reuse_keep_animation_owners_separate() {
-        use crate::core::{Identity, Tree};
+        use crate::runtime::{Identity, Tree};
         let mut tree = Tree::<u8>::default();
         let mut m = Motion::<u8, ()> {
             enabled: true,

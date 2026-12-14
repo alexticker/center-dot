@@ -224,8 +224,8 @@ impl Tree {
                             (UIA_RangeValueMaximumPropertyId, *hi, *max),
                             (
                                 UIA_RangeValueLargeChangePropertyId,
-                                crate::primitives::range_step(*lo, *hi),
-                                crate::primitives::range_step(*min, *max),
+                                crate::input::range_step(*lo, *hi),
+                                crate::input::range_step(*min, *max),
                             ),
                             (UIA_RangeValueValuePropertyId, *a, *b),
                         ] {
