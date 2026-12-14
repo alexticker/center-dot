@@ -90,7 +90,7 @@ impl SettingsFixture {
             primary: true,
         }];
         if page == Page::Display {
-            view.scroll = view.scrollbar(&config, height as f32, width as f32).limit;
+            view.scroll = f32::INFINITY;
         }
         let pal = ThemePalette::standard(false, rgb(0x305cb0));
 
@@ -129,7 +129,6 @@ impl SettingsFixture {
             Some(self.pal.window_bg),
             dirty,
             |rt, dw, _, width, height| {
-                let bar = self.view.scrollbar(&self.config, height, width);
                 fluent_ui::Frame::new(
                     fluent_ui::Surface {
                         rt,
@@ -142,7 +141,7 @@ impl SettingsFixture {
                     scale,
                 )
                 .margins(LEFT, 24.)
-                .show(bar, self.view.scroll, Action::fixed, |env| {
+                .show(self.view.scroll, Action::fixed, |env| {
                     settings(env, &self.config, &self.view, &self.screens)
                 });
             },
@@ -182,26 +181,17 @@ fn field_damage_matches_a_full_frame_for_pinned_and_scrolled_previews() -> windo
         input.motion.enabled = false;
         fixture.draw(&mut canvas, &mut input, true);
         let requests = Rc::new(RefCell::new(Vec::new()));
-        input.set_offscreen_waker({
+        input.set_damage_waker({
             let requests = requests.clone();
             move |area| {
                 requests
                     .borrow_mut()
-                    .push(area.expect("unexpected full repaint"))
+                    .extend_from_slice(area.expect("unexpected full repaint").rects())
             }
         });
         for value in values {
-            let previous = field.get(&fixture.config);
             field.set(&mut fixture.config, value);
-            crate::app::invalidate_field(
-                &input,
-                field,
-                size.0 as f32,
-                &fixture.screens[0],
-                previous,
-                value,
-            )
-            .unwrap();
+            assert!(crate::app::invalidate_field(&input, field));
             let regions = requests.take();
             assert!(!regions.is_empty());
             for area in regions {
@@ -429,13 +419,21 @@ fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_co
                 style.outline_enabled = enabled;
                 style.cross.dot = enabled;
                 style.cross.dot_color = None;
-                let height = fixture
-                    .view
-                    .mark_height(&fixture.config, h as f32, w as f32);
+                let footer = |input: &Input| {
+                    (0..)
+                        .map_while(|i| input.get(i))
+                        .find(|hit| hit.action == Action::Reset)
+                        .unwrap()
+                        .area
+                        .bottom
+                        + 12.
+                };
+                fixture.view.scroll = 0.;
+                fixture.draw(&mut canvas, &mut input, true);
+                let height = footer(&input);
                 fixture.config.style.cross.dot_color = Some(0x112233);
-                let independent = fixture
-                    .view
-                    .mark_height(&fixture.config, h as f32, w as f32);
+                fixture.draw(&mut canvas, &mut input, true);
+                let independent = footer(&input);
                 let cross = shape == Shape::Cross;
                 assert_eq!(
                     independent - height,
@@ -445,10 +443,7 @@ fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_co
                         0.
                     }
                 );
-                fixture.view.scroll = fixture
-                    .view
-                    .scrollbar(&fixture.config, h as f32, w as f32)
-                    .limit;
+                fixture.view.scroll = input.scrollbar(h as f32, 0.).limit;
                 fixture.draw(&mut canvas, &mut input, true);
                 let find = |a| {
                     (0..)

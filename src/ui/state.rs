@@ -1,7 +1,7 @@
 //! Typed UI actions, navigation and transient settings state.
-use super::{Field, ToggleSetting, display, presets};
-use crate::config::{Config, Shape, ThemeMode};
-use fluent_ui::{ScrollBar, number::NumberEdit};
+use super::{Field, ToggleSetting};
+use crate::config::{Shape, ThemeMode};
+use fluent_ui::number::NumberEdit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Mark,
@@ -76,16 +76,6 @@ pub struct View {
     pub overlay_ok: bool,
 }
 impl View {
-    pub fn scrollbar(&self, c: &Config, height: f32, width: f32) -> ScrollBar {
-        let content = match self.page {
-            Page::Mark => self.mark_height(c, height, width),
-            Page::Presets => presets::content_height(c),
-            Page::Display => display::content_height(height, width),
-            Page::General => self.general_height(c, width),
-        };
-        let clip = self.clip_top(height);
-        ScrollBar::new(height - clip, content - clip, self.scroll).below(clip)
-    }
     pub fn new(visible: bool) -> Self {
         Self {
             scroll: 0.,

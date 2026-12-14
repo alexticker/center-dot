@@ -1,7 +1,27 @@
 use super::*;
 use crate::layout::{self, Grid, GridCell, Track};
-use crate::rendering::Scene;
-use std::cell::RefCell;
+
+use std::cell::Cell;
+
+#[derive(Clone, Copy)]
+pub(super) enum Pass {
+    Measure,
+    Arrange,
+}
+
+thread_local! {
+    static PRESENTING: Cell<bool> = const {Cell::new(false)};
+}
+pub(super) fn during_presentation(f: impl FnOnce()) {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PRESENTING.set(self.0);
+        }
+    }
+    let _guard = Guard(PRESENTING.replace(true));
+    f();
+}
 
 // Keep the child and both operations together. Repeated measurement borrows
 // the child and presentation consumes it, with no shared ownership or clones.
@@ -35,11 +55,15 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         present: impl FnOnce(T, &mut Ui<'_, A, P>, Rect) + 'a,
     ) -> Self {
         Self {
-            content: Content::Measured(Box::new(Node {
-                child,
-                measure,
-                present,
-            })),
+            trace: Default::default(),
+            content: {
+                crate::diagnostics::build();
+                Content::Measured(Box::new(Node {
+                    child,
+                    measure,
+                    present,
+                }))
+            },
             key: None,
             slot: None,
             measure: None,
@@ -50,26 +74,18 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self::with_content(self, Self::measure, present)
     }
 
-    /// Include a model-owned retained scene in automatic layout. Create the
-    /// scene with the window's runtime so label and structure changes wake
-    /// the host and remeasure enclosing content tracks.
-    pub fn scene(scene: &'a mut Scene<A>) -> Self {
-        Self::with_content(
-            RefCell::new(scene),
-            |child, limits| child.borrow_mut().measure(limits),
-            |child, ui, area| child.into_inner().paint(ui, area),
-        )
-    }
-
     /// Children share one rectangle from background to foreground. Its
-    /// desired size is the maximum width and height of the children.
+    /// desired size includes the furthest edge of each absolute slot.
     pub fn overlay(children: impl IntoIterator<Item = Self>) -> Self {
         Self::with_content(
             children.into_iter().collect::<Vec<_>>(),
             |nodes, limits| {
                 let mut size = limits.min_size();
                 for child in nodes {
-                    let desired = child.measure(limits);
+                    let desired = match child.slot {
+                        Some(slot) => limits.constrain(Size::new(slot.right, slot.bottom)),
+                        None => child.measure(limits),
+                    };
                     size.width = size.width.max(desired.width);
                     size.height = size.height.max(desired.height);
                 }
@@ -83,14 +99,40 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         )
     }
 
-    fn panel(
+    pub(super) fn panel(
         children: Vec<Self>,
         arrange: impl for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>) + 'a,
     ) -> Self {
         Self {
-            content: Content::Panel {
-                children,
-                arrange: Box::new(arrange),
+            trace: Default::default(),
+            content: {
+                crate::diagnostics::build();
+                // The same immutable declaration is often measured multiple
+                // times by ancestors, then arranged at exactly those limits.
+                // Retain only its most recent answer and move the slot buffer
+                // out at arrangement. External height_for calls stay live.
+                let cache = Cell::new(None);
+                Content::Panel {
+                    children,
+                    arrange: Box::new(move |limits, children, pass| {
+                        if !PRESENTING.get() {
+                            return arrange(limits, children);
+                        }
+                        let key = (limits, crate::draw::text_revision());
+                        let result = match cache.take() {
+                            Some((old, result)) if old == key => result,
+                            _ => arrange(limits, children),
+                        };
+                        match pass {
+                            Pass::Measure => {
+                                let size = result.0;
+                                cache.set(Some((key, result)));
+                                (size, Vec::new())
+                            }
+                            Pass::Arrange => result,
+                        }
+                    }),
+                }
             },
             measure: None,
             slot: None,
@@ -98,8 +140,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         }
     }
 
-    /// Share the width-first layout engine with bound scenes. This also
-    /// handles content tracks spanning multiple rows or columns.
+    /// Measure columns before wrapping content, including spanning cells.
     pub fn grid<const C: usize, const R: usize>(
         grid: Grid<C, R>,
         items: impl IntoIterator<Item = (GridCell, Self)>,
@@ -139,7 +180,32 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// Natural-height vertical stack. The same measurement drives the
     /// scrollbar and the child offsets, including conditionally present rows.
     pub fn stack(gap: f32, items: impl IntoIterator<Item = Self>) -> Self {
-        Self::panel(items.into_iter().collect(), move |c, nodes| {
+        let items: Vec<_> = items.into_iter().collect();
+        if !items.is_empty()
+            && items.iter().all(|i| {
+                matches!(i.content, Content::Live(_))
+                    && i.slot.is_none()
+                    && i.measure.is_none()
+                    && i.key.is_none()
+            })
+        {
+            crate::diagnostics::build();
+            let rows = items
+                .into_iter()
+                .map(|item| match item.content {
+                    Content::Live(row) => *row,
+                    _ => unreachable!(),
+                })
+                .collect();
+            return Self {
+                content: Content::Column(rows, gap.max(0.)),
+                measure: None,
+                key: None,
+                slot: None,
+                trace: Default::default(),
+            };
+        }
+        Self::panel(items, move |c, nodes| {
             let mut size = Size::default();
             let max = c.max_size();
             let mut cells = Vec::with_capacity(nodes.len());
@@ -195,7 +261,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SettingsCard, rendering::View, uia::Kind};
+    use crate::{SettingsCard, uia::Kind};
     use std::cell::Cell;
 
     type Item<'a> = Element<'a, u8>;
@@ -204,7 +270,7 @@ mod tests {
         let Content::Panel { children, arrange } = &item.content else {
             panic!("expected a panel");
         };
-        arrange(limits, children).1
+        arrange(limits, children, Pass::Arrange).1
     }
 
     #[test]
@@ -264,15 +330,15 @@ mod tests {
     }
 
     #[test]
-    fn stack_reflows_a_bound_scene_and_skips_empty_rows() {
+    fn stack_reflows_a_bound_label_and_skips_empty_rows() {
         let runtime = Runtime::new();
         let value = runtime.signal(String::from("Ready"));
         let label = value.clone();
-        let mut scene = Scene::new(&runtime, View::text("").bind_text(move || label.get()));
+
         let stack = Item::stack(
             6.,
             [
-                Item::scene(&mut scene),
+                Item::text_value("message", 1, move || label.get()),
                 Item::empty(),
                 Item::wrap(
                     Size::new(8., 4.),
@@ -290,6 +356,31 @@ mod tests {
         let after = slots(&stack, narrow);
         assert!(after[0].bottom > before[0].bottom);
         assert_eq!(after[2].bottom, stack.height_for(160.));
+    }
+
+    #[test]
+    fn repeated_intrinsic_probes_share_a_layout_until_width_or_typography_changes() {
+        let calls = Cell::new(0);
+        let panel = Item::stack(
+            0.,
+            [Item::empty().measured(|_| {
+                calls.set(calls.get() + 1);
+                Size::new(60., crate::style::control_height())
+            })],
+        );
+        during_presentation(|| {
+            for _ in 0..4 {
+                assert_eq!(panel.height_for(160.), 32.);
+            }
+            assert_eq!(calls.get(), 1);
+            crate::style::with_text_scale(2., || assert_eq!(panel.height_for(160.), 52.));
+            assert_eq!(calls.get(), 2);
+            assert_eq!(panel.height_for(200.), 32.);
+            assert_eq!(slots(&panel, Constraints::for_width(200.)).len(), 1);
+            assert_eq!(calls.get(), 3);
+        });
+        assert_eq!(panel.height_for(200.), 32.);
+        assert_eq!(calls.get(), 4);
     }
 
     #[test]

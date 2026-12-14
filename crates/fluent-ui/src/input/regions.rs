@@ -2,8 +2,8 @@
 //! coordinates include scrolling and nested transforms, never the paint tile.
 use super::{Input, Rect};
 use crate::{
-    NodeId,
-    damage::{self, Damage, PaintRegion},
+    Key, NodeId,
+    damage::{self, Damage, DamageSet, PaintRegion},
     motion::FrameQueue,
 };
 use windows::Win32::Foundation::{HWND, RECT};
@@ -60,32 +60,75 @@ impl<A, P> Input<A, P> {
     /// Observe explicit invalidations and binding damage on an offscreen runtime. A missing
     /// rectangle requests a full frame. Native hosts install their own waker.
     pub fn set_offscreen_waker(&self, wake: impl Fn(Option<RECT>) + 'static) {
+        self.set_damage_waker(move |damage| wake(damage.map(|regions| regions.bounds())));
+    }
+
+    /// Observe disjoint invalidations in physical pixels. None means a full frame.
+    pub fn set_damage_waker(&self, wake: impl Fn(Option<DamageSet>) + 'static) {
         assert!(
             self.wake.is_none(),
             "detach the native window before observing offscreen damage"
         );
-        self.graph.set_damage_waker(move |damage| match damage {
-            Damage::Area(area) => wake(Some(area)),
-            Damage::Full => wake(None),
-            Damage::Empty => {}
-        });
+        self.graph
+            .set_damage_waker(move |damage| wake(damage.regions()));
     }
 
     /// Request a repaint of local DIPs. Native windows merge overlapping requests.
     pub fn invalidate(&self, area: Rect) {
         self.graph.wake(self.mapped_damage(area, self.scale));
     }
+
+    pub(crate) fn track_dependency(&mut self, key: Key, area: Rect) {
+        let damage = self.mapped_damage(area, self.scale);
+        self.dependencies.entry(key).or_default().include(damage);
+    }
+
+    /// Repaint all declared dependents in a single wake. Returns false if
+    /// a key was missing from the last frame (e.g. during navigation).
+    pub fn invalidate_keys(&self, keys: impl IntoIterator<Item = Key>) -> bool {
+        let mut damage = Damage::Empty;
+        for key in keys {
+            let Some(region) = self.dependencies.get(&key) else {
+                return false;
+            };
+            damage.include(*region);
+        }
+        if damage == Damage::Empty && self.accessible {
+            // Clipped controls may still need to publish an updated value.
+            damage = Damage::Full;
+        }
+        self.graph.wake(damage);
+        true
+    }
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     /// Match the canvas' actual drawing scale, including scaled-down windows.
     pub fn begin_paint(&mut self, hwnd: HWND, dpi: u32, dirty: RECT) {
+        self.begin_paint_regions(hwnd, dpi, dirty.into());
+    }
+
+    pub fn begin_paint_regions(&mut self, hwnd: HWND, dpi: u32, dirty: DamageSet) {
         self.attach_window(hwnd);
-        self.begin_offscreen(crate::uia::active(hwnd), dpi, dirty);
+        self.begin_offscreen_regions(crate::uia::active(hwnd), dpi, dirty);
     }
 
     /// Apply the DPI and physical clip of D2dCanvas::render_region without a window.
     pub fn begin_offscreen(&mut self, accessible: bool, dpi: u32, dirty: RECT) {
+        self.begin_offscreen_regions(accessible, dpi, dirty.into());
+    }
+
+    pub fn begin_offscreen_regions(&mut self, accessible: bool, dpi: u32, dirty: DamageSet) {
+        if self.accessible == accessible
+            && self.scale == dpi.max(1) as f32 / 96.
+            && let Some(column) = &self.column
+            && column.pending(dirty)
+        {
+            self.paint_clip = Some(dirty);
+            self.stats = Default::default();
+            self.changed = Some(Vec::new());
+            return;
+        }
         self.begin_pass(accessible);
         self.scale = dpi.max(1) as f32 / 96.;
         self.paint_clip = Some(dirty);
@@ -100,6 +143,11 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             target.control.viewport.intersect(target.paint_bounds),
             self.scale,
         )
+    }
+
+    /// Request the projected paint bounds of one control, including shadows.
+    pub fn invalidate_node(&self, id: NodeId) {
+        self.graph.wake(self.node_damage(id));
     }
 
     fn next_frame(&self) -> Damage {
@@ -129,12 +177,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        accessibility::Kind,
-        draw::rect_f,
-        layout::Track,
-        rendering::{Scene, View},
-    };
+    use crate::{Element, accessibility::Kind, draw::rect_f, layout::Track};
     use std::{cell::Cell, rc::Rc};
 
     #[test]
@@ -180,41 +223,62 @@ mod tests {
         let mut input = Input::<u8>::default();
         let rt = input.reactive().clone();
         let value = rt.signal(0);
-        let source = value.clone();
-        let mut scene = Scene::new(
-            &rt,
-            View::row(
-                20.,
-                [
-                    (Track::fixed(80.), View::button("Open", 1)),
-                    (
-                        Track::fixed(100.),
-                        View::button("Count", 2).bind_text(move || source.get().to_string()),
-                    ),
-                ],
-            ),
-        );
         let wake = Rc::new(Cell::new(Damage::Empty));
         rt.set_damage_waker({
             let wake = wake.clone();
             move |rect| wake.set(rect)
         });
-        let draw = |input: &mut Input<u8>, scene: &mut Scene<u8>, clip| {
-            input.begin_pass(true);
-            input.scale = 2.25;
-            input.paint_clip = clip;
-            input.push_viewport(10., -30., rect_f(10., 0., 200., 100.));
-            let mut painted = Vec::new();
-            scene.replay(input, rect_f(0., 40., 200., 32.), Some(2.25), |cmd, _| {
-                painted.push(cmd.action.unwrap())
+        let draw = |input: &mut Input<u8>, clip: Option<RECT>| {
+            let source = value.clone();
+            let mut canvas = crate::draw::D2dCanvas::new().unwrap();
+            let mut destination = crate::draw::D2dCanvas::new().unwrap();
+            assert!(destination.ensure_size(510, 270));
+            let pal = crate::theme::ThemePalette::standard(false, crate::rgb(0x444488));
+            let dirty = clip.unwrap_or(RECT {
+                left: 0,
+                top: 0,
+                right: 510,
+                bottom: 270,
             });
-            input.pop_viewport();
-            input.end_pass();
-            painted
+            input.begin_offscreen(true, 216, dirty);
+            assert!(canvas.render_region(
+                destination.test_dc(),
+                (510, 270),
+                216,
+                Some(pal.window_bg),
+                dirty,
+                |rt, dw, _, w, h| {
+                    crate::Frame::new(crate::Surface { rt, dw, pal: &pal }, input, w, h, 2.25)
+                        .show(
+                            0.,
+                            |_| false,
+                            |_| {
+                                Element::row(
+                                    20.,
+                                    [
+                                        (Track::fixed(80.), Element::button("Open", 1, false)),
+                                        (
+                                            Track::fixed(100.),
+                                            Element::button_text("count", 2, false, move || {
+                                                source.get().to_string()
+                                            }),
+                                        ),
+                                    ],
+                                )
+                                .at(rect_f(0., 40., 200., 32.))
+                                .viewport(
+                                    10.,
+                                    -30.,
+                                    rect_f(10., 0., 200., 100.),
+                                )
+                            },
+                        );
+                }
+            ));
         };
-        assert_eq!(draw(&mut input, &mut scene, None), [1, 2]);
+        draw(&mut input, None);
         let first = input.node_at(0).unwrap();
-        let before = scene.stats();
+
         assert!(input.focus_node(first));
         value.set(1);
         let Damage::Area(clip) = wake.get() else {
@@ -229,19 +293,16 @@ mod tests {
                 bottom: 108
             }
         );
-        assert_eq!(draw(&mut input, &mut scene, Some(clip)), [2]);
+        draw(&mut input, Some(clip));
         assert_eq!(input.focused_node(), Some(first));
         assert_eq!(input.at(25., 21., |_| false).unwrap().action, 1);
         let nodes = input.semantic_nodes(|a| a.to_string(), |_| false, |_| None);
         assert_eq!((nodes.len(), nodes[1].name()), (2, "1"));
-        assert_eq!(
-            (scene.stats().layouts, scene.stats().updates),
-            (before.layouts, before.updates + 1)
-        );
+        assert_eq!(input.frame_stats().projected, 2);
     }
 
     #[test]
-    fn batches_union_moved_bounds_and_unbounded_effects_win() {
+    fn batches_keep_distant_regions_and_unbounded_effects_win() {
         let mut input = Input::<u8>::default();
         let rt = input.reactive().clone();
         let owner = rt.scope();
@@ -278,24 +339,34 @@ mod tests {
             b.set(true);
             a.set(4);
         });
-        assert_eq!(
-            &*log.borrow(),
-            &[
-                Damage::Area(RECT {
-                    left: 6,
-                    top: 6,
-                    right: 117,
-                    bottom: 60
-                }),
-                Damage::Area(RECT {
-                    left: -3,
-                    top: -9,
-                    right: 117,
-                    bottom: 60
-                }),
-                Damage::Full,
-            ]
-        );
+        let updates = log.borrow();
+        assert_eq!(updates.len(), 3);
+        let other = RECT {
+            left: 81,
+            top: 21,
+            right: 117,
+            bottom: 60,
+        };
+        for (event, a) in updates.iter().zip([
+            RECT {
+                left: 6,
+                top: 6,
+                right: 39,
+                bottom: 39,
+            },
+            RECT {
+                left: -3,
+                top: -9,
+                right: 30,
+                bottom: 21,
+            },
+        ]) {
+            let damage = event.regions().unwrap();
+            assert_eq!(damage.rects().len(), 2);
+            assert!(damage.rects().contains(&other));
+            assert!(damage.rects().contains(&a));
+        }
+        assert_eq!(updates[2], Damage::Full);
     }
 
     #[test]
@@ -331,13 +402,13 @@ mod tests {
         );
         input.animate_region(rect_f(22., 45., 140., 5.));
         assert_eq!(
-            input.next_frame(),
-            Damage::Area(RECT {
+            input.next_frame().regions().unwrap().bounds(),
+            RECT {
                 left: -6,
                 top: -1,
                 right: 168,
                 bottom: 56
-            })
+            }
         );
         input
             .motion

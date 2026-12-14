@@ -1,4 +1,4 @@
-use super::{Action, Env, LEFT, Node, View, toggle_labels};
+use super::{Action, Env, Node, View, toggle_labels};
 use crate::config::{Config, Shortcut, ThemeMode};
 use fluent_ui::draw::{rect_f, text_size};
 use fluent_ui::{SettingsCard, ShortcutButtons, ToggleCard};
@@ -35,14 +35,8 @@ impl ToggleSetting {
 
 const SHORTCUT_WIDTH: f32 = 320.;
 
-impl View {
-    pub(super) fn general_height(&self, c: &Config, width: f32) -> f32 {
-        60. + rows(c, self).height_for(width - LEFT - 24.) + 12.
-    }
-}
 pub(super) fn general(env: &Env, c: &Config, v: &View) -> Node<'static> {
     let rows = rows(c, v);
-    let height = rows.height_for(env.card_width());
     Node::overlay([
         Node::button(c.tr("退出应用", "Quit app"), Action::Exit, false).at(rect_f(
             env.right() - 105.,
@@ -50,7 +44,7 @@ pub(super) fn general(env: &Env, c: &Config, v: &View) -> Node<'static> {
             105.,
             32.,
         )),
-        rows.at(rect_f(env.left, 60., env.card_width(), height)),
+        rows.inset([env.left, 60., env.padding, 12.]),
     ])
 }
 fn rows(c: &Config, v: &View) -> Node<'static> {
@@ -183,10 +177,10 @@ mod tests {
     fn shortcut_wrap_and_warning_share_the_scroll_extent() {
         let c = Config::default();
         let mut v = View::new(false);
-        let normal = v.general_height(&c, 760.);
-        let narrow = v.general_height(&c, 680.);
+        let normal = rows(&c, &v).height_for(544.);
+        let narrow = rows(&c, &v).height_for(464.);
         assert_eq!(narrow, normal + 40.);
         v.key_ok = false;
-        assert_eq!(v.general_height(&c, 680.), narrow + 24.);
+        assert_eq!(rows(&c, &v).height_for(464.), narrow + 24.);
     }
 }

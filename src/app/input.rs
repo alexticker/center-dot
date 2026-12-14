@@ -48,7 +48,7 @@ impl App {
         let y = (l.0 >> 16) as i16 as f32 / scale;
         let scroll = (h == self.main).then(|| {
             let (width, height) = self.viewport();
-            (self.view.scrollbar(&self.cfg, height, width), width)
+            (self.user.scrollbar(height, self.view.scroll), width)
         });
         if h == self.main && msg == WM_LBUTTONDOWN {
             self.cancel_composition();
@@ -136,9 +136,9 @@ impl App {
 
     pub(super) fn reveal_hit(&mut self, hit: ui::Hit) {
         if !hit.action.fixed() {
-            let (width, height) = self.viewport();
-            let bar = self.view.scrollbar(&self.cfg, height, width);
-            let offset = bar.reveal(self.view.scroll, height, hit.area);
+            let (_, height) = self.viewport();
+            let bar = self.user.scrollbar(height, self.view.scroll);
+            let offset = bar.reveal(self.view.scroll, height, self.user.reveal_nested(hit));
             if offset != self.view.scroll {
                 self.scroll_to(offset);
             }
@@ -197,8 +197,8 @@ impl App {
                 }
             }
             Navigation::Page(dir) if !menu => {
-                let (width, height) = self.viewport();
-                let step = self.view.scrollbar(&self.cfg, height, width).page_step();
+                let (_, height) = self.viewport();
+                let step = self.user.scrollbar(height, self.view.scroll).page_step();
                 self.scroll_to(self.view.scroll + dir as f32 * step);
                 return true;
             }

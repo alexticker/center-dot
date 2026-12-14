@@ -143,9 +143,10 @@ impl Demo {
             sample.body
         }
     }
-    pub(super) fn height(&self, index: usize, _width: f32) -> f32 {
-        let sample = &SAMPLES[index];
-        TOP + self.body_height(sample) + source::height(sample.code, self.opened) + 24.
+    #[cfg(test)]
+    fn height(&mut self, index: usize, width: f32) -> f32 {
+        self.show(&crate::test_context(width), index)
+            .height_for(width)
     }
 
     pub(super) fn apply_focus(&mut self, ctx: &mut fluent_ui::window::Context<super::Gallery>) {
@@ -200,6 +201,7 @@ impl Demo {
             self.preview(env, sample.kind),
             source,
         ])
+        .inset([0., 0., 0., 24.])
     }
 
     pub(super) fn editing(&self) -> bool {

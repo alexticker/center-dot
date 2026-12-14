@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Element, Icon, NavItem, ScrollBar, navigation::Tab, rgb, theme};
+use crate::{Element, Icon, NavItem, navigation::Tab, rgb, theme};
 
 #[test]
 fn arrow_navigation_stays_in_its_group_even_when_commands_repeat() {
@@ -147,21 +147,23 @@ fn removing_a_closable_tab_preserves_focus_on_a_neighbor_and_retires_close() {
 fn pinned_breadcrumb_and_scrolled_body_do_not_share_a_hit_or_tab_stop() {
     let mut input = Input::<usize>::default();
     paint(&mut input, |ui| {
-        let bar = ScrollBar::new(540., 1100., 120.).below(100.);
-        let env = ui.context(bar, 120.);
-        let header = Element::breadcrumb(
+        let env = ui.context(120.);
+        let header = Element::overlay([Element::breadcrumb(
             [("Very long ancestor", 1), ("Parent folder", 2), ("Here", 3)],
             ("Ancestors", 4),
         )
-        .at(rect_f(20., 56., 100., 32.));
+        .at(rect_f(20., 56., 100., 32.))])
+        .sized(0., 100.);
         let body = Element::overlay([
             Element::list_row("Contents", 5, true).at(rect_f(0., 176., 500., 64.)),
+            Element::empty().at(rect_f(0., 1190., 100., 10.)),
             Element::stepper("Page 2", Some([(6, "Previous"), (7, "Next")]))
                 .at(rect_f(0., 252., 800., ROW)),
         ]);
         body.page((), |_| false, &env, "Browse", Element::empty(), header)
             .present(ui, env.bounds());
     });
+    assert_eq!(input.scrollbar(640., 120.).limit, 560.);
     assert_eq!(click(&mut input, 34., 70.), Pointer::Activate(4));
     assert_eq!(click(&mut input, 78., 70.), Pointer::Idle);
     assert_eq!(click(&mut input, 78., 105.), Pointer::Activate(5));

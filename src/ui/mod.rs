@@ -38,6 +38,9 @@ fn toggle_labels(c: &Config) -> ToggleLabels<'static> {
     }
 }
 pub const LEFT: f32 = 192.;
+pub(crate) const PREVIEW: fluent_ui::Key = fluent_ui::Key("settings.preview", 0);
+pub(crate) const CENTER_GROUP: fluent_ui::Key = fluent_ui::Key("settings.center", 0);
+pub(crate) const OUTLINE_GROUP: fluent_ui::Key = fluent_ui::Key("settings.outline", 0);
 type Node<'a> = fluent_ui::Element<'a, Action, Page>;
 type Env = fluent_ui::ViewContext<Action>;
 
@@ -123,6 +126,7 @@ pub fn settings<'a>(env: Env, c: &'a Config, v: &'a View, screens: &'a [Screen])
             )),
             preview::preview(&env, c, v, selected(screens, c)),
         ])
+        .sized(0., v.clip_top(env.height))
     } else {
         Node::empty()
     };

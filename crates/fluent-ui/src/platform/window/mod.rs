@@ -68,6 +68,10 @@ pub trait Application: Sized + 'static {
     type Action: Copy + PartialEq + Debug;
     type Page: Copy + PartialEq;
     const TITLE: &'static str;
+    /// Reserve F12 to toggle a paint-only layout inspector. F7 pins the
+    /// pointer, F8 shows the requested damage and F9 shows element bounds.
+    /// Overlay frames repaint the whole window and are excluded from presented().
+    const INSPECTOR: bool = false;
     /// Client sizes in DIPs, including any custom title bar.
     const INITIAL_SIZE: (i32, i32) = (860, 630);
     const MIN_SIZE: (i32, i32) = (720, 410);
@@ -78,10 +82,6 @@ pub trait Application: Sized + 'static {
     /// Return true over title-bar controls. Other points drag the window.
     fn title_bar_hit(_x: f32, _y: f32, _width: f32) -> bool {
         false
-    }
-    /// Fixed area before the scrollable page, excluded from content_height.
-    fn page_top(&self) -> f32 {
-        0.
     }
     /// Restrict wheel redraws to the scroll viewport (including the bar).
     /// Return None if any other part of the window depends on the offset.
@@ -108,10 +108,6 @@ pub trait Application: Sized + 'static {
         input.text_caret().is_some()
     }
 
-    /// Extent of the scrollable content in DIPs. Non-scrolling windows need no override.
-    fn content_height(&self, _width: f32) -> f32 {
-        0.
-    }
     /// Declare the whole window. The returned tree may borrow the model
     /// until the framework has finished layout and presentation.
     fn view(
@@ -120,6 +116,8 @@ pub trait Application: Sized + 'static {
     ) -> crate::Element<'_, Self::Action, Self::Page>;
     /// Return true to consume keyboard input before default navigation.
     fn event(&mut self, ctx: &mut Context<Self>, event: Event<Self::Action>) -> bool;
+    /// Observe a successful window presentation without scheduling a new frame.
+    fn presented(&mut self, _report: &FrameReport) {}
 }
 
 type Modal<T> = Box<dyn FnOnce(HWND) -> Box<dyn FnOnce(&mut T)>>;
@@ -134,10 +132,22 @@ pub struct Context<T: Application> {
     backdrop: bool,
     pub animate: bool,
     system_motion: bool,
+    presentation: Option<Presentation>,
     hwnd: HWND,
     modal: Option<Modal<T>>,
 }
 impl<T: Application> Context<T> {
+    pub fn toggle_inspector(&mut self) {
+        if T::INSPECTOR {
+            self.input.toggle_inspector();
+            self.refresh();
+        }
+    }
+    /// Apply new presentation options between frames with a full invalidation.
+    pub fn set_presentation(&mut self, options: Presentation) {
+        self.presentation = Some(options);
+        self.refresh();
+    }
     /// Force a full frame if an event changes ordinary data outside the
     /// regions already covered by its signal writes.
     pub fn refresh(&self) {
@@ -165,6 +175,7 @@ impl<T: Application> Context<T> {
 }
 struct Host<T: Application> {
     app: T,
+    invalidation: &'static str,
     tip: crate::tooltip::ToolTip<T::Action>,
     ctx: Context<T>,
     canvas: D2dCanvas,
@@ -225,15 +236,9 @@ impl<T: Application> Host<T> {
         )
     }
     fn bar(&self) -> ScrollBar {
-        let top = self.app.page_top().clamp(0., self.ctx.height);
-        ScrollBar::new(
-            self.ctx.height - top,
-            self.app.content_height(self.ctx.width),
-            self.ctx.scroll,
-        )
-        .below(top)
+        self.ctx.input.scrollbar(self.ctx.height, self.ctx.scroll)
     }
-    fn paint(&mut self, dc: HDC, dirty: RECT) {
+    fn paint(&mut self, dc: HDC, dirty: DamageSet) {
         let h = self.ctx.hwnd;
         let mut rc = RECT::default();
         unsafe {
@@ -245,9 +250,10 @@ impl<T: Application> Host<T> {
         let scale = self.dpi as f32 / 96.;
         self.ctx.width = rc.right as f32 / scale;
         self.ctx.height = rc.bottom as f32 / scale;
-        let bar = self.bar();
-        let offset = self.ctx.scroll.clamp(0., bar.limit);
-        self.ctx.scroll = offset;
+        let offset = self.ctx.scroll;
+        if let Some(options) = self.ctx.presentation.take() {
+            self.canvas.configure(options);
+        }
         self.canvas.set_locale(&self.ctx.locale);
         let input = &mut self.ctx.input;
         let pal = &self.ctx.palette;
@@ -255,14 +261,17 @@ impl<T: Application> Host<T> {
         self.tip.set_locale(&self.ctx.locale);
         let mut delay = None;
         let had_tip = self.tip.visible();
-        let presented = self.canvas.render_region(
-            dc,
-            (rc.right, rc.bottom),
-            self.dpi,
-            (pal.high_contrast || !self.ctx.backdrop).then_some(pal.window_bg),
+        let presented = self.canvas.render_window(
+            WindowTarget {
+                hwnd: Some(h),
+                dc,
+                size: (rc.right, rc.bottom),
+                dpi: self.dpi,
+                background: (pal.high_contrast || !self.ctx.backdrop).then_some(pal.window_bg),
+            },
             dirty,
-            |rt, dw, _, width, height| {
-                input.begin_paint(h, self.dpi, dirty);
+            |rt, dw, _, width, height, regions| {
+                input.begin_paint_regions(h, self.dpi, regions);
                 let mut ui = Ui {
                     rt,
                     dw,
@@ -274,9 +283,17 @@ impl<T: Application> Host<T> {
                     left: T::LEFT,
                     padding: 24.,
                 };
-                let root = self.app.view(ui.context(bar, offset));
-                ui.present(root, T::fixed);
-                if ui.input.top_layer().is_some() || unsafe { GetFocus() } != h {
+                if T::INSPECTOR && ui.input.inspector_enabled() {
+                    ui.inspect_view(T::fixed, |ui| {
+                        ui.show(offset, T::fixed, |env| self.app.view(env))
+                    });
+                } else {
+                    ui.show(offset, T::fixed, |env| self.app.view(env));
+                }
+                if ui.input.inspector_enabled()
+                    || ui.input.top_layer().is_some()
+                    || unsafe { GetFocus() } != h
+                {
                     self.tip.reset();
                 } else {
                     delay = self.tip.paint(&ui, T::fixed, |a| self.app.tooltip(a));
@@ -296,11 +313,12 @@ impl<T: Application> Host<T> {
                 let _ = KillTimer(Some(h), TIP_TIMER);
             }
         }
-        if had_tip != self.tip.visible() && dirty != rc {
+        if had_tip != self.tip.visible() && dirty.rects() != [rc] {
             // The timer can expire during a small animation frame. Its
             // rounded hint and shadow may extend beyond the dirty tile.
             repaint(h);
         }
+        self.ctx.scroll = input.scroll_position();
         input.publish_with_help(h, self.dpi, T::id, T::fixed, |a| self.app.tooltip(a));
         input.schedule_frame(&self.frames);
         let caret = if input.top_layer().is_none() && unsafe { GetFocus() } == h {
@@ -309,12 +327,15 @@ impl<T: Application> Host<T> {
             None
         };
         self.ime.set_caret(h, caret);
+        self.canvas.record_work(input.frame_stats());
+        if !input.inspector_enabled() {
+            self.app.presented(self.canvas.report());
+        }
     }
     fn reveal(&mut self, hit: crate::Hit<T::Action>) {
         if !T::fixed(hit.action) && self.ctx.input.top_layer().is_none() {
-            self.ctx.scroll = self
-                .bar()
-                .reveal(self.ctx.scroll, self.ctx.height, hit.area);
+            let area = self.ctx.input.reveal_nested(hit);
+            self.ctx.scroll = self.bar().reveal(self.ctx.scroll, self.ctx.height, area);
         }
     }
     fn focus(&mut self, action: Option<T::Action>) {
@@ -480,6 +501,13 @@ impl<T: Application> Host<T> {
             WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE => {
                 let scale = self.dpi as f32 / 96.;
                 let xy = (l.0 as i16 as f32 / scale, (l.0 >> 16) as i16 as f32 / scale);
+                if T::INSPECTOR && self.ctx.input.inspector_pointer(Some(xy)) {
+                    // Schedule an overlay-only update without adding a fake
+                    // rectangle to the application's invalidation region.
+                    unsafe {
+                        let _ = RedrawWindow(Some(h), None, None, RDW_INTERNALPAINT);
+                    }
+                }
                 let open = self.ctx.input.top_layer().is_some();
                 let scroll = (!open).then(|| (self.bar(), self.ctx.width));
                 let previous = self.ctx.input.hovered_node();
@@ -525,6 +553,9 @@ impl<T: Application> Host<T> {
                 }
             }
             WM_MOUSELEAVE => {
+                if T::INSPECTOR {
+                    self.ctx.input.inspector_pointer(None);
+                }
                 self.ctx.input.mouse_leave();
                 repaint(h);
             }
@@ -551,6 +582,17 @@ impl<T: Application> Host<T> {
                 return self.dispatch(Event::Back);
             }
             WM_KEYDOWN if self.ime.composing() || w.0 == VK_PROCESSKEY.0 as usize => return false,
+            WM_KEYDOWN
+                if T::INSPECTOR && self.ctx.input.inspector_key(w.0, l.0 & (1 << 30) != 0) =>
+            {
+                if w.0 != VK_F12.0 as usize && self.ctx.input.inspector_enabled() {
+                    unsafe {
+                        let _ = RedrawWindow(Some(h), None, None, RDW_INTERNALPAINT);
+                    }
+                } else {
+                    repaint(h)
+                }
+            }
             WM_KEYDOWN => return self.key(w.0 as u32),
             WM_CHAR => {
                 if self.ctx.input.top_layer().is_some() {

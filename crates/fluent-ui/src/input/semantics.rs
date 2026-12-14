@@ -97,6 +97,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         help: impl Fn(A) -> Option<&'a str>,
     ) {
         if self.accessible {
+            if let Some(changed) = self.changed_targets() {
+                let updates = changed
+                    .iter()
+                    .map(|&i| (i, self.semantic_target(i, &key, &fixed, &help)))
+                    .collect();
+                if uia::patch(hwnd, dpi, self.targets.len() + self.regions.len(), updates) {
+                    return;
+                }
+            }
             uia::publish(hwnd, dpi, || self.semantic_nodes(key, fixed, help));
         }
     }
@@ -205,7 +214,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             (request == uia::Request::Activate).then_some(super::Activation::Node(c.id));
         Some((c.hit, request))
     }
-    fn semantic_target<'a>(
+    pub(crate) fn semantic_target<'a>(
         &self,
         i: usize,
         key: &impl Fn(A) -> String,

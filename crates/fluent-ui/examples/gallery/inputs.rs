@@ -32,15 +32,9 @@ impl Default for Inputs {
 impl Inputs {
     const TOP: f32 = 64.;
 
-    pub(super) fn height(&self, width: f32) -> f32 {
-        Self::TOP + self.content().height_for(width) + 16.
-    }
-
     pub(super) fn show(&self, env: &Env) -> View<'_> {
-        let content = self.content();
-        let width = env.card_width();
-        let height = content.height_for(width);
-        content.at(rect_f(env.left, Self::TOP, width, height))
+        self.content()
+            .inset([env.left, Self::TOP, env.padding, 16.])
     }
 
     fn content(&self) -> View<'_> {

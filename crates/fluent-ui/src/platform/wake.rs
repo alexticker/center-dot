@@ -48,13 +48,14 @@ impl WindowWake {
     }
 }
 pub(crate) fn invalidate(hwnd: HWND, damage: Damage) {
-    let rect = match &damage {
-        Damage::Empty => return,
-        Damage::Area(r) => Some(std::ptr::from_ref(r)),
-        Damage::Full => None,
-    };
     unsafe {
-        let _ = InvalidateRect(Some(hwnd), rect, false);
+        if let Some(areas) = damage.regions() {
+            for rect in areas.rects() {
+                let _ = InvalidateRect(Some(hwnd), Some(rect), false);
+            }
+        } else {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     }
 }
 

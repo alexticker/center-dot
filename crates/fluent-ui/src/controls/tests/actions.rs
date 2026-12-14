@@ -2,27 +2,20 @@ use super::*;
 
 #[test]
 fn a_wrapping_scene_moves_the_next_button_and_keeps_its_focus_and_hit_target() {
-    use crate::{
-        Element,
-        layout::Track,
-        rendering::{Scene, View as Retained},
-    };
+    use crate::{Element, layout::Track};
     let mut input = Window::default();
     let rt = input.reactive().clone();
     let message = rt.signal("Ready".to_string());
-    let read = message.clone();
-    let mut scene = Scene::new(
-        &rt,
-        Retained::text("")
-            .accessible(1, "Status")
-            .bind_text(move || read.get()),
-    );
-    let mut project = |input: &mut Window| {
+    let project = |input: &mut Window| {
+        let read = message.clone();
         paint(input, |ui| {
             Element::column(
                 6.,
                 [
-                    (Track::content(), Element::scene(&mut scene)),
+                    (
+                        Track::content(),
+                        Element::text_value("status", 1, move || read.get()),
+                    ),
                     (Track::content(), Element::button("Continue", 2, true)),
                 ],
             )
@@ -200,38 +193,40 @@ const LABELS: ToggleLabels<'static> = ToggleLabels {
 
 #[test]
 fn a_mounted_form_updates_progress_and_enables_submit_without_rebuilding() {
-    use crate::{layout::Track, rendering::View as Control};
+    use crate::{Element as Control, layout::Track};
     let mut input = Window::default();
     let value = input.reactive().signal(20);
     let draw = |ui: &mut View<'_>| {
         ui.keyed("transfer", |ui| {
-            ui.mount("form", rect_f(20., 20., 200., 160.), || {
-                let [slider, bar, ring, submit] = std::array::from_fn(|_| value.clone());
-                let row = Track::fixed(32.);
-                Control::column(
-                    0.,
-                    [
-                        (
-                            row,
-                            Control::slider("Amount", 1, (0, 100), 0)
-                                .bind_value(move || slider.get()),
-                        ),
-                        (
-                            row,
-                            Control::progress("Progress", 2, 0).bind_value(move || bar.get()),
-                        ),
-                        (
-                            row,
-                            Control::progress_ring("Total", 3, 0).bind_value(move || ring.get()),
-                        ),
-                        (
-                            row,
-                            Control::button("Submit", 4).bind_enabled(move || submit.get() >= 100),
-                        ),
-                        (row, Control::hyperlink("Help", 5)),
-                    ],
-                )
-            });
+            let [slider, bar, ring, submit] = std::array::from_fn(|_| value.clone());
+            let row = Track::fixed(32.);
+            Control::column(
+                0.,
+                [
+                    (
+                        row,
+                        Control::slider_value("amount", 1, "Amount", (0, 100), move || {
+                            slider.get()
+                        }),
+                    ),
+                    (
+                        row,
+                        Control::progress_value("progress", 2, "Progress", false, move || {
+                            bar.get()
+                        }),
+                    ),
+                    (
+                        row,
+                        Control::progress_value("total", 3, "Total", true, move || ring.get()),
+                    ),
+                    (
+                        row,
+                        Control::button_enabled("submit", 4, "Submit", move || submit.get() >= 100),
+                    ),
+                    (row, Control::hyperlink("Help", 5)),
+                ],
+            )
+            .present(ui, rect_f(20., 20., 200., 160.));
         });
     };
     let initial = paint(&mut input, draw);
@@ -254,12 +249,11 @@ fn a_mounted_form_updates_progress_and_enables_submit_without_rebuilding() {
 
 #[test]
 fn declarative_switch_keeps_its_track_when_the_name_and_value_no_longer_fit() {
-    use crate::rendering::View as Control;
+    use crate::Element as Control;
     let mut input = Window::default();
     let draw = |ui: &mut View<'_>, width| {
-        ui.mount("audio", rect_f(100., 16., width, 32.), || {
-            Control::toggle("Audio notifications", 1, true)
-        });
+        Control::toggle_value("audio", 1, "Audio notifications", LABELS, || true)
+            .present(ui, rect_f(100., 16., width, 32.));
     };
     let full = paint(&mut input, |ui| draw(ui, 280.));
     let original = input.node_at(0);

@@ -124,6 +124,7 @@ pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> 
             muted,
         );
     })
+    .invalidate_on(super::PREVIEW)
     .at(area);
     let zoom_text = format!("{zoom}×");
     Node::overlay([

@@ -53,12 +53,6 @@ impl Directory {
             gap: if list { 4. } else { GAP },
         }
     }
-    fn extent(self, count: usize) -> f32 {
-        if count == 0 {
-            return self.top + 128.;
-        }
-        self.top + count.div_ceil(self.cols) as f32 * (self.height + self.gap) - self.gap + 20.
-    }
     fn rect(self, x: f32, i: usize) -> Rect {
         rect_f(
             x + (i % self.cols) as f32 * (self.width + GAP),
@@ -119,9 +113,6 @@ impl Gallery {
         let r = grid.rect(0., index);
         let bottom = (r.bottom + 12. - (c.height - super::shell::TOP)).max(0.);
         c.scroll = c.scroll.min(r.top - 12.).max(bottom);
-    }
-    pub(super) fn directory_height(&self, width: f32) -> f32 {
-        self.directory_layout(width).extent(self.results.len())
     }
     fn home(&self, env: &Env) -> View<'_> {
         let x = env.left;
@@ -365,7 +356,7 @@ impl Gallery {
                 .at(grid.rect(env.left, position)),
             );
         }
-        View::overlay(children)
+        View::overlay(children).inset([0., 0., 0., 20.])
     }
 }
 
@@ -380,7 +371,9 @@ mod tests {
                     let grid = Directory::new(width, home, list);
                     for count in 1..=64 {
                         let last = grid.rect(0., count - 1);
-                        assert!((grid.extent(count) - last.bottom - 20.).abs() < 0.01);
+                        let rows =
+                            View::overlay((0..count).map(|i| View::empty().at(grid.rect(0., i))));
+                        assert!((rows.height_for(width) - last.bottom).abs() < 0.01);
                         assert!(last.right <= width + 0.01);
                         if count > grid.cols {
                             assert!(last.top > grid.rect(0., count - 1 - grid.cols).bottom);

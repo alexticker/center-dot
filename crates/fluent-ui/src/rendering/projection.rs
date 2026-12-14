@@ -4,36 +4,44 @@ use super::{Command, Kind};
 use crate::{
     Surface, WindowRuntime,
     accessibility::Kind as Role,
-    draw::{WEIGHT_NORMAL, draw_fluent_disabled_button, draw_wrapped_text, fill_rect},
+    draw::{WEIGHT_NORMAL, draw_fluent_disabled_button, draw_wrapped_text},
     feedback::Progress,
     input::Drag,
     primitives::{ButtonState, SliderState, ToggleState},
 };
 
+#[derive(Clone, Copy)]
 pub(crate) enum Projection {
     Button(ButtonState),
     DisabledButton,
-    Hyperlink(ButtonState),
     CheckBox(Option<bool>, ToggleState),
-    Radio(ToggleState),
     Toggle(&'static str, ToggleState),
     Slider(SliderState),
     Progress(Progress),
     ProgressRing(Progress),
     Text,
-    Divider,
 }
 
 impl<A: Copy + PartialEq> Command<A> {
     pub(crate) fn project<P: Copy + PartialEq>(
         &self,
         input: &mut WindowRuntime<A, P>,
-        leaf: u64,
     ) -> Option<Projection> {
         let area = self.area;
         if area.right <= area.left || area.bottom <= area.top {
             return None;
         }
+        // A changed control type ends capture and retires its UIA provider.
+        // A button remains the same control when its enabled state changes.
+        let leaf = match self.kind {
+            Kind::Button | Kind::DisabledButton => 0,
+            Kind::CheckBox(_) => 1,
+            Kind::Toggle(..) => 2,
+            Kind::Slider(..) => 3,
+            Kind::Progress(_) => 4,
+            Kind::ProgressRing(_) => 5,
+            Kind::Text => 6,
+        };
         let action = || self.action.expect("control action");
         let mut register = |drag, role| {
             input.register_leaf(leaf, area, action(), drag, || {
@@ -47,15 +55,10 @@ impl<A: Copy + PartialEq> Command<A> {
                 register(None, Role::DisabledButton);
                 Projection::DisabledButton
             }
-            Kind::Hyperlink => Projection::Hyperlink(register(click, Role::Link)),
             Kind::CheckBox(value) => {
                 let button = register(click, value.map_or(Role::Mixed, Role::Toggle));
                 let state = input.toggle_state(button, action(), value.unwrap_or(true));
                 Projection::CheckBox(value, state)
-            }
-            Kind::Radio(checked) => {
-                let button = register(click, Role::Choice(checked));
-                Projection::Radio(input.toggle_state(button, action(), checked))
             }
             Kind::Toggle(checked, on, off) => {
                 let button = register(click, Role::Toggle(checked));
@@ -84,13 +87,12 @@ impl<A: Copy + PartialEq> Command<A> {
                 }
                 Projection::Text
             }
-            Kind::Divider => Projection::Divider,
         })
     }
 }
 
 impl Projection {
-    pub(super) fn paint<A>(self, surface: Surface<'_>, cmd: &Command<A>) {
+    pub(crate) fn paint<A>(self, surface: Surface<'_>, cmd: &Command<A>) {
         let r = cmd.area;
         match self {
             Self::Button(state) => surface.paint_button(r, &cmd.label, cmd.accent, state),
@@ -102,9 +104,7 @@ impl Projection {
                 cmd.accent,
                 surface.pal,
             ),
-            Self::Hyperlink(state) => surface.paint_hyperlink(r, &cmd.label, state),
             Self::CheckBox(value, state) => surface.paint_checkbox(r, &cmd.label, value, state),
-            Self::Radio(state) => surface.paint_radio(r, &cmd.label, state),
             Self::Toggle(value, state) => surface.paint_toggle_row(r, &cmd.label, value, state),
             Self::Slider(state) => surface.paint_slider_area(r, state),
             Self::Progress(progress) => surface.paint_progress_bar(r, progress, false),
@@ -125,7 +125,6 @@ impl Projection {
                     ink,
                 );
             }
-            Self::Divider => fill_rect(surface.rt, r, surface.pal.card_border),
         }
     }
 }

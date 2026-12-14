@@ -1,18 +1,23 @@
-//! Physical update bounds. Union is conservative: an unbounded effect in a
-//! batch always wins, even when other jobs have known destinations.
+//! Bounded sets of conservative physical update regions.
 use windows::Win32::{Foundation::RECT, Graphics::Direct2D::Common::D2D_RECT_F as Rect};
 
 /// A binding reads the most recent projection without owning the scene.
 #[derive(Clone, Default)]
-pub(crate) struct PaintRegion(std::rc::Rc<std::cell::Cell<Option<Damage>>>);
+pub(crate) struct PaintRegion(std::rc::Rc<std::cell::Cell<Option<RECT>>>);
 
 impl PaintRegion {
     pub fn set(&self, damage: Damage) {
-        self.0.set(Some(damage));
+        // Each mounted element owns one slot. Only the shared accumulator
+        // needs inline storage for eight rectangles.
+        self.0.set(damage.regions().map(|areas| areas.bounds()));
     }
 
     pub fn damage(&self) -> Damage {
-        self.0.get().unwrap_or(Damage::Full)
+        match self.0.get() {
+            None => Damage::Full,
+            Some(r) if r.left >= r.right || r.top >= r.bottom => Damage::Empty,
+            Some(r) => Damage::Area(r),
+        }
     }
 }
 
@@ -174,6 +179,7 @@ pub(crate) enum Damage {
     #[default]
     Empty,
     Area(RECT),
+    Areas(DamageSet),
     Full,
 }
 
@@ -182,15 +188,25 @@ impl Damage {
         *self = match (*self, other) {
             (Self::Full, _) | (_, Self::Full) => Self::Full,
             (Self::Empty, a) | (a, Self::Empty) => a,
-            (Self::Area(a), Self::Area(b)) => Self::Area(RECT {
-                left: a.left.min(b.left),
-                top: a.top.min(b.top),
-                right: a.right.max(b.right),
-                bottom: a.bottom.max(b.bottom),
-            }),
+            (a, b) => {
+                let mut set = a.regions().unwrap();
+                set.extend(b.regions().unwrap());
+                match set.rects() {
+                    [r] => Self::Area(*r),
+                    _ => Self::Areas(set),
+                }
+            }
         };
     }
 
+    pub fn regions(self) -> Option<DamageSet> {
+        match self {
+            Self::Empty => Some(DamageSet::default()),
+            Self::Full => None,
+            Self::Area(area) => Some(area.into()),
+            Self::Areas(set) => Some(set),
+        }
+    }
     pub fn area(area: Rect, scale: f32) -> Self {
         if scale <= 0.
             || ![scale, area.left, area.top, area.right, area.bottom]
@@ -207,16 +223,15 @@ impl Damage {
         Self::Area(pixels(area, scale, BLEED))
     }
 
-    pub fn intersects(self, clip: RECT) -> bool {
+    pub fn intersects(self, clip: DamageSet) -> bool {
         match self {
             Self::Empty => false,
             Self::Full => true,
-            Self::Area(r) => {
-                r.left < clip.right
-                    && r.top < clip.bottom
-                    && r.right > clip.left
-                    && r.bottom > clip.top
-            }
+            Self::Area(r) => clip.rects().iter().any(|&other| overlaps(r, other)),
+            Self::Areas(areas) => areas
+                .rects()
+                .iter()
+                .any(|&r| Self::Area(r).intersects(clip)),
         }
     }
 }
@@ -227,5 +242,53 @@ pub(crate) fn pixels(r: Rect, scale: f32, bleed: f32) -> RECT {
         top: ((r.top - bleed) * scale).floor() as i32,
         right: ((r.right + bleed) * scale).ceil() as i32,
         bottom: ((r.bottom + bleed) * scale).ceil() as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::rect_f;
+    #[test]
+    fn buttons_in_opposite_corners_stay_disjoint() {
+        let mut damage = Damage::area(rect_f(20., 20., 80., 32.), 1.);
+        damage.include(Damage::area(rect_f(540., 548., 80., 32.), 1.));
+        let regions = damage.regions().unwrap();
+        assert_eq!(regions.rects().len(), 2);
+        assert_eq!(regions.area(), 8096);
+        assert_eq!(area(regions.bounds()), 350064);
+        assert!(!Damage::area(rect_f(100., 120., 80., 32.), 1.).intersects(regions));
+        damage.include(Damage::Full);
+        assert_eq!(damage, Damage::Full);
+    }
+
+    #[test]
+    fn bridges_and_fragmented_damage_cover_every_source_pixel_once() {
+        let rect = |x| RECT {
+            left: x,
+            top: 0,
+            right: x + 10,
+            bottom: 10,
+        };
+        let mut damage = DamageSet::default();
+        for x in [0, 50, 100] {
+            damage.insert(rect(x));
+        }
+        damage.insert(RECT {
+            right: 105,
+            ..rect(5)
+        });
+        assert_eq!(damage.area(), 1100);
+        for x in 1..=8 {
+            damage.insert(rect(200 * x));
+        }
+        assert_eq!(
+            damage.rects(),
+            &[RECT {
+                right: 1610,
+                ..rect(0)
+            }]
+        );
+        assert_eq!(damage.clipped((12, 5)).area(), 60);
     }
 }

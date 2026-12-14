@@ -1,4 +1,4 @@
-use super::{Action, Env, Field, LEFT, Node, PREVIEW_BASE_HEIGHT, View, fields::field_name};
+use super::{Action, Env, Field, Node, PREVIEW_BASE_HEIGHT, View, fields::field_name};
 use crate::{
     config::Config,
     desktop::{Screen, selected},
@@ -6,8 +6,7 @@ use crate::{
 use fluent_ui::{
     Key, ROW,
     draw::{fill_rect, fill_rounded_rect, rect_f, stroke_rounded_rect},
-    layout::{Constraints, Grid, GridCell, Track},
-    rendering::View as Component,
+    layout::{Grid, GridCell, Track},
     rgb,
 };
 const TOP: f32 = 70.;
@@ -23,13 +22,6 @@ fn grid(height: f32) -> Grid<2, 9> {
         [ROW, 9., preview, 17., ROW, 3., ROW, 13., 32.].map(Track::fixed),
     )
     .gap(16., 0.)
-}
-
-pub(super) fn content_height(height: f32, width: f32) -> f32 {
-    TOP + grid(height)
-        .measure(Constraints::for_width(width - LEFT - 24.))
-        .height
-        + 12.
 }
 
 pub(super) fn display<'a>(
@@ -116,7 +108,6 @@ pub(super) fn display<'a>(
             env.pal.text_secondary,
         )
     };
-    let size = grid(env.height).measure(Constraints::for_width(env.card_width()));
     Node::grid(
         grid(env.height),
         [
@@ -128,23 +119,27 @@ pub(super) fn display<'a>(
                     Node::stepper(info, actions),
                 ),
             ),
-            (full(2), preview),
+            (full(2), preview.invalidate_on(super::PREVIEW)),
             (full(4), offset("\u{E8AB}", Field::X)),
             (full(6), offset("\u{E8CB}", Field::Y)),
-            (GridCell::new(ACTION_ROW, 0), notice),
+            (
+                GridCell::new(ACTION_ROW, 0),
+                notice.invalidate_on(super::PREVIEW),
+            ),
             (
                 GridCell::new(ACTION_ROW, 1),
-                Node::bound(Key("display.recenter", u64::from(c.english)), move || {
-                    Component::button(t("重新居中", "Recenter"), Action::Center).accent()
-                }),
+                Node::button(t("重新居中", "Recenter"), Action::Center, true)
+                    .key(Key("display.recenter", u64::from(c.english))),
             ),
         ],
     )
-    .at(size.at(env.left, TOP))
+    .inset([env.left, TOP, env.padding, 12.])
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::LEFT;
+    use fluent_ui::layout::Constraints;
 
     #[test]
     fn scroll_extent_tracks_the_final_row_as_the_preview_grows() {
@@ -156,7 +151,6 @@ mod tests {
             assert_eq!(button.left - status.right, 16.);
             assert_eq!(button.right, 680. - 24.);
             assert_eq!(button.bottom + 12., bottom);
-            assert_eq!(content_height(height, 680.), bottom);
         }
     }
 }

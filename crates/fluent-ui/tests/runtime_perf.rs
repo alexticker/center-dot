@@ -1,11 +1,6 @@
 //! Repeatable CPU probes for the windowless runtime. Run in release mode.
 //! Measurements are informational. Wall-clock thresholds are unsuitable for CI.
-use fluent_ui::{
-    Key, WindowRuntime,
-    draw::rect_f,
-    reactive::Runtime,
-    rendering::{Scene, View},
-};
+use fluent_ui::{Element, Key, WindowRuntime, draw::rect_f, testing::TestApp};
 use std::{hint::black_box, time::Instant};
 
 fn measure(name: &str, batch: usize, mut frame: impl FnMut()) {
@@ -79,20 +74,36 @@ fn runtime_cost() {
         });
         assert_eq!(w.focused_node(), Some(last));
     }
-    let graph = Runtime::new();
-    let value = graph.signal(0u32);
-    let counter = value.clone();
-    let mut scene = Scene::<u32>::new(
-        &graph,
-        View::text("").bind_text(move || counter.get().to_string()),
-    );
-    let r = rect_f(0., 0., 140., 32.);
-    measure("cached Scene::prepare", 1000, || {
-        black_box(scene.prepare(black_box(r)));
-    });
-    measure("one signal to text command", 100, || {
-        value.update(|n| *n += 1);
-        black_box(scene.prepare(r));
-    });
-    assert_eq!(scene.stats().layouts, 1);
+    for total in [100u32, 1000] {
+        let mut app = TestApp::with_model(
+            140.,
+            320.,
+            None,
+            move |slot, env| {
+                let count = slot.get_or_insert_with(|| env.runtime.signal(0u32));
+                Element::<u32>::stack(
+                    0.,
+                    (0..total).map(|i| {
+                        let value = count.clone();
+                        Element::button_text(Key("row", i.into()), i, false, move || {
+                            if i == 0 {
+                                value.get().to_string()
+                            } else {
+                                i.to_string()
+                            }
+                        })
+                    }),
+                )
+            },
+            |_, _| false,
+        );
+        measure("idle frame", 1000, || {
+            black_box(app.refresh());
+        });
+        measure(&format!("one button among {total} rows"), 100, || {
+            app.model.as_ref().unwrap().update(|n| *n += 1);
+            black_box(app.refresh());
+        });
+        assert_eq!(app.stats().projected, 1);
+    }
 }

@@ -135,8 +135,15 @@ impl App {
             },
         }
         if self.cfg != old {
-            if matches!(a, ToggleDot | ToggleOutline | LinkColor) {
-                self.view.reveal_group(a, &self.cfg, self.viewport());
+            match a {
+                ToggleOutline if self.cfg.style.outline_enabled => {
+                    self.user.request_reveal(ui::OUTLINE_GROUP)
+                }
+                ToggleDot if self.cfg.style.cross.dot => self.user.request_reveal(ui::CENTER_GROUP),
+                LinkColor if self.cfg.style.cross.dot_color.is_some() => {
+                    self.user.request_reveal(ui::CENTER_GROUP)
+                }
+                _ => {}
             }
             self.changed();
         } else {

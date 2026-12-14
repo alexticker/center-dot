@@ -15,7 +15,7 @@ use windows::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+    UI::{Controls::WM_MOUSELEAVE, HiDpi::*, WindowsAndMessaging::*},
 };
 use windows_core::{HSTRING, Result};
 
@@ -99,8 +99,24 @@ unsafe extern "system" fn procedure<T: Application>(
             }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
+                let pending = crate::draw::DamageSet::pending(h);
+                if T::INSPECTOR {
+                    with_host::<T, _>(h, |host| {
+                        if host.ctx.input.inspector_enabled() {
+                            let mut bounds = RECT::default();
+                            let _ = GetUpdateRect(h, Some(&mut bounds), false);
+                            let source = std::mem::replace(&mut host.invalidation, "Window");
+                            host.ctx
+                                .input
+                                .inspector_frame(pending.validated(bounds), source);
+                            // Clear the previous overlay even when the pointer
+                            // moved outside the application's update region.
+                            repaint(h);
+                        }
+                    });
+                }
                 let dc = BeginPaint(h, &mut ps);
-                with_host::<T, _>(h, |host| host.paint(dc, ps.rcPaint));
+                with_host::<T, _>(h, |host| host.paint(dc, pending.validated(ps.rcPaint)));
                 let _ = EndPaint(h, &ps);
                 return LRESULT(0);
             }
@@ -108,6 +124,20 @@ unsafe extern "system" fn procedure<T: Application>(
         }
         if let Some((handled, modal)) = with_host::<T, _>(h, |host| {
             let handled = host.handle(msg, w, l);
+            if T::INSPECTOR
+                && host.ctx.input.inspector_enabled()
+                && GetUpdateRect(h, None, false).as_bool()
+            {
+                host.invalidation = match msg {
+                    WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP => "Pointer",
+                    WM_MOUSEWHEEL => "Scroll",
+                    WM_TIMER => "Timer",
+                    WM_KEYDOWN | WM_CHAR => "Keyboard",
+                    WM_SIZE => "Resize",
+                    uia::ACTION => "UI Automation",
+                    _ => host.invalidation,
+                };
+            }
             (handled, host.ctx.modal.take())
         }) {
             if let Some(run) = modal {
@@ -209,11 +239,13 @@ fn create<T: Application>(app: T) -> Result<HWND> {
             backdrop,
             animate: true,
             system_motion: motion::enabled(),
+            presentation: None,
             locale: "en-US".into(),
             modal: None,
         };
         let host = Host {
             app,
+            invalidation: "Window",
             tip: Default::default(),
             ctx,
             canvas,
@@ -322,9 +354,7 @@ mod tests {
         type Action = ();
         type Page = ();
         const TITLE: &'static str = if DETAIL { "Detail" } else { "Document" };
-        fn content_height(&self, _: f32) -> f32 {
-            0.
-        }
+        const INSPECTOR: bool = DETAIL;
         fn view(&mut self, _: ViewContext<()>) -> Element<'_, ()> {
             Element::empty()
         }
@@ -360,6 +390,26 @@ mod tests {
             // SetFocus returns the previous HWND, which may be null.
             let _ = SetFocus(Some(first));
             assert_eq!(GetFocus(), first);
+            // Address only the isolated test HWNDs. The opt-in window can
+            // paint an inspector without acquiring focus from its peer.
+            let f12 = |h| SendMessageW(h, WM_KEYDOWN, Some(WPARAM(0x7b)), None);
+            f12(first);
+            f12(child);
+            let _ = UpdateWindow(child);
+            assert_eq!(GetFocus(), first);
+            assert_eq!(
+                with_host::<Document, _>(first, |w| w.ctx.input.inspector_enabled()),
+                Some(false)
+            );
+            assert_eq!(
+                with_host::<Detail, _>(child, |w| w.ctx.input.inspector_enabled()),
+                Some(true)
+            );
+            f12(child);
+            assert_eq!(
+                with_host::<Detail, _>(child, |w| w.ctx.input.inspector_enabled()),
+                Some(false)
+            );
             send(first, 'a');
             let _ = SetFocus(Some(peer));
             assert_eq!(GetFocus(), peer);

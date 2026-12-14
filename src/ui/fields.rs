@@ -16,6 +16,9 @@ pub enum Field {
     Y,
 }
 impl Field {
+    pub(crate) fn key(self) -> fluent_ui::Key {
+        fluent_ui::Key("settings.field", self as u64)
+    }
     pub fn bounds(self) -> (i32, i32) {
         match self {
             Self::Size => (1, 20),
@@ -95,6 +98,7 @@ pub(super) fn slider<'a>(c: &Config, v: &'a View, field: Field) -> Node<'a> {
             unit: if field == Field::Opacity { "%" } else { "px" },
         },
     )
+    .invalidate_on(field.key())
 }
 #[cfg(test)]
 mod tests {

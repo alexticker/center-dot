@@ -2,12 +2,14 @@
 //! may borrow the model until presentation. No drawing or input registration
 //! takes place during construction or measurement.
 mod controls;
+pub mod custom;
 mod layout;
+pub(crate) mod live;
 mod observe;
 mod settings;
 mod shell;
 use crate::{
-    Key, ScrollBar, Surface, Ui,
+    Key, Surface, Ui,
     draw::rect_f,
     layout::{Constraints, Size},
     reactive::Runtime,
@@ -27,7 +29,6 @@ pub struct ViewContext<A> {
     pub pal: ThemePalette,
     pub focus: Option<A>,
     pub runtime: Runtime,
-    pub bar: ScrollBar,
     pub scroll: f32,
 }
 impl<A> ViewContext<A> {
@@ -45,10 +46,12 @@ impl<A> ViewContext<A> {
 type Present<'a, A, P> = Box<dyn FnOnce(&mut Ui<'_, A, P>, Rect) + 'a>;
 type Measure<'a> = Box<dyn Fn(Constraints) -> Size + 'a>;
 type Arrange<'a, A, P> =
-    Box<dyn for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>) + 'a>;
+    Box<dyn for<'b> Fn(Constraints, &[Element<'b, A, P>], layout::Pass) -> (Size, Vec<Rect>) + 'a>;
 
 enum Content<'a, A, P> {
     Widget(Present<'a, A, P>),
+    Live(Box<live::Binding<A>>),
+    Column(Vec<live::Binding<A>>, f32),
     Measured(Box<dyn layout::Measured<A, P> + 'a>),
     Panel {
         children: Vec<Element<'a, A, P>>,
@@ -60,6 +63,7 @@ enum Content<'a, A, P> {
 /// absolute slot, e.g. a graph overlay, and panels for adaptive layouts.
 #[must_use = "return the element or include it in a panel"]
 pub struct Element<'a, A, P = ()> {
+    trace: crate::input::inspector::Measurement,
     content: Content<'a, A, P>,
     key: Option<Key>,
     slot: Option<Rect>,
@@ -69,7 +73,11 @@ pub struct Element<'a, A, P = ()> {
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     pub(crate) fn widget(present: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
         Self {
-            content: Content::Widget(Box::new(present)),
+            trace: Default::default(),
+            content: {
+                crate::diagnostics::build();
+                Content::Widget(Box::new(present))
+            },
             key: None,
             slot: None,
             measure: None,
@@ -94,6 +102,12 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         self
     }
     pub fn measure(&self, limits: Constraints) -> Size {
+        crate::diagnostics::measure();
+        let desired = self.measure_content(limits);
+        self.trace.record(limits, desired);
+        desired
+    }
+    fn measure_content(&self, limits: Constraints) -> Size {
         if let Some(r) = self.slot {
             return limits.constrain(Size::new(r.right - r.left, r.bottom - r.top));
         }
@@ -101,28 +115,72 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             return limits.constrain(measure(limits));
         }
         match &self.content {
+            Content::Live(item) => item.measure(limits),
+            Content::Column(rows, gap) => live::measure(rows, *gap, limits),
             Content::Widget(_) => limits.constrain(Size::default()),
             Content::Measured(node) => limits.constrain(node.measure(limits)),
-            Content::Panel { children, arrange } => arrange(limits, children).0,
+            Content::Panel { children, arrange } => {
+                arrange(limits, children, layout::Pass::Measure).0
+            }
         }
     }
     pub fn height_for(&self, width: f32) -> f32 {
         self.measure(Constraints::for_width(width)).height
     }
 
+    fn slots(
+        area: Rect,
+        children: &[Self],
+        arrange: &Arrange<'a, A, P>,
+    ) -> impl Iterator<Item = Rect> + use<A, P> {
+        let size = Size::new(area.right - area.left, area.bottom - area.top);
+        let (_, slots) = arrange(
+            Constraints::new(size, size),
+            children,
+            layout::Pass::Arrange,
+        );
+        slots.into_iter().map(move |mut slot| {
+            slot.left += area.left;
+            slot.right += area.left;
+            slot.top += area.top;
+            slot.bottom += area.top;
+            slot
+        })
+    }
+
+    fn section(&self, key: Key, parent: Rect) -> Option<Rect> {
+        let area = self.slot.unwrap_or(parent);
+        if self.key == Some(key) {
+            return Some(area);
+        }
+        let Content::Panel { children, arrange } = &self.content else {
+            return None;
+        };
+        children
+            .iter()
+            .zip(Self::slots(area, children, arrange))
+            .find_map(|(child, slot)| child.section(key, slot))
+    }
+
     pub(super) fn present(self, ui: &mut Ui<'_, A, P>, parent: Rect) {
         let area = self.slot.unwrap_or(parent);
+        ui.input.stats.visited += 1;
+        let painted = ui.input.needs_paint(area) && !matches!(self.content, Content::Panel { .. });
+        if ui.input.inspector_enabled() {
+            ui.input.trace_element(self.key, area, self.trace, painted);
+        }
+        if painted {
+            ui.input.stats.painted += 1;
+        }
         let render = |ui: &mut Ui<'_, A, P>| match self.content {
+            Content::Live(item) => live::present(ui, area, vec![*item], 0., false, false),
+            Content::Column(rows, gap) => live::present(ui, area, rows, gap, false, true),
             Content::Widget(show) => show(ui, area),
             Content::Measured(node) => node.present(ui, area),
             Content::Panel { children, arrange } => {
-                let size = Size::new(area.right - area.left, area.bottom - area.top);
-                let (_, slots) = arrange(Constraints::new(size, size), &children);
-                for (child, mut slot) in children.into_iter().zip(slots) {
-                    slot.left += area.left;
-                    slot.right += area.left;
-                    slot.top += area.top;
-                    slot.bottom += area.top;
+                ui.input.stats.arranged += 1;
+                let slots = Self::slots(area, &children, &arrange);
+                for (child, slot) in children.into_iter().zip(slots) {
                     child.present(ui, slot);
                 }
             }
@@ -141,18 +199,6 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             if ui.input.needs_paint(r) {
                 paint(ui.surface(), r)
             }
-        })
-    }
-    pub fn bound(
-        key: impl Into<Key>,
-        build: impl FnOnce() -> crate::rendering::View<A> + 'a,
-    ) -> Self
-    where
-        A: 'static,
-    {
-        let key = key.into();
-        Self::widget(move |ui, r| {
-            ui.mount(key, r, build);
         })
     }
     /// Project contents only if this owner still has an open layer.
@@ -175,18 +221,38 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             (ui.left, ui.padding) = old;
         })
     }
+    /// Declare an external paint dependency, e.g. an application-owned
+    /// setting shared by a slider and a preview. Every dependent on the
+    /// window receives the same invalidation via WindowRuntime::invalidate_keys.
+    pub fn invalidate_on(mut self, key: impl Into<Key>) -> Self {
+        let key = key.into();
+        let slot = self.slot.take();
+        let mut result = self.decorate(move |child, ui, area| {
+            ui.input.track_dependency(key, area);
+            child.present(ui, area)
+        });
+        result.slot = slot;
+        result
+    }
     pub fn scrolling(
         self,
         page: P,
         fixed: fn(A) -> bool,
-        bar: ScrollBar,
+        header_height: f32,
         offset: f32,
         chrome: Self,
     ) -> Self {
         Self::widget(move |ui, r| {
             let animation = ui.input.motion.transition(page, fixed);
             chrome.present(ui, r);
-            ui.scroll_body(bar, offset, animation, |ui| self.present(ui, r));
+            let height = self.height_for(ui.width);
+            let body = rect_f(0., 0., ui.width, height);
+            let (bar, offset) =
+                ui.input
+                    .measure_scrollbar(ui.height, header_height, height, offset, |key| {
+                        self.section(key, body)
+                    });
+            ui.scroll_body(bar, offset, animation, |ui| self.present(ui, body));
         })
     }
     /// Standard settings window with a navigation rail and pinned preview.
@@ -199,10 +265,22 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         chrome: Self,
         header: Self,
     ) -> Self {
-        let (bar, scroll) = (ctx.bar, ctx.scroll);
+        let scroll = ctx.scroll;
         Self::widget(move |ui, r| {
             let animation = ui.input.motion.transition(page, fixed);
             chrome.present(ui, r);
+            // Settings body coordinates include the pinned header.
+            let top = header.height_for(ui.width);
+            let height = self.height_for(ui.width);
+            let body = rect_f(0., 0., ui.width, height);
+            let (bar, scroll) =
+                ui.input
+                    .measure_scrollbar(ui.height, top, height - top, scroll, |key| {
+                        let mut r = self.section(key, body)?;
+                        r.top -= top;
+                        r.bottom -= top;
+                        Some(r)
+                    });
             ui.page(
                 crate::PageLayout {
                     title,
@@ -212,14 +290,14 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                     animation,
                 },
                 |ui| header.present(ui, r),
-                |ui| self.present(ui, r),
+                |ui| self.present(ui, body),
             );
         })
     }
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
-    pub fn context(&self, bar: ScrollBar, scroll: f32) -> ViewContext<A> {
+    pub fn context(&self, scroll: f32) -> ViewContext<A> {
         ViewContext {
             width: self.width,
             height: self.height,
@@ -229,8 +307,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             pal: *self.pal,
             focus: self.input.focus,
             runtime: self.input.reactive().clone(),
-            bar,
-            scroll: scroll.clamp(0., bar.limit),
+            scroll: scroll.max(0.),
         }
     }
     pub fn present<'a>(&mut self, root: Element<'a, A, P>, fixed: fn(A) -> bool)
@@ -238,8 +315,20 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         A: 'a,
         P: 'a,
     {
-        self.input.motion.start_frame(std::time::Instant::now());
-        root.present(self, rect_f(0., 0., self.width, self.height));
+        self.input
+            .motion
+            .start_frame(self.input.clock.unwrap_or_else(std::time::Instant::now));
+        let area = rect_f(0., 0., self.width, self.height);
+        layout::during_presentation(|| match root {
+            Element {
+                content: Content::Column(rows, gap),
+                key: None,
+                slot: None,
+                measure: None,
+                ..
+            } => live::present(self, area, rows, gap, true, true),
+            other => other.present(self, area),
+        });
         self.finish(fixed);
     }
 }
@@ -275,7 +364,6 @@ impl<'r, A: Copy + PartialEq, P: Copy + PartialEq> Frame<'r, A, P> {
     }
     pub fn show<'a>(
         mut self,
-        bar: ScrollBar,
         scroll: f32,
         fixed: fn(A) -> bool,
         view: impl FnOnce(ViewContext<A>) -> Element<'a, A, P>,
@@ -283,7 +371,6 @@ impl<'r, A: Copy + PartialEq, P: Copy + PartialEq> Frame<'r, A, P> {
         A: 'a,
         P: 'a,
     {
-        let root = view(self.0.context(bar, scroll));
-        self.0.present(root, fixed);
+        self.0.show(scroll, fixed, view);
     }
 }

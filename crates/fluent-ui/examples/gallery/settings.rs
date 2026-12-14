@@ -1,6 +1,6 @@
 //! Theme, animation and notification controls.
 use super::{Action, Env, Gallery, View};
-use fluent_ui::{SettingsCard, ToggleLabels, draw::rect_f, window::Context};
+use fluent_ui::{SettingsCard, ToggleLabels, window::Context};
 
 const LABELS: ToggleLabels<'_> = ToggleLabels {
     on: "On",
@@ -32,15 +32,8 @@ impl Default for Settings {
 impl Settings {
     const TOP: f32 = 64.;
 
-    pub(super) fn height(&self, width: f32) -> f32 {
-        Self::TOP + self.cards().height_for(width) + 16.
-    }
-
     pub(super) fn show(&self, env: &Env) -> View<'_> {
-        let cards = self.cards();
-        let width = env.card_width();
-        let height = cards.height_for(width);
-        cards.at(rect_f(env.left, Self::TOP, width, height))
+        self.cards().inset([env.left, Self::TOP, env.padding, 16.])
     }
 
     fn cards(&self) -> View<'_> {

@@ -84,6 +84,21 @@ enum Action {
 type View<'a> = fluent_ui::Element<'a, Action, Page>;
 type Env = fluent_ui::ViewContext<Action>;
 
+#[cfg(test)]
+fn test_context(width: f32) -> Env {
+    Env {
+        width,
+        height: 600.,
+        left: 0.,
+        padding: 0.,
+        scale: 1.,
+        pal: fluent_ui::theme::ThemePalette::standard(false, fluent_ui::rgb(0x005fb8)),
+        focus: None,
+        runtime: fluent_ui::reactive::Runtime::new(),
+        scroll: 0.,
+    }
+}
+
 #[derive(Default)]
 struct Gallery {
     page: Page,
@@ -208,9 +223,6 @@ impl Application for Gallery {
         let (left, w) = shell::search_bounds(width);
         x <= 84. || (left..=left + w).contains(&x)
     }
-    fn page_top(&self) -> f32 {
-        shell::TOP
-    }
     fn scroll_bounds(
         &self,
         width: f32,
@@ -257,18 +269,6 @@ impl Application for Gallery {
             || self.inputs.editing()
             || (matches!(self.page, Page::Details(_)) && self.demo.editing())
     }
-    fn content_height(&self, width: f32) -> f32 {
-        let area = self.layout(width).content(width);
-        match self.page {
-            Page::Home | Page::Results | Page::Group(_) | Page::All => self.directory_height(area),
-            Page::Details(index) => self.demo.height(index, area),
-            Page::Basics => self.inputs.height(area),
-            Page::Picker => Picker::HEIGHT,
-            Page::More => self.components.height(area),
-            Page::Performance => performance::Performance::HEIGHT,
-            Page::Settings => self.settings.height(area),
-        }
-    }
 
     fn view(&mut self, mut env: Env) -> View<'_> {
         self.performance.poll();
@@ -293,7 +293,7 @@ impl Application for Gallery {
             top,
             View::canvas(move |s, r| fill_rounded_rect(s.rt, r, 8., bg)).at(panel),
         ]);
-        let (left, pad, bar, offset) = (env.left, env.padding, env.bar, env.scroll);
+        let (left, pad, offset) = (env.left, env.padding, env.scroll);
         env.height -= shell::TOP;
         let body = match self.page {
             Page::Home | Page::All | Page::Results | Page::Group(_) => self.directory(&env),
@@ -311,7 +311,7 @@ impl Application for Gallery {
                 View::overlay([heading, content])
             }
         };
-        body.scrolling(self.page, Self::fixed, bar, offset, chrome)
+        body.scrolling(self.page, Self::fixed, shell::TOP, offset, chrome)
             .margins(left, pad)
     }
     fn event(&mut self, c: &mut Context<Self>, e: Event<Action>) -> bool {

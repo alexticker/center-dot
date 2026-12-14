@@ -88,6 +88,40 @@ pub(crate) fn patch(h: HWND, dpi: u32, total: usize, updates: Vec<(usize, Node)>
     post_events(h, changed == Some(true));
     changed.is_some()
 }
+/// Exercise the native snapshot differ without creating providers or sending
+/// notifications to the input desktop. IDs are local to this pair of frames.
+pub(crate) fn compare_frames(
+    old: &crate::testing::Snapshot,
+    new: &crate::testing::Snapshot,
+) -> crate::testing::SemanticChanges {
+    let mut data = Snapshot::default();
+    for (i, frame) in [old, new].into_iter().enumerate() {
+        data.frame = snapshot::Frame {
+            scale: frame.dpi as f32 / 96.,
+            client: [0., 0., frame.size.0 as f64, frame.size.1 as f64],
+            active: true,
+        };
+        let mut nodes = frame.nodes.clone();
+        for n in &mut nodes {
+            data.frame.prepare(n);
+        }
+        data.publish(nodes);
+        if i == 0 {
+            data.changes();
+        }
+    }
+    let Some(changes) = data.changes() else {
+        return Default::default();
+    };
+    crate::testing::SemanticChanges {
+        structure: changes.structure,
+        focus: changes
+            .focus
+            .and_then(|id| data.index(id))
+            .map(|index| data.nodes[index].key.clone()),
+        properties: changes.properties.into_iter().map(|(_, n)| n.key).collect(),
+    }
+}
 fn post_events(h: HWND, changed: bool) {
     if changed {
         unsafe {

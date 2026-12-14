@@ -2,7 +2,6 @@
 use super::{Action, Env, Gallery, View};
 use fluent_ui::{
     dialog::{Prompt, prompt_validated},
-    draw::rect_f,
     picker::{Channel, ColorPicker, PickerActions, PickerColor, Spectrum},
     window::Context,
 };
@@ -27,9 +26,10 @@ impl Default for Picker {
 }
 
 impl Picker {
-    pub(super) const HEIGHT: f32 = 580.;
-
     pub(super) fn show(&mut self, env: &Env) -> View<'_> {
+        self.card().inset([env.left, 64., env.padding, 20.])
+    }
+    fn card(&mut self) -> View<'_> {
         View::color_picker(ColorPicker {
             color: self.color,
             hsv: self.hsv,
@@ -44,7 +44,6 @@ impl Picker {
                 swatch: Action::Swatch,
             },
         })
-        .at(rect_f(env.left, 64., env.card_width(), Self::HEIGHT - 64.))
     }
 
     pub(super) fn swatch(&mut self, rgb: u32) {

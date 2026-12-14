@@ -328,6 +328,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self::widget(move |ui, _| {
             ui.virtual_grid(view, scroll, |ui, i, slot| item(i).present(ui, slot))
         })
+        .sized(0., view.bottom())
     }
     pub fn tree_view(
         key: impl Into<Key>,

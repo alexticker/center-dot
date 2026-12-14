@@ -107,12 +107,9 @@ fn grid_view(left: f32, width: f32) -> GridViewport {
 }
 
 impl Components {
-    pub(super) fn height(&self, width: f32) -> f32 {
-        match self.collection {
-            Collection::Closed => LIST_TOP + 8.,
-            Collection::List => list_view().bottom() + 16.,
-            Collection::Grid => grid_view(0., width).bottom() + 16.,
-        }
+    #[cfg(test)]
+    fn height(&self, width: f32) -> f32 {
+        self.show(&crate::test_context(width), 0.).height_for(width)
     }
 
     pub(super) fn handle(&mut self, cmd: Command) {

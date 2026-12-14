@@ -14,7 +14,6 @@ use fluent_ui::{
     number::Slider as RangeSlider,
     picker::Channel,
     reactive::Signal,
-    rendering::View as V,
 };
 
 const LABELS: ToggleLabels<'static> = ToggleLabels {
@@ -35,12 +34,12 @@ fn result<'a>(env: &Env, height: f32, title: &'static str, value: &str) -> View<
     ])
 }
 
-fn buttons(clicks: Signal<u32>) -> V<super::Action> {
-    let buttons = V::row(
+fn buttons(clicks: Signal<u32>) -> View<'static> {
+    let buttons = View::row(
         8.,
         [
-            (Track::fixed(104.), V::button("Add", Act(Add)).accent()),
-            (Track::fixed(104.), V::button("Reset", Act(Reset))),
+            (Track::fixed(104.), View::button("Add", Act(Add), true)),
+            (Track::fixed(104.), View::button("Reset", Act(Reset), false)),
         ],
     )
     .inset([0., 32., 0., 32.]);
@@ -49,21 +48,27 @@ fn buttons(clicks: Signal<u32>) -> V<super::Action> {
     })
 }
 
-fn checkboxes(parts: Signal<[bool; 2]>) -> V<super::Action> {
+fn checkboxes(parts: Signal<[bool; 2]>) -> View<'static> {
     let all = parts.clone();
-    let parent = V::checkbox("Select all", Act(Toggle), None)
-        .bind_check_state(move || {
-            let [music, photos] = all.get();
-            (music == photos).then_some(music)
-        })
-        .inset([0., 0., 10., 0.]);
-    let option = |i, name| {
+    let parent = View::observe(
+        "all",
+        move || {
+            let [a, b] = all.get();
+            (a == b).then_some(a)
+        },
+        |checked| View::checkbox("Select all", Act(Toggle), checked),
+    )
+    .inset([0., 0., 10., 0.]);
+    let option = |i, name: &'static str| {
         let selected = parts.clone();
-        V::checkbox(name, Act(Part(i)), false)
-            .bind_checked(move || selected.get()[i])
-            .inset([24., 0., 0., 0.])
+        View::observe(
+            name,
+            move || selected.get()[i],
+            move |checked| View::checkbox(name, Act(Part(i)), checked),
+        )
+        .inset([24., 0., 0., 0.])
     };
-    let choices = V::column(
+    let choices = View::column(
         0.,
         [
             (Track::fixed(32.), parent),
@@ -72,11 +77,11 @@ fn checkboxes(parts: Signal<[bool; 2]>) -> V<super::Action> {
         ],
     )
     .inset([0., 24., 0., 24.]);
-    let body = V::row(
+    let body = View::row(
         0.,
         [
             (Track::fixed(190.), choices),
-            (Track::flex(1.), V::spacer()),
+            (Track::flex(1.), View::empty()),
         ],
     );
     with_summary(body, "Selected", 144., move || {
@@ -86,26 +91,39 @@ fn checkboxes(parts: Signal<[bool; 2]>) -> V<super::Action> {
 }
 
 fn with_summary(
-    body: V<super::Action>,
-    title: &str,
+    body: View<'static>,
+    title: &'static str,
     height: f32,
     value: impl FnMut() -> String + 'static,
-) -> V<super::Action> {
-    let count = V::text("").accessible(Act(Result), title).bind_text(value);
+) -> View<'static> {
     let inset = (height - 44.) * 0.5;
-    let summary = V::column(
-        2.,
-        [
-            (Track::fixed(18.), V::text(title).caption()),
-            (Track::fixed(24.), count),
-        ],
-    )
-    .inset([19., inset, 7., inset]);
-    V::row(
+    let summary =
+        View::column(
+            2.,
+            [
+                (
+                    Track::fixed(18.),
+                    View::canvas(move |s, r| s.label(title, r, 12., s.pal.text_secondary)),
+                ),
+                (
+                    Track::fixed(24.),
+                    View::observe(title, value, move |label| {
+                        let name = format!("{title}: {label}");
+                        View::canvas(move |s, r| s.label(&label, r, 14., s.pal.text_primary))
+                            .passive(Act(Result), name, Kind::Label)
+                    }),
+                ),
+            ],
+        )
+        .inset([19., inset, 7., inset]);
+    View::row(
         0.,
         [
             (Track::flex(1.), body),
-            (Track::fixed(1.), V::divider()),
+            (
+                Track::fixed(1.),
+                View::canvas(|s, r| fill_rect(s.rt, r, s.pal.card_border)),
+            ),
             (Track::fixed(164.), summary),
         ],
     )
@@ -222,7 +240,7 @@ impl Demo {
             }
             Button => {
                 let clicks = self.clicks.get_or_insert_with(|| env.runtime.signal(0));
-                View::bound("button-example", move || buttons(clicks.clone())).at(rect_f(
+                buttons(clicks.clone()).key("button-example").at(rect_f(
                     x,
                     TOP,
                     env.right() - x,
@@ -233,12 +251,9 @@ impl Demo {
                 let selection = self
                     .check_selection
                     .get_or_insert_with(|| env.runtime.signal(self.parts));
-                View::bound("checkbox-example", move || checkboxes(selection.clone())).at(rect_f(
-                    x,
-                    TOP,
-                    env.right() - x,
-                    144.,
-                ))
+                checkboxes(selection.clone())
+                    .key("checkbox-example")
+                    .at(rect_f(x, TOP, env.right() - x, 144.))
             }
             RadioButtons => {
                 let labels = ["Email", "Text message", "Push"];
@@ -691,73 +706,92 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fluent_ui::{reactive::Runtime, rendering::Scene};
-    use std::{cell::Cell, rc::Rc};
+    use fluent_ui::testing::TestApp;
 
     #[test]
     fn checkbox_selection_updates_the_parent_and_count_without_relayout() {
-        use fluent_ui::testing::TestApp;
         let mut demo = Demo::default();
         let page = super::super::SAMPLES
             .iter()
             .position(|s| s.kind == Example::CheckBox)
             .unwrap();
         demo.select_page(page);
-        let mut app = TestApp::new(446., 144., |rt| {
-            let parts = rt.signal(demo.parts);
-            demo.check_selection = Some(parts.clone());
-            checkboxes(parts)
-        });
-        assert_eq!(app.commands()[0].area, rect_f(0., 24., 180., 32.));
-        assert_eq!(app.commands()[1].area, rect_f(24., 56., 166., 32.));
+        let mut app = TestApp::with_model(
+            446.,
+            144.,
+            demo,
+            |demo, env| {
+                let parts = demo
+                    .check_selection
+                    .get_or_insert_with(|| env.runtime.signal(demo.parts))
+                    .clone();
+                checkboxes(parts)
+            },
+            |_, _| false,
+        );
+        assert_eq!(
+            app.runtime().get(0).unwrap().area,
+            rect_f(0., 24., 180., 32.)
+        );
+        assert_eq!(
+            app.runtime().get(1).unwrap().area,
+            rect_f(24., 56., 166., 32.)
+        );
         let nodes = app.semantics(|a| format!("{a:?}"));
         assert_eq!(nodes[0].kind(), &Kind::Mixed);
         assert_eq!(nodes[3].name(), "Selected: 1 of 2");
         assert_eq!(app.click(14., 38.), Some(Act(Toggle)));
-        demo.activate(Toggle);
+        app.model.activate(Toggle);
         let nodes = app.semantics(|a| format!("{a:?}"));
         assert!(nodes[..3].iter().all(|n| n.kind() == &Kind::Toggle(true)));
         assert_eq!(nodes[3].name(), "Selected: 2 of 2");
         assert_eq!(app.click(35., 104.), Some(Act(Part(1))));
-        demo.activate(Part(1));
+        app.model.activate(Part(1));
         let nodes = app.semantics(|a| format!("{a:?}"));
         assert_eq!(nodes[0].kind(), &Kind::Mixed);
         assert_eq!(nodes[3].name(), "Selected: 1 of 2");
-        assert_eq!(app.stats().layouts, 1);
+        assert!(app.last_damage().area() < 446 * 144);
     }
 
     #[test]
     fn button_commands_preserve_geometry_and_update_the_result_in_place() {
-        let runtime = Runtime::new();
-        let wakes = Rc::new(Cell::new(0));
-        runtime.set_waker({
-            let wakes = wakes.clone();
-            move || wakes.set(wakes.get() + 1)
-        });
-        let clicks = runtime.signal(0);
-        let mut demo = Demo {
-            clicks: Some(clicks.clone()),
-            ..Demo::default()
-        };
-        let mut scene = Scene::new(&runtime, buttons(clicks.clone()));
-        let area = rect_f(24., TOP, 446., 96.);
-        let commands = scene.prepare(area);
-        assert_eq!(commands[0].area, rect_f(24., TOP + 32., 104., 32.));
-        assert_eq!(commands[1].area, rect_f(136., TOP + 32., 104., 32.));
-        assert_eq!(commands[0].action, Some(Act(Add)));
-        assert_eq!(commands[1].action, Some(Act(Reset)));
-        assert_eq!(commands[4].area, rect_f(325., TOP + 46., 138., 24.));
-        assert_eq!(commands[4].action, Some(Act(Result)));
-        assert_eq!(commands[4].accessible_name(), "Button clicks: 0");
-        assert_eq!(wakes.get(), 0);
-        demo.activate(Add);
-        assert_eq!(scene.prepare(area)[4].accessible_name(), "Button clicks: 1");
-        demo.activate(Reset);
-        assert_eq!(scene.prepare(area)[4].accessible_name(), "Button clicks: 0");
-        assert_eq!(scene.stats().layouts, 1);
-        assert_eq!(wakes.get(), 2);
-        drop(scene);
-        clicks.set(42);
-        assert_eq!(wakes.get(), 2);
+        let mut app = TestApp::with_model(
+            446.,
+            96.,
+            Demo::default(),
+            |demo, env| {
+                buttons(
+                    demo.clicks
+                        .get_or_insert_with(|| env.runtime.signal(0))
+                        .clone(),
+                )
+            },
+            |_, _| false,
+        );
+        assert_eq!(
+            app.runtime().get(0).unwrap().area,
+            rect_f(0., 32., 104., 32.)
+        );
+        assert_eq!(
+            app.runtime().get(1).unwrap().area,
+            rect_f(112., 32., 104., 32.)
+        );
+        let before = app.node_at(2);
+        assert_eq!(
+            app.semantics(|_| String::new())[2].name(),
+            "Button clicks: 0"
+        );
+        app.model.activate(Add);
+        assert_eq!(
+            app.semantics(|_| String::new())[2].name(),
+            "Button clicks: 1"
+        );
+        assert!(app.last_damage().area() < 446 * 96);
+        app.model.activate(Reset);
+        assert_eq!(
+            app.semantics(|_| String::new())[2].name(),
+            "Button clicks: 0"
+        );
+        assert_eq!(before, app.node_at(2));
     }
 }

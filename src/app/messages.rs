@@ -68,7 +68,13 @@ impl App {
             }
             WM_MOUSEWHEEL if h == self.main && !self.user.captured() => {
                 let delta = (w.0 >> 16) as i16 as f32;
-                self.scroll_to(self.view.scroll - delta * 48. / WHEEL_DELTA as f32);
+                let rest = self.user.wheel_message(
+                    h,
+                    l,
+                    self.draw_dpi(h),
+                    -delta * 48. / WHEEL_DELTA as f32,
+                );
+                self.scroll_to(self.view.scroll + rest);
             }
             RELOAD => {
                 if !unsafe { IsIconic(self.main).as_bool() } {
@@ -213,11 +219,12 @@ pub(super) unsafe extern "system" fn window_proc(
             }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
+                let pending = fluent_ui::draw::DamageSet::pending(h);
                 let dc = BeginPaint(h, &mut paint);
                 APP.with(|state| {
                     if let Ok(mut a) = state.try_borrow_mut() {
                         if let Some(app) = a.as_mut() {
-                            app.paint(h, dc, paint.rcPaint);
+                            app.paint(h, dc, pending.validated(paint.rcPaint));
                         }
                     } else {
                         repaint(h);

@@ -106,18 +106,6 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         let id = self.tree.visit(self.parent, Identity::Region(key));
         self.parent.replace(id)
     }
-    /// A collection owns a private key namespace. Its row keys never collide
-    /// with explicit keys on siblings or appear as automation identifiers.
-    pub(crate) fn collection_scope(&mut self, slot: u64, project: impl FnOnce(&mut Self)) {
-        let id = self.tree.visit(self.parent, Identity::Leaf(slot));
-        let previous = self.parent.replace(id);
-        project_scoped(
-            self,
-            previous,
-            |input, _| project(input),
-            |input, previous| input.parent = previous,
-        );
-    }
     pub fn keyed<R>(&mut self, key: impl Into<Key>, body: impl FnOnce(&mut Self) -> R) -> R {
         let previous = self.enter_key(key.into());
         project_scoped(
@@ -129,6 +117,31 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+    // A declaration can close over new signals or borrowed model snapshots
+    // on each full projection. Keep its parent identity, replacing just the
+    // effect. A property-only frame never reaches this path.
+    pub(crate) fn subscribe<R>(
+        &mut self,
+        key: Key,
+        bind: impl FnOnce(&reactive::Scope) -> (reactive::Effect, R),
+        show: impl FnOnce(&mut Self, R),
+    ) {
+        let (id, previous, state) = self.input.begin_mount(key, |_| None::<reactive::Effect>);
+        project_scoped(
+            self,
+            state,
+            |ui, state| {
+                if let Some(old) = state.value.take() {
+                    old.dispose();
+                }
+                let (effect, value) = bind(&state._scope);
+                state.value = Some(effect);
+                show(ui, value)
+            },
+            |ui, state| ui.input.end_mount(id, previous, state),
+        );
+    }
+
     /// Create once per parent, key and state type. Removing or replacing
     /// the component drops its subscriptions and local state at frame commit.
     pub fn retained<T: 'static, R>(

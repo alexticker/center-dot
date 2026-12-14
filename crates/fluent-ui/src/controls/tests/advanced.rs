@@ -2,6 +2,37 @@ use super::*;
 use crate::{AutoSuggestBox, Element, ItemsRepeater, Key, SuggestionKey, TeachingTip};
 
 #[test]
+fn root_reveal_uses_the_expanded_layout_and_forgets_removed_rows() {
+    let mut input = Window::default();
+    let draw = |input: &mut Window, height: f32, offset: f32| {
+        paint(input, |ui| {
+            let env = ui.context(offset);
+            Element::stack(
+                10.,
+                [
+                    Element::empty().sized(0., height),
+                    Element::button("Reset", 7, false).key("footer"),
+                    Element::empty().sized(0., 90.),
+                ],
+            )
+            .inset([20., 14., 20., 8.])
+            .scrolling((), |_| false, 42., offset, Element::empty())
+            .present(ui, env.bounds());
+        });
+    };
+    draw(&mut input, 200., 0.);
+    assert_eq!(input.scrollbar(640., 0.).limit, 0.);
+    input.request_reveal("footer");
+    draw(&mut input, 900., 0.);
+    let offset = input.scroll_position();
+    assert!(offset > 0.);
+    assert_eq!(input.get(0).unwrap().area.bottom, 636.);
+    draw(&mut input, 0., offset);
+    assert_eq!(input.scroll_position(), 0.);
+    assert_eq!(input.get(0).unwrap().area.top, 56.);
+}
+
+#[test]
 fn suggestions_stay_above_content_and_out_of_the_ime_focus_path() {
     let mut input = Window::default();
     let mut suggest = AutoSuggestBox::default();

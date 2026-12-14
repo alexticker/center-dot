@@ -3,10 +3,9 @@
 use super::super::{
     Action, Gallery, Page,
     samples::{Command, SAMPLES},
-    shell,
 };
 use fluent_ui::{
-    Input, ScrollBar,
+    Input,
     draw::D2dCanvas,
     rgb,
     theme::ThemePalette,
@@ -209,13 +208,6 @@ impl Fixture {
     }
 
     fn draw(&mut self, dirty: RECT, scroll: f32) -> Outcome<()> {
-        let dip = 96. / self.dpi as f32;
-        let bar = ScrollBar::new(
-            self.client.bottom as f32 * dip - shell::TOP,
-            self.gallery.content_height(self.client.right as f32 * dip),
-            scroll,
-        )
-        .below(shell::TOP);
         let presented = self.canvas.render_region(
             self.target.dc,
             (self.client.right, self.client.bottom),
@@ -236,7 +228,7 @@ impl Fixture {
                     self.dpi as f32 / 96.,
                 )
                 .margins(Gallery::LEFT, 24.)
-                .show(bar, scroll, Gallery::fixed, |env| self.gallery.view(env));
+                .show(scroll, Gallery::fixed, |env| self.gallery.view(env));
             },
         );
         if !presented || !unsafe { GdiFlush() }.as_bool() {

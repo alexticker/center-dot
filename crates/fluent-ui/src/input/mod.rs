@@ -1,12 +1,13 @@
 //! Per-window interaction state, hit targets and UI Automation publication.
 mod geometry;
+pub(crate) mod inspector;
 mod keyboard;
 mod mount;
 mod regions;
 mod routing;
 mod scroll;
-pub use scroll::ScrollOffset;
 pub(crate) use routing::{Behavior, ControlEvent};
+pub use scroll::ScrollOffset;
 mod semantics;
 #[cfg(test)]
 mod tests;
@@ -100,10 +101,12 @@ enum Activation<A> {
 /// The tree owns lifetimes, the projection determines traversal and paint order.
 pub struct WindowRuntime<A, P = ()> {
     wake: Option<WindowWake>,
+    inspector: Option<Box<inspector::Inspector>>,
     text_caret: Option<Rect>,
     scale: f32,
-    paint_clip: Option<windows::Win32::Foundation::RECT>,
+    pub(crate) paint_clip: Option<crate::damage::DamageSet>,
     animation: crate::damage::Damage,
+    dependencies: std::collections::HashMap<Key, crate::damage::Damage>,
     pub(crate) native_capture: Option<crate::platform::NativeCapture>,
     tree: Tree<A>,
     pub(crate) layers: crate::layers::Stack,
@@ -111,16 +114,21 @@ pub struct WindowRuntime<A, P = ()> {
     activation: Option<Activation<A>>,
     graph: reactive::Runtime,
     viewports: Vec<Viewport>,
+    scrolls: scroll::Scrolls,
     regions: Vec<semantics::Region>,
     region: Option<usize>,
     routes: Vec<routing::Route<A, P>>,
-    scrolls: scroll::Scrolls,
     actions: Vec<A>,
     pub clip_top: f32,
     targets: Vec<Target<A>>,
     // The last projection index for each arena slot. Entries survive a pass
     // reset or overlay truncation. index_of checks the full live identity.
     target_by_slot: Vec<u32>,
+    pub(crate) changed: Option<Vec<usize>>,
+    pub(crate) column: Option<crate::element::live::Column<A>>,
+    pub(crate) patch_target: Option<usize>,
+    pub(crate) stats: crate::FrameStats,
+    pub(crate) clock: Option<std::time::Instant>,
     accessible: bool,
     groups: Vec<(std::ops::Range<usize>, keyboard::Group)>,
     thumb_offset: f32,
@@ -142,10 +150,12 @@ impl<A, P> Default for WindowRuntime<A, P> {
     fn default() -> Self {
         Self {
             wake: None,
+            inspector: None,
             text_caret: None,
             scale: 1.,
             paint_clip: None,
             animation: Default::default(),
+            dependencies: Default::default(),
             native_capture: None,
             tree: Tree::default(),
             layers: Default::default(),
@@ -153,14 +163,19 @@ impl<A, P> Default for WindowRuntime<A, P> {
             activation: None,
             graph: reactive::Runtime::new(),
             viewports: vec![],
+            scrolls: Default::default(),
             regions: vec![],
             region: None,
             routes: vec![],
-            scrolls: Default::default(),
             actions: vec![],
             clip_top: 0.,
             targets: vec![],
             target_by_slot: vec![],
+            changed: None,
+            column: None,
+            patch_target: None,
+            stats: Default::default(),
+            clock: None,
             accessible: false,
             groups: vec![],
             thumb_offset: 0.,
@@ -221,7 +236,21 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.wake = None;
     }
     /// Start a projection without consulting a native window.
+    pub(crate) fn changed_targets(&self) -> Option<&[usize]> {
+        self.changed.as_deref()
+    }
+    pub(crate) fn reset_projection(&mut self) {
+        let clip = self.paint_clip;
+        let scale = self.scale;
+        self.begin_pass(self.accessible);
+        self.paint_clip = clip;
+        self.scale = scale;
+    }
+
     pub fn begin_pass(&mut self, accessible: bool) {
+        self.column = None;
+        self.changed = None;
+        self.stats = Default::default();
         self.activation = None;
         self.paint_clip = None;
         self.scale = 1.;
@@ -233,8 +262,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.region = None;
         self.regions.clear();
         self.viewports.clear();
-        self.routes.clear();
         self.scrolls.begin();
+        self.dependencies.clear();
+        self.routes.clear();
         self.actions.clear();
         if self
             .focus_id
@@ -411,7 +441,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.targets[index].semantic_parent = Some(parent);
     }
     pub(crate) fn cursor(&self) -> usize {
-        self.targets.len()
+        self.patch_target.unwrap_or(self.targets.len())
     }
     pub(crate) fn remove_overlay(&mut self, start: usize) {
         self.routes.retain(|route| route.index < start);
@@ -480,12 +510,16 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         describe: impl FnOnce(NodeId) -> (String, Kind),
     ) -> (f32, bool) {
         let passive = drag.is_none();
+        self.stats.projected += 1;
         let identity = identity.unwrap_or(Identity::Legacy(action, passive));
         let key = match identity {
             Identity::Named(key) => Some(key),
             _ => None,
         };
-        let id = self.tree.visit(self.parent, identity);
+        let id = match self.patch_target {
+            Some(index) => self.targets[index].control.id,
+            None => self.tree.visit(self.parent, identity),
+        };
         let viewport = self.viewport();
         let hit = Hit {
             area: viewport.map(area),
@@ -495,8 +529,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         if self.target_by_slot.len() <= id.slot() {
             self.target_by_slot.resize(id.slot() + 1, 0);
         }
-        self.target_by_slot[id.slot()] = self.targets.len() as u32;
-        self.targets.push(Target {
+        self.target_by_slot[id.slot()] = self.cursor() as u32;
+        let target = Target {
             paint_bounds: hit.area,
             control: Control {
                 id,
@@ -509,10 +543,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             passive,
             group: self.region,
             semantic_parent: None,
-            description: self.accessible.then(|| describe(id)),
+            description: (self.accessible || self.inspector_enabled()).then(|| describe(id)),
             editor: None,
             item: None,
-        });
+        };
+        if let Some(index) = self.patch_target {
+            self.targets[index] = target;
+        } else {
+            self.targets.push(target);
+        }
         if passive {
             return (0., false);
         }

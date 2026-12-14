@@ -1,135 +1,332 @@
-//! Drive a retained view in DIPs without a window, message loop or drawing target.
-//! Input methods return commands for the caller to handle, just like a native host.
+//! Drive a real Element tree with an isolated, software-rendered window
+//! surface. No HWND, system clipboard or global input is required.
 //!
 //! ```
-//! use fluent_ui::{layout::Track, rendering::View, testing::TestApp};
-//!
-//! let mut app = TestApp::new(208., 32., |_| View::row(8., [
-//!     (Track::flex(1.), View::button("First", 1)),
-//!     (Track::flex(1.), View::button("Second", 1)),
-//! ]));
-//! let second = app.node_at(1).unwrap();
-//! assert!(app.focus_node(second));
-//! assert_eq!(app.enter(), Some(1));
-//! assert_eq!(app.tab(), app.node_at(0));
-//! assert_eq!(app.click(104., 16.), None); // gap
+//! use fluent_ui::{Element, testing::TestApp};
+//! let mut window = TestApp::new(140., 32., |_| Element::button("Save", 1, true));
+//! assert_eq!(window.click(64., 16.), Some(1));
 //! ```
-
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    NodeId, Pointer, WindowRuntime,
-    draw::rect_f,
+    Element, Frame, FrameStats, NodeId, Pointer, Surface, ViewContext, WindowRuntime,
+    draw::{D2dCanvas, DamageSet},
     input::{Navigation, Phase},
     reactive::Runtime,
-    rendering::{Command, Scene, Stats, View},
+    theme::ThemePalette,
     uia,
+    window::Event,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB};
+use std::{cell::Cell, rc::Rc, time::Duration};
+use windows::Win32::{
+    Foundation::RECT,
+    Graphics::Gdi::{GdiFlush, GetPixel},
+    UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB},
+};
 
-/// One mounted scene and its window-local projection. Coordinates and sizes
-/// are in DIPs. Text measurement uses DirectWrite. The test host does not
-/// create a window, render target or UI Automation provider.
-pub struct TestApp<A> {
-    input: WindowRuntime<A>,
-    scene: Scene<A>,
-    width: f32,
-    height: f32,
+type ViewFn<M, A, P> = dyn for<'m> FnMut(&'m mut M, ViewContext<A>) -> Element<'m, A, P>;
+
+/// The model and borrowed view have the same lifetimes as in Application.
+/// Signal writes schedule their own damage. Call redraw for plain model edits.
+pub struct TestApp<A, M = (), P = ()> {
+    pub model: M,
+    view: Box<ViewFn<M, A, P>>,
+    event: fn(&mut M, Event<A>) -> bool,
+    input: WindowRuntime<A, P>,
+    canvas: D2dCanvas,
+    target: D2dCanvas,
+    palette: ThemePalette,
+    pending: Rc<Cell<Option<DamageSet>>>,
+    size: (f32, f32),
+    scroll: f32,
+    fixed: fn(A) -> bool,
+    dpi: u32,
+    last: DamageSet,
+    now: std::time::Instant,
+    clipboard: String,
     passes: usize,
 }
 
-impl<A: Copy + PartialEq> TestApp<A> {
-    pub fn new(width: f32, height: f32, build: impl FnOnce(&Runtime) -> View<A>) -> Self {
-        Self::with_state(width, height, |rt| (build(rt), ())).0
-    }
-
-    /// Return test-owned state, such as signal handles, from the same build
-    /// that creates the view. Resizing never calls the builder again.
-    ///
-    /// ```
-    /// use fluent_ui::{rendering::View, testing::TestApp};
-    /// let (mut app, count) = TestApp::with_state(120., 32., |rt| {
-    ///     let count = rt.signal(0);
-    ///     let label = count.clone();
-    ///     let button = View::button("0", 1).bind_text(move || label.get().to_string());
-    ///     (button, count)
-    /// });
-    /// if app.click(16., 16.) == Some(1) {
-    ///     count.update(|n| *n += 1);
-    /// }
-    /// assert_eq!(app.commands()[0].label, "1");
-    /// assert_eq!(app.stats().layouts, 1);
-    /// assert!(!app.refresh());
-    /// ```
-    pub fn with_state<S>(
+impl<A: Copy + PartialEq + 'static> TestApp<A> {
+    pub fn new(
         width: f32,
         height: f32,
-        build: impl FnOnce(&Runtime) -> (View<A>, S),
-    ) -> (Self, S) {
-        let input = WindowRuntime::default();
-        let (view, state) = build(input.reactive());
-        let mut app = Self {
-            scene: Scene::new(input.reactive(), view),
-            input,
+        mut view: impl FnMut(&Runtime) -> Element<'static, A> + 'static,
+    ) -> Self {
+        Self::with_model(
             width,
             height,
-            passes: 0,
-        };
-        app.refresh();
-        (app, state)
+            (),
+            move |_, env| view(&env.runtime),
+            |_, _| false,
+        )
     }
+}
 
-    /// Apply pending bindings and project on size, property or collection changes.
-    /// Returns whether a projection ran. Zero-size views have no input targets.
+impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static> TestApp<A, M, P> {
+    pub fn with_model(
+        width: f32,
+        height: f32,
+        model: M,
+        view: impl for<'m> FnMut(&'m mut M, ViewContext<A>) -> Element<'m, A, P> + 'static,
+        event: fn(&mut M, Event<A>) -> bool,
+    ) -> Self {
+        let input = WindowRuntime::default();
+        let pending = Rc::new(Cell::new(None::<DamageSet>));
+        let wake = pending.clone();
+        input.set_damage_waker(move |damage| {
+            let mut areas = wake.take().unwrap_or_default();
+            if let Some(d) = damage {
+                areas.extend(d)
+            } else {
+                areas.insert(RECT {
+                    left: 0,
+                    top: 0,
+                    right: i32::MAX,
+                    bottom: i32::MAX,
+                });
+            }
+            wake.set(Some(areas));
+        });
+        let mut app = Self {
+            model,
+            view: Box::new(view),
+            event,
+            input,
+            canvas: D2dCanvas::new().expect("Direct2D software canvas"),
+            target: D2dCanvas::new().expect("offscreen bitmap"),
+            palette: ThemePalette::standard(false, crate::rgb(0x005fb8)),
+            pending,
+            size: (0., 0.),
+            scroll: 0.,
+            fixed: |_| false,
+            dpi: 96,
+            last: Default::default(),
+            passes: 0,
+            now: std::time::Instant::now(),
+            clipboard: String::new(),
+        };
+        app.resize(width, height);
+        app
+    }
+    pub fn theme(&mut self, palette: ThemePalette, dpi: u32) {
+        self.palette = palette;
+        self.dpi = dpi.max(1);
+        self.redraw();
+    }
+    /// Match Application::fixed when testing a page with pinned controls.
+    pub fn set_fixed(&mut self, fixed: fn(A) -> bool) {
+        self.fixed = fixed;
+        self.redraw();
+    }
     pub fn resize(&mut self, width: f32, height: f32) -> bool {
         assert!(width.is_finite() && width >= 0. && height.is_finite() && height >= 0.);
-        if (width, height) == (self.width, self.height) && !self.scene.is_dirty() {
-            return false;
+        if self.size == (width, height) {
+            return self.refresh();
         }
-        self.width = width;
-        self.height = height;
-        self.input.begin_pass(true);
-        self.scene.replay(
-            &mut self.input,
-            rect_f(0., 0., width, height),
-            None,
-            |_, _| {},
-        );
-        self.input.end_pass();
-        self.passes += 1;
+        self.size = (width, height);
+        self.redraw();
         true
     }
-
-    /// Flush pending changes now. Input and command inspection also do this.
+    fn pixels(&self) -> (i32, i32) {
+        let scale = self.dpi as f32 / 96.;
+        (
+            (self.size.0 * scale).ceil() as i32,
+            (self.size.1 * scale).ceil() as i32,
+        )
+    }
+    pub fn redraw(&mut self) {
+        let (right, bottom) = self.pixels();
+        self.pending.set(Some(
+            RECT {
+                right,
+                bottom,
+                ..Default::default()
+            }
+            .into(),
+        ));
+        self.refresh();
+    }
     pub fn refresh(&mut self) -> bool {
-        self.resize(self.width, self.height)
+        let Some(damage) = self.pending.take() else {
+            return false;
+        };
+        let size = self.pixels();
+        self.passes += 1;
+        self.last = damage.clipped(size);
+        if size.0 == 0 || size.1 == 0 {
+            self.input.begin_pass(true);
+            self.input.end_pass();
+            return true;
+        }
+        assert!(self.target.ensure_size(size.0, size.1));
+        self.input
+            .begin_offscreen_regions(true, self.dpi, self.last);
+        self.input.clock = Some(self.now);
+        let scale = self.dpi as f32 / 96.;
+        assert!(self.canvas.render_regions(
+            self.target.test_dc(),
+            size,
+            self.dpi,
+            Some(self.palette.window_bg),
+            self.last,
+            |rt, dw, _, width, height| {
+                let frame = Frame::new(
+                    Surface {
+                        rt,
+                        dw,
+                        pal: &self.palette,
+                    },
+                    &mut self.input,
+                    width,
+                    height,
+                    scale,
+                );
+                frame.show(self.scroll, self.fixed, |env| {
+                    (self.view)(&mut self.model, env)
+                });
+            }
+        ));
+        self.scroll = self.input.scroll_position();
+        true
     }
-
-    /// Layout and property updates, as of the last projection.
-    pub fn stats(&self) -> Stats {
-        self.scene.stats()
+    pub fn dispatch(&mut self, event: Event<A>) -> bool {
+        let runtime = self.input.reactive().clone();
+        let used = runtime.window_event(|| (self.event)(&mut self.model, event), false);
+        self.refresh();
+        used
     }
-
-    /// Count of input projections, including the initial one.
+    pub fn advance(&mut self, elapsed: Duration) {
+        self.now += elapsed;
+        self.input.motion.enabled = true;
+        self.redraw();
+    }
+    pub fn set_clipboard(&mut self, text: impl Into<String>) {
+        self.clipboard = text.into();
+    }
+    pub fn paste(&mut self, action: A) -> bool {
+        self.dispatch(Event::Text(action, self.clipboard.clone()))
+    }
+    fn bar(&self) -> crate::ScrollBar {
+        self.input.scrollbar(self.size.1, self.scroll)
+    }
+    fn scroll_to(&mut self, offset: f32) {
+        let next = offset.clamp(0., self.bar().limit);
+        if self.scroll != next {
+            self.scroll = next;
+            self.redraw();
+        } else {
+            self.refresh();
+        }
+    }
+    fn reveal(&mut self, hit: crate::Hit<A>) {
+        if !(self.fixed)(hit.action) && self.input.top_layer().is_none() {
+            let area = self.input.reveal_nested(hit);
+            self.scroll_to(self.bar().reveal(self.scroll, self.size.1, area));
+        }
+    }
+    /// Route wheel movement in DIPs through nested and root viewports.
+    /// Returns the distance left after all visible scroll ranges are exhausted.
+    pub fn wheel(&mut self, point: (f32, f32), delta: f32) -> f32 {
+        self.refresh();
+        if self.input.captured() || self.input.top_layer().is_some() {
+            return delta;
+        }
+        let rest = self.input.wheel(point, delta);
+        let previous = self.scroll;
+        self.scroll_to(previous + rest);
+        rest - (self.scroll - previous)
+    }
+    pub fn snapshot(&mut self, key: impl Fn(A) -> String) -> Snapshot {
+        let nodes = self.semantics(key);
+        let size = self.pixels();
+        let pixels = if size.0 == 0 || size.1 == 0 {
+            Vec::new()
+        } else {
+            self.target.snapshot_pixels()
+        };
+        let hits = (0..)
+            .map_while(|i| self.input.get(i))
+            .map(|hit| hit.area)
+            .collect();
+        Snapshot {
+            dpi: self.dpi,
+            size,
+            nodes,
+            pixels,
+            hits,
+        }
+    }
+    pub fn last_damage(&self) -> DamageSet {
+        self.last
+    }
+    pub fn stats(&self) -> FrameStats {
+        self.input.frame_stats()
+    }
     pub fn passes(&self) -> usize {
         self.passes
     }
-
-    /// All drawing commands, including dividers and unregistered text.
-    pub fn commands(&mut self) -> &[Command<A>] {
-        self.refresh();
-        self.scene.commands()
+    pub fn pixel(&self, x: i32, y: i32) -> u32 {
+        let (w, h) = self.pixels();
+        assert!(x >= 0 && y >= 0 && x < w && y < h);
+        unsafe {
+            let _ = GdiFlush();
+            GetPixel(self.target.test_dc(), x, y).0.swap_bytes() >> 8
+        }
     }
-
+    pub fn automation(
+        &mut self,
+        id: NodeId,
+        request: uia::Request,
+    ) -> Option<(crate::Hit<A>, uia::Request)> {
+        self.refresh();
+        let index = self.input.index_of(id)?;
+        if !self
+            .input
+            .semantic_target(index, &|_| String::new(), &self.fixed, &|_| None)
+            .accepts(&request)
+        {
+            return None;
+        }
+        self.input.apply_request(index, request, false)
+    }
+    /// Dispatch a validated provider request to the application. Requests to
+    /// removed or disabled controls are rejected before invoking the model.
+    pub fn request(&mut self, id: NodeId, request: uia::Request) -> bool {
+        let Some((hit, request)) = self.automation(id, request) else {
+            return false;
+        };
+        self.reveal(hit);
+        let event = match request {
+            uia::Request::Set(n) => Event::Set(hit.action, n),
+            uia::Request::Activate => Event::Activate(hit.action),
+            uia::Request::Focus => Event::Focus(Some(hit.action)),
+            uia::Request::Text(s) => Event::Text(hit.action, s),
+            uia::Request::TextSelection(range, _) => Event::TextSelection(hit.action, range),
+            uia::Request::Scroll | uia::Request::TextScroll(..) => {
+                self.refresh();
+                return true;
+            }
+        };
+        self.dispatch(event);
+        true
+    }
+    pub fn find(&mut self, key: impl Fn(A) -> String, id: &str) -> Option<NodeId> {
+        let index = self
+            .semantics(key)
+            .iter()
+            .position(|node| node.automation_id() == id)?;
+        self.node_at(index)
+    }
     /// The same semantic projection sent to a native host, without COM.
     pub fn semantics(&mut self, key: impl Fn(A) -> String) -> Vec<uia::Node> {
         self.refresh();
-        self.input.semantic_nodes(key, |_| false, |_| None)
+        self.input.semantic_nodes(key, self.fixed, |_| None)
     }
 
     /// Inspect the most recent projection without mutating input state.
-    pub fn runtime(&self) -> &WindowRuntime<A> {
+    pub fn runtime(&self) -> &WindowRuntime<A, P> {
         &self.input
     }
 
@@ -151,7 +348,39 @@ impl<A: Copy + PartialEq> TestApp<A> {
 
     pub fn key(&mut self, code: u32, shift: bool) -> Navigation<A> {
         self.refresh();
-        self.input.navigate(code, shift)
+        if self.dispatch(Event::Key {
+            code,
+            shift,
+            ctrl: false,
+        }) {
+            return Navigation::Handled;
+        }
+        let navigation = self.input.navigate(code, shift);
+        if matches!(
+            navigation,
+            Navigation::Focus(Some(_)) | Navigation::Select(_)
+        ) && let Some(hit) = self.input.focused()
+        {
+            self.reveal(hit);
+        }
+        match navigation {
+            Navigation::Activate(a) | Navigation::Select(a) => {
+                self.dispatch(Event::Activate(a));
+            }
+            Navigation::Set(a, n) => {
+                self.dispatch(Event::Set(a, n));
+            }
+            Navigation::Focus(focus) => {
+                self.dispatch(Event::Focus(focus));
+            }
+            Navigation::Page(dir) => {
+                self.scroll_to(self.scroll + dir as f32 * self.bar().page_step())
+            }
+            Navigation::Start => self.scroll_to(0.),
+            Navigation::End => self.scroll_to(self.bar().limit),
+            _ => {}
+        }
+        navigation
     }
 
     pub fn tab(&mut self) -> Option<NodeId> {
@@ -171,9 +400,33 @@ impl<A: Copy + PartialEq> TestApp<A> {
         }
     }
 
+    pub fn cancel_capture(&mut self) {
+        self.input.cancel_capture();
+        self.refresh();
+    }
+
     pub fn pointer(&mut self, phase: Phase, x: f32, y: f32) -> Pointer<A> {
         self.refresh();
-        self.input.pointer(phase, (x, y), None, |_| false)
+        let bar = self.bar();
+        let outcome = self
+            .input
+            .pointer(phase, (x, y), Some((bar, self.size.0)), self.fixed);
+        match outcome {
+            Pointer::Activate(a) => {
+                self.dispatch(Event::Activate(a));
+            }
+            Pointer::Set(a, n) => {
+                self.dispatch(Event::Set(a, n));
+            }
+            Pointer::Point(a, x, y) => {
+                self.dispatch(Event::Point(a, x, y));
+            }
+            Pointer::Scroll(offset) => self.scroll_to(offset),
+            Pointer::Idle => {
+                self.refresh();
+            }
+        }
+        outcome
     }
 
     /// Move to the point, then press and release there.
@@ -183,6 +436,85 @@ impl<A: Copy + PartialEq> TestApp<A> {
         match self.pointer(Phase::Up, x, y) {
             Pointer::Activate(action) => Some(action),
             _ => None,
+        }
+    }
+}
+
+/// A detached result. Compare a partial frame with a freshly built full
+/// reference, without comparing incidental allocation or runtime IDs.
+pub struct Snapshot {
+    pub dpi: u32,
+    pub size: (i32, i32),
+    pub nodes: Vec<uia::Node>,
+    pub pixels: Vec<u32>,
+    pub hits: Vec<crate::element::Rect>,
+}
+/// Coalesced automation notifications by automation ID, in tree order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SemanticChanges {
+    pub structure: bool,
+    pub focus: Option<String>,
+    pub properties: Vec<String>,
+}
+impl Snapshot {
+    /// Both frames must come from the same test window. Compare the
+    /// resulting changes between independent full and incremental replays.
+    pub fn changes_since(&self, prior: &Self) -> SemanticChanges {
+        uia::compare_frames(prior, self)
+    }
+
+    #[track_caller]
+    pub fn assert_matches(&self, other: &Self) {
+        assert_eq!(self.dpi, other.dpi);
+        assert_eq!(self.size, other.size);
+        assert_eq!(self.hits, other.hits, "hit order or bounds");
+        assert_eq!(self.nodes.len(), other.nodes.len(), "semantic node count");
+        for (i, (a, b)) in self.nodes.iter().zip(&other.nodes).enumerate() {
+            assert_eq!(
+                a.editor.as_ref().map(|e| (&e.selection, e.policy)),
+                b.editor.as_ref().map(|e| (&e.selection, e.policy)),
+                "editor {i}"
+            );
+            assert_eq!(
+                (a.collection, a.item),
+                (b.collection, b.item),
+                "collection {i}"
+            );
+            assert_eq!(
+                (
+                    a.automation_id(),
+                    a.name(),
+                    a.kind(),
+                    a.bounds(),
+                    a.focused(),
+                    a.parent_index()
+                ),
+                (
+                    b.automation_id(),
+                    b.name(),
+                    b.kind(),
+                    b.bounds(),
+                    b.focused(),
+                    b.parent_index()
+                ),
+                "semantic node {i}"
+            );
+        }
+        assert_eq!(self.pixels.len(), other.pixels.len());
+        if let Some(i) = self
+            .pixels
+            .iter()
+            .zip(&other.pixels)
+            .position(|(a, b)| a != b)
+        {
+            let width = self.size.0 as usize;
+            panic!(
+                "first pixel difference at ({}, {}): {:08x} vs {:08x}",
+                i % width,
+                i / width,
+                self.pixels[i],
+                other.pixels[i]
+            );
         }
     }
 }

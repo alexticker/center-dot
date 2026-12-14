@@ -75,10 +75,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             r.right - r.left + 2. * SLIDER_THUMB_INSET,
             38.,
         );
-        let state = self.input.slider_base(area, action, name, value, (lo, hi));
-        if self.input.needs_paint(area) {
-            self.surface().paint_slider(r, state);
-        }
+        let mut control = self.control(area);
+        let state = control.slider(action, name, value, (lo, hi));
+        control.paint(|surface, _| surface.paint_slider(r, state));
     }
     pub fn number_box(&mut self, r: D2D_RECT_F, field: NumberBox<'_, A>) {
         let NumberBox {

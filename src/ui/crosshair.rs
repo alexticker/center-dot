@@ -1,76 +1,14 @@
 //! Appearance and geometry cards for the active marker.
-use super::{
-    Action, ColorTarget, Env, Field, LEFT, Node, View, fields::field_name, preview::mark_growth,
-    toggle_labels,
-};
+use super::{Action, ColorTarget, Env, Field, Node, View, fields::field_name, toggle_labels};
 use crate::config::{COLORS, Config, Shape as MarkerShape};
 use fluent_ui::{
     DETAIL, ROW,
     draw::{fill_rounded_rect, rect_f},
-    layout::{Stack, Track},
+    layout::Track,
 };
 
 const GROUP_GAP: f32 = 12.;
-fn start(height: f32) -> f32 {
-    196. + mark_growth(height)
-}
-
-struct Sections<'a> {
-    appearance: Node<'a>,
-    geometry: Node<'a>,
-    center: Node<'a>,
-    outline: Node<'a>,
-    actions: Node<'a>,
-}
-impl<'a> Sections<'a> {
-    fn body(self) -> Node<'a> {
-        Node::stack(
-            GROUP_GAP,
-            [
-                self.appearance,
-                self.geometry,
-                self.center,
-                self.outline,
-                self.actions,
-            ],
-        )
-    }
-}
-
-impl View {
-    pub(super) fn mark_height(&self, c: &Config, height: f32, width: f32) -> f32 {
-        start(height) + sections(c, self).body().height_for(width - LEFT - 24.) + 12.
-    }
-
-    pub fn reveal_group(&mut self, action: Action, c: &Config, (width, height): (f32, f32)) {
-        let width = width - LEFT - 24.;
-        let mut stack = Stack::new(start(height), GROUP_GAP);
-        let cards = sections(c, self);
-        stack.push(cards.appearance.height_for(width));
-        stack.push(cards.geometry.height_for(width));
-        let center = stack.push(cards.center.height_for(width));
-        let top = match action {
-            Action::ToggleOutline if c.style.outline_enabled => {
-                stack.push(cards.outline.height_for(width))
-            }
-            Action::ToggleDot if c.style.cross.dot => center,
-            Action::LinkColor if c.style.cross.dot_color.is_some() => stack.bottom() - 2. * DETAIL,
-            _ => return,
-        };
-        drop(cards);
-        let desired = (stack.bottom() + 4. - height).min(top - self.clip_top(height) - 4.);
-        self.scroll = self.scroll.max(desired);
-    }
-}
-
 pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
-    let body = sections(c, v).body();
-    let width = env.card_width();
-    let height = body.height_for(width);
-    body.at(rect_f(env.left, start(env.height), width, height))
-}
-
-fn sections<'a>(c: &Config, v: &'a View) -> Sections<'a> {
     use Action::*;
     let t = |a, b| c.tr(a, b);
     let s = &c.style;
@@ -234,11 +172,15 @@ fn sections<'a>(c: &Config, v: &'a View) -> Sections<'a> {
             ),
         ],
     );
-    Sections {
-        appearance: Node::settings_group(style, ROW, appearance),
-        geometry,
-        center,
-        outline,
-        actions,
-    }
+    Node::stack(
+        GROUP_GAP,
+        [
+            Node::settings_group(style, ROW, appearance),
+            geometry,
+            center.key(super::CENTER_GROUP),
+            outline.key(super::OUTLINE_GROUP),
+            actions,
+        ],
+    )
+    .inset([env.left, v.clip_top(env.height) + 4., env.padding, 12.])
 }

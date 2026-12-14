@@ -1,25 +1,151 @@
-use super::*;
-use crate::layout::Track;
+use super::TestApp;
+use crate::{
+    Element, Key, Pointer, ToggleLabels,
+    draw::rect_f,
+    input::{Navigation, Phase},
+    layout::Track,
+    reactive::Signal,
+    uia,
+};
+type Host<T> = TestApp<u16, Option<Signal<T>>>;
+
+#[test]
+fn nested_scroll_remainder_moves_the_page_and_survives_partial_refreshes() {
+    use crate::input::ScrollOffset;
+    let mut app = TestApp::<u8, _>::with_model(
+        240.,
+        200.,
+        ScrollOffset::default(),
+        |offset, env| {
+            let rows = Element::stack(
+                0.,
+                [
+                    Element::empty().sized(0., 120.),
+                    Element::button("Inner", 1, false).sized(0., 40.),
+                ],
+            );
+            Element::stack(
+                0.,
+                [
+                    Element::scroll_view(offset, rows, 80.),
+                    Element::empty().sized(0., 260.),
+                    Element::button("Bottom", 2, false).sized(0., 40.),
+                ],
+            )
+            .scrolling((), |_| false, 20., env.scroll, Element::empty())
+        },
+        |_, _| false,
+    );
+    assert_eq!(app.wheel((24., 45.), 120.), 0.);
+    assert_eq!(app.model.get(), 80.);
+    assert_eq!(app.runtime().scroll_position(), 40.);
+    app.redraw();
+    assert_eq!(app.runtime().scroll_position(), 40.);
+    assert_eq!(app.wheel((140., 125.), 180.), 20.);
+    assert_eq!(app.runtime().scroll_position(), 200.);
+    assert_eq!(app.click(80., 180.), Some(2));
+    assert_eq!(app.key(36, false), Navigation::Start);
+    assert_eq!(app.runtime().scroll_position(), 0.);
+    assert_eq!(app.tab(), app.node_at(0));
+    let last = app.node_at(1).unwrap();
+    assert_eq!(app.tab(), Some(last));
+    assert_eq!(app.runtime().scroll_position(), 200.);
+    app.key(36, false);
+    assert!(app.request(last, uia::Request::Scroll));
+    assert_eq!(app.runtime().scroll_position(), 200.);
+    app.resize(240., 450.);
+    assert_eq!(app.runtime().scroll_position(), 0.);
+}
+
+#[test]
+fn root_thumb_uses_dips_and_page_keys_use_the_measured_viewport() {
+    let mut app = TestApp::<u8>::with_model(
+        200.,
+        180.,
+        (),
+        |_, env| {
+            Element::empty().sized(0., 500.).scrolling(
+                (),
+                |_| false,
+                20.,
+                env.scroll,
+                Element::empty(),
+            )
+        },
+        |_, _| false,
+    );
+    app.theme(
+        crate::theme::ThemePalette::standard(false, crate::rgb(0x005fb8)),
+        144,
+    );
+    app.key(34, false);
+    assert_eq!(app.runtime().scroll_position(), 112.);
+    app.key(33, false);
+    let y = app.runtime().scrollbar(180., 0.).top + 3.;
+    assert_eq!(app.pointer(Phase::Down, 195., y), Pointer::Scroll(0.));
+    assert_eq!(app.wheel((30., 50.), 20.), 20.);
+    app.pointer(Phase::Move, 205., 350.);
+    assert_eq!(app.pointer(Phase::Up, 190., 350.), Pointer::Scroll(340.));
+    assert_eq!(app.runtime().scroll_position(), 340.);
+    assert!(!app.runtime().captured());
+}
+
+const SWITCH: ToggleLabels<'static> = ToggleLabels {
+    on: "On",
+    off: "Off",
+};
+
+// Allocate the signal exactly once in the window's runtime, like application
+// state. Every redraw rebuilds the declaration from the same model.
+fn bound<T: Clone + 'static>(
+    width: f32,
+    height: f32,
+    initial: T,
+    view: impl Fn(Signal<T>) -> Element<'static, u16> + 'static,
+) -> (Host<T>, Signal<T>) {
+    let app = TestApp::with_model(
+        width,
+        height,
+        None,
+        move |model, env| {
+            let value = model.get_or_insert_with(|| env.runtime.signal(initial.clone()));
+            view(value.clone())
+        },
+        |_, _| false,
+    );
+    let handle = app.model.as_ref().unwrap().clone();
+    (app, handle)
+}
 
 #[test]
 fn keyed_items_keep_their_nodes_when_commands_repeat_and_cancel_removed_captures() {
-    let (mut app, order) = TestApp::with_state(180., 128., |rt| {
-        let order = rt.signal(vec![10, 20]);
-        let keys = order.clone();
-        let list = View::keyed_column(
-            0.,
+    let (mut app, order) = bound(180., 128., vec![10, 20], |keys| {
+        let list = Element::observe(
+            "order",
             move || keys.get(),
-            |id, _| View::button(format!("Item {id}"), 7),
+            |items| {
+                Element::stack(
+                    0.,
+                    items.into_iter().map(|id| {
+                        Element::button(format!("Item {id}"), 7, false).key(Key("row", id))
+                    }),
+                )
+            },
         );
-        let view = View::column(
+        Element::column(
             0.,
             [
-                (Track::fixed(32.), View::button("Header", 7)),
+                (
+                    Track::fixed(32.),
+                    Element::button("Header", 7, false).key("header"),
+                ),
                 (Track::fixed(64.), list),
-                (Track::fixed(32.), View::button("Footer", 7)),
+                (
+                    Track::fixed(32.),
+                    Element::button("Footer", 7, false).key("footer"),
+                ),
             ],
-        );
-        (view, order)
+        )
     });
     let [header, first, second, footer] = [0, 1, 2, 3].map(|i| app.node_at(i).unwrap());
     assert!(app.focus_node(first));
@@ -53,38 +179,41 @@ fn keyed_items_keep_their_nodes_when_commands_repeat_and_cancel_removed_captures
 
 #[test]
 fn nested_keyed_rows_isolate_equal_ids_and_preserve_radio_navigation() {
-    let (mut app, (rows, columns)) = TestApp::with_state(208., 128., |rt| {
-        let rows = rt.signal(vec![1, 2]);
-        let columns = rt.signal(vec![3, 4]);
-        let (r, c) = (rows.clone(), columns.clone());
-        let view = View::keyed_column(
-            0.,
-            move || r.get(),
-            move |row, _| {
-                let c = c.clone();
-                View::keyed_row(
-                    8.,
-                    move || c.get(),
-                    move |column, _| {
-                        let id = row * 100 + column * 10;
-                        View::radio_group(
-                            format!("Options {id}"),
-                            0.,
-                            [
-                                View::radio("One", id + 1, true),
-                                View::radio("Two", id + 2, false),
-                            ],
-                        )
-                    },
+    let (mut app, order) = bound(208., 128., (vec![1_u16, 2], vec![3_u16, 4]), |order| {
+        Element::observe(
+            "order",
+            move || order.get(),
+            |(rows, columns)| {
+                Element::stack(
+                    0.,
+                    rows.into_iter().map(|row| {
+                        let cell = |column: u16| {
+                            let id = row * 100 + column * 10;
+                            Element::stack(
+                                0.,
+                                [
+                                    Element::radio("One", id + 1, true),
+                                    Element::radio("Two", id + 2, false),
+                                ],
+                            )
+                            .selection_group(true)
+                            .key(Key("column", column.into()))
+                        };
+                        let first = (Track::flex(1.), cell(columns[0]));
+                        let row_view = if let Some(&second) = columns.get(1) {
+                            Element::row(8., [first, (Track::flex(1.), cell(second))])
+                        } else {
+                            Element::row(0., [first])
+                        };
+                        row_view.sized(0., 64.).key(Key("row", row.into()))
+                    }),
                 )
             },
-        );
-        (view, (rows, columns))
+        )
     });
     let first = app.node_at(0).unwrap();
     assert!(app.focus_node(first));
-    rows.set(vec![2, 1]);
-    columns.set(vec![4, 3]);
+    order.set((vec![2, 1], vec![4, 3]));
     assert!(app.refresh());
     assert_eq!(app.focused_node(), Some(first));
     assert_eq!(app.node_at(6), Some(first));
@@ -93,58 +222,60 @@ fn nested_keyed_rows_isolate_equal_ids_and_preserve_radio_navigation() {
     assert_eq!(app.click(12., 16.), Some(241));
     assert_eq!(app.click(190., 100.), Some(132));
     assert_eq!(app.semantics(|id| id.to_string()).len(), 12);
-    columns.set(vec![3]);
+    order.update(|(_, columns)| *columns = vec![3]);
     assert!(app.resize(180., 128.));
     assert_eq!(app.node_at(2), Some(first));
-    assert_eq!(app.commands()[2].area, rect_f(0., 64., 180., 32.));
+    assert_eq!(
+        app.runtime().get(2).unwrap().area,
+        rect_f(0., 64., 180., 32.)
+    );
 }
 
 #[test]
-fn zero_sized_headless_bindings_still_notify_the_test_host() {
-    use std::{cell::Cell, rc::Rc};
-    let wakes = Rc::new(Cell::new(0));
-    let (mut app, state) = TestApp::with_state(0., 0., |rt| {
-        let state = rt.signal(false);
-        let checked = state.clone();
-        rt.set_waker({
-            let wakes = wakes.clone();
-            move || wakes.set(wakes.get() + 1)
-        });
-        (
-            View::toggle("Sync", 1, false).bind_checked(move || checked.get()),
-            state,
+fn zero_sized_headless_views_retire_subscriptions_and_remount_with_current_values() {
+    let (mut app, state) = bound(160., 32., false, |state| {
+        Element::observe(
+            "value",
+            move || state.get(),
+            |checked| Element::toggle(1, ("Sync", checked), SWITCH),
         )
     });
+    assert!(app.resize(0., 0.));
     state.set(true);
-    assert_eq!(wakes.get(), 1);
+    assert!(!app.refresh());
     assert!(app.resize(160., 32.));
     assert_eq!(
         app.semantics(|a| a.to_string())[0].kind(),
         &uia::Kind::Toggle(true)
     );
+    state.set(false);
+    assert!(app.refresh());
+    assert_eq!(
+        app.semantics(|a| a.to_string())[0].kind(),
+        &uia::Kind::Toggle(false)
+    );
 }
 
 #[test]
 fn checkbox_switch_and_link_use_one_projection_for_input_and_semantics() {
-    let (mut app, mixed) = TestApp::with_state(200., 96., |rt| {
-        let mixed = rt.signal(None::<bool>);
-        let (state, checked) = (mixed.clone(), mixed.clone());
-        let controls = View::column(
+    let (mut app, mixed) = bound(200., 96., None::<bool>, |state| {
+        let checked = state.clone();
+        Element::column(
             0.,
             [
                 (
                     Track::fixed(32.),
-                    View::checkbox("All", 1, None).bind_check_state(move || state.get()),
+                    Element::check_state("all", 1, "All", move || state.get()),
                 ),
                 (
                     Track::fixed(32.),
-                    View::toggle("Sync", 2, false)
-                        .bind_checked(move || checked.get().unwrap_or(false)),
+                    Element::toggle_value("sync", 2, "Sync", SWITCH, move || {
+                        checked.get().unwrap_or(false)
+                    }),
                 ),
-                (Track::fixed(32.), View::hyperlink("Help", 3)),
+                (Track::fixed(32.), Element::hyperlink("Help", 3)),
             ],
-        );
-        (controls, mixed)
+        )
     });
     let nodes = app.semantics(|a| a.to_string());
     assert_eq!(nodes.len(), 3);
@@ -160,26 +291,13 @@ fn checkbox_switch_and_link_use_one_projection_for_input_and_semantics() {
     let nodes = app.semantics(|a| a.to_string());
     assert_eq!(nodes[0].kind(), &uia::Kind::Toggle(true));
     assert_eq!(nodes[1].kind(), &uia::Kind::Toggle(true));
-    assert_eq!(
-        app.stats(),
-        Stats {
-            layouts: 1,
-            updates: 2
-        }
-    );
+    assert_eq!(app.passes(), 2);
 }
 
 #[test]
 fn disabled_buttons_remain_accessible_without_hover_focus_or_capture() {
-    let (mut app, enabled) = TestApp::with_state(120., 32., |rt| {
-        let enabled = rt.signal(true);
-        let state = enabled.clone();
-        (
-            View::button("Save", 1)
-                .accent()
-                .bind_enabled(move || state.get()),
-            enabled,
-        )
+    let (mut app, enabled) = bound(120., 32., true, |state| {
+        Element::button_enabled("enabled", 1, "Save", move || state.get())
     });
     let button = app.tab().unwrap();
     enabled.set(false);
@@ -206,27 +324,25 @@ fn disabled_buttons_remain_accessible_without_hover_focus_or_capture() {
 
 #[test]
 fn shared_numeric_binding_tracks_slider_input_and_read_only_progress() {
-    let (mut app, value) = TestApp::with_state(120., 96., |rt| {
-        let value = rt.signal(20);
-        let (s, b, r) = (value.clone(), value.clone(), value.clone());
-        let controls = View::column(
+    let (mut app, value) = bound(120., 96., 20, |value| {
+        let (bar, ring) = (value.clone(), value.clone());
+        Element::column(
             0.,
             [
                 (
                     Track::fixed(32.),
-                    View::slider("Volume", 1, (0, 100), 20).bind_value(move || s.get()),
+                    Element::slider_value("volume", 1, "Volume", (0, 100), move || value.get()),
                 ),
                 (
                     Track::fixed(32.),
-                    View::progress("Upload", 2, 20).bind_value(move || b.get()),
+                    Element::progress_value("upload", 2, "Upload", false, move || bar.get()),
                 ),
                 (
                     Track::fixed(32.),
-                    View::progress_ring("Verify", 3, 20).bind_value(move || r.get()),
+                    Element::progress_value("verify", 3, "Verify", true, move || ring.get()),
                 ),
             ],
-        );
-        (controls, value)
+        )
     });
     assert_eq!(app.tab(), app.node_at(0));
     assert_eq!(app.key(39, false), Navigation::Set(1, 21));
@@ -247,36 +363,34 @@ fn shared_numeric_binding_tracks_slider_input_and_read_only_progress() {
     assert_eq!(app.key(39, false), Navigation::Set(1, 100));
     value.set(170);
     assert!(!app.refresh());
-    assert_eq!(
-        app.stats(),
-        Stats {
-            layouts: 1,
-            updates: 6
-        }
-    );
+    assert_eq!(app.passes(), 3);
 }
 
 #[test]
 fn nested_radio_group_wraps_arrows_without_selecting_its_neighbors() {
-    let (mut app, choice) = TestApp::with_state(160., 128., |rt| {
-        let choice = rt.signal(1);
-        let group = View::radio_group(
-            "Format",
-            0.,
-            [1, 2].map(|i| {
-                let current = choice.clone();
-                View::radio(i.to_string(), i, i == 1).bind_checked(move || current.get() == i)
-            }),
+    let (mut app, choice) = bound(160., 128., 1, |choice| {
+        let group = Element::observe(
+            "format",
+            move || choice.get(),
+            |active| {
+                Element::stack(
+                    0.,
+                    [
+                        Element::radio("First", 1, active == 1),
+                        Element::radio("Second", 2, active == 2),
+                    ],
+                )
+                .selection_group(true)
+            },
         );
-        let controls = View::column(
+        Element::column(
             0.,
             [
-                (Track::fixed(32.), View::button("Before", 0)),
+                (Track::fixed(32.), Element::button("Before", 0, false)),
                 (Track::fixed(64.), group),
-                (Track::fixed(32.), View::button("After", 3)),
+                (Track::fixed(32.), Element::button("After", 3, false)),
             ],
-        );
-        (controls, choice)
+        )
     });
     assert!(app.focus_node(app.node_at(1).unwrap()));
     assert_eq!(app.key(38, false), Navigation::Select(2));
@@ -287,7 +401,8 @@ fn nested_radio_group_wraps_arrows_without_selecting_its_neighbors() {
         nodes[4].kind(),
         &uia::Kind::Container(uia::Container::Selection)
     );
-    assert_eq!(nodes[4].name(), "Format");
+    assert_eq!(nodes[1].parent_index(), Some(4));
+    assert_eq!(nodes[2].parent_index(), Some(4));
     assert_eq!(nodes[2].kind(), &uia::Kind::Choice(true));
     assert!(nodes[2].focused());
     assert_eq!(app.key(40, false), Navigation::Select(1));
@@ -295,15 +410,25 @@ fn nested_radio_group_wraps_arrows_without_selecting_its_neighbors() {
 
 fn repeated_action() -> TestApp<u8> {
     TestApp::new(240., 32., |_| {
-        View::row(
+        Element::row(
             4.,
             [
-                (Track::flex(1.), View::button("First", 1)),
+                (
+                    Track::flex(1.),
+                    Element::button("First", 1, false).key("first"),
+                ),
                 (
                     Track::fixed(32.),
-                    View::text("or").accessible(2, "Separator"),
+                    Element::centered("or", 14., crate::rgb(0x101010)).passive(
+                        2,
+                        "Separator",
+                        uia::Kind::Label,
+                    ),
                 ),
-                (Track::flex(1.), View::button("Last", 1)),
+                (
+                    Track::flex(1.),
+                    Element::button("Last", 1, false).key("last"),
+                ),
             ],
         )
     })
@@ -349,65 +474,46 @@ fn pointer_capture_and_hit_testing_share_the_arranged_tracks() {
     assert_eq!(app.node_at(2), Some(last));
     assert_eq!(app.click(220., 16.), None);
     assert_eq!(app.click(420., 16.), Some(1));
-    assert_eq!(app.stats().layouts, 2);
+    assert_eq!(app.passes(), 2);
 }
 
 #[test]
-fn reactive_changes_patch_text_without_remount_or_relayout() {
-    let (mut app, count) = TestApp::with_state(240., 60., |rt| {
-        let count = rt.signal(0);
-        let value = count.clone();
-        let label = View::text("0")
-            .accessible(2, "Count")
-            .bind_text(move || value.get().to_string());
-        let view = View::column(
+fn reactive_changes_reflow_wrapped_text_without_changing_focus_or_identity() {
+    let (mut app, count) = bound(240., 100., 0, |value| {
+        Element::stack(
             4.,
             [
-                (Track::fixed(32.), View::button("Add", 1)),
-                (Track::flex(1.), label),
+                Element::button("Add", 1, true),
+                Element::text_value("count", 2, move || format!("Count: {}", value.get())),
             ],
-        );
-        (view, count)
+        )
     });
     let button = app.node_at(0).unwrap();
+    let label = app.node_at(1);
     assert!(app.focus_node(button));
-    assert!(!app.resize(240., 60.));
+    assert!(!app.resize(240., 100.));
     assert_eq!(app.passes(), 1);
     if app.enter() == Some(1) {
         count.update(|n| *n += 1);
     }
     assert!(app.refresh());
     assert_eq!(app.focused_node(), Some(button));
-    assert_eq!(app.commands()[1].label, "1");
     let nodes = app.semantics(|a| a.to_string());
     assert_eq!(nodes[1].kind(), &uia::Kind::Label);
     assert_eq!(nodes[1].name(), "Count: 1");
-    assert_eq!(
-        app.stats(),
-        Stats {
-            layouts: 1,
-            updates: 1
-        }
-    );
     assert!(!count.set(1));
     assert!(!app.refresh());
     assert_eq!(app.passes(), 2);
     count.set(2);
     count.set(3);
-    assert_eq!(app.commands()[1].label, "3");
-    assert_eq!(
-        app.stats(),
-        Stats {
-            layouts: 1,
-            updates: 2
-        }
-    );
+    assert_eq!(app.semantics(|a| a.to_string())[1].name(), "Count: 3");
+    assert_eq!(app.node_at(1), label);
     assert_eq!(app.passes(), 3);
 }
 
 #[test]
 fn collapsing_a_view_clears_capture_and_retires_its_node_ids() {
-    let mut app = TestApp::new(120., 32., |_| View::button("Save", 1));
+    let mut app = TestApp::new(120., 32., |_| Element::button("Save", 1, true));
     let id = app.tab().unwrap();
     assert!(app.resize(0., 32.));
     assert_eq!(app.focused_node(), None);

@@ -45,18 +45,14 @@
 //! }
 //! ```
 //!
-//! Use [Element::key] for siblings that can move. [Element::observe] binds
-//! a subtree to a value in a fixed slot. [Element::bound] mounts a
-//! [rendering::View] once per key. If changing content should move siblings,
-//! place a model-owned [rendering::Scene] in [Element::scene].
-//! [testing::TestApp] exercises these bindings and their input behavior
-//! without a window. See [window::run_many] for multiple top-level windows.
+//! Use [Element::key] for movable siblings. [Element::observe] binds a slot
+//! to signals. [testing::TestApp] runs the same tree without opening a window.
 pub mod accessibility;
 mod controls;
 pub mod core;
-mod damage;
 mod diagnostics;
 pub use diagnostics::FrameStats;
+mod damage;
 pub mod element;
 pub use element::{Element, ViewContext};
 pub mod draw;
@@ -67,7 +63,7 @@ pub mod layers;
 mod platform;
 pub mod primitives;
 pub mod reactive;
-pub mod rendering;
+mod rendering;
 pub mod style;
 pub mod testing;
 mod ui;

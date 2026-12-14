@@ -3,11 +3,6 @@ use crate::{config::Config, desktop::Screen, mark::Bitmap};
 use fluent_ui::ListItem;
 use fluent_ui::draw::rect_f;
 
-pub(super) fn content_height(c: &Config) -> f32 {
-    112. + 68. * (crate::presets::COUNT + c.presets.len()) as f32
-        + if c.presets.is_empty() { 0. } else { 36. }
-}
-
 pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
     let t = |a, b| c.tr(a, b);
     let save = Node::named_button(
@@ -59,11 +54,6 @@ pub(super) fn presets(env: &Env, c: &Config, m: &Screen) -> Node<'static> {
     }
     Node::overlay([
         save,
-        Node::stack(4., rows).at(rect_f(
-            env.left,
-            61.,
-            env.card_width(),
-            content_height(c) - 73.,
-        )),
+        Node::stack(4., rows).inset([env.left, 61., env.padding, 12.]),
     ])
 }

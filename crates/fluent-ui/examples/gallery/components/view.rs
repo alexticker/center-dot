@@ -36,6 +36,7 @@ impl Components {
             panels.at(rect_f(env.left, 64., env.card_width(), LIST_TOP - 64.)),
             self.items(env, scroll),
         ])
+        .inset([0., 0., 0., 16.])
     }
 
     fn selection(&self) -> View<'_> {
