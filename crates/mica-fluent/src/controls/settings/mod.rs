@@ -90,6 +90,14 @@ impl<'a> SettingsCard<'a> {
     pub(crate) fn measured_height(&self, width: f32, content: Size) -> f32 {
         self.layout((0., 0., width), content, false).bounds.bottom
     }
+    pub(crate) fn content_bounds(&self, bounds: (f32, f32, f32), content: Size) -> D2D_RECT_F {
+        self.layout(bounds, content, false).trailing
+    }
+    /// Child origin and width after the expander's header.
+    pub(crate) fn expanded_body((left, bottom, width): (f32, f32, f32)) -> (f32, f32, f32) {
+        let indent = (width - 148.).clamp(0., ICON_COLUMN);
+        (left + indent, bottom + 1., width - indent)
+    }
     pub(crate) fn link_height(&self, width: f32) -> f32 {
         self.layout((0., 0., width), Size::default(), true)
             .bounds
@@ -408,12 +416,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SettingsControls<A, P> for Ui<'_,
         if !open {
             return bottom;
         }
-        let left = self.left;
-        self.left += (self.content_width() - 148.).clamp(0., ICON_COLUMN);
+        let (child_left, top, _) = SettingsCard::expanded_body(self.card_bounds(bottom));
+        let left = std::mem::replace(&mut self.left, child_left);
         // Animate only the child presentation. The measured extent and action
         // IDs are stable throughout the transition, including rapid reversals.
         let rt = self.rt;
-        let end = crate::draw::with_opacity(rt, opacity, || children(self, bottom + 1.));
+        let end = crate::draw::with_opacity(rt, opacity, || children(self, top));
         self.left = left;
         end.max(bottom)
     }

@@ -9,6 +9,24 @@ use crate::{
     controls::extensions::RowsControls, controls::extensions::SegmentsControls,
     controls::extensions::SettingsControls,
 };
+use std::rc::Rc;
+
+// Share generated strings across measure, reveal and presentation. Ordinary
+// cards only copy their borrowed metadata.
+#[derive(Clone)]
+enum Header<'a> {
+    Borrowed(SettingsCard<'a>),
+    Generated(&'a str, Rc<(String, String)>),
+}
+
+impl Header<'_> {
+    fn card(&self) -> SettingsCard<'_> {
+        match self {
+            Self::Borrowed(card) => *card,
+            Self::Generated(icon, text) => SettingsCard::new(icon, &text.0).description(&text.1),
+        }
+    }
+}
 
 /// A settings card owning generated text, e.g. a live count or version.
 pub fn described_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
@@ -18,20 +36,8 @@ pub fn described_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
     width: f32,
     content: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
-    Element::with_content(
-        (title.into(), description.into(), content),
-        move |(title, desc, child), c| {
-            let card = SettingsCard::new(icon, title).description(desc);
-            measure_card(card, child, c, width, false)
-        },
-        move |(title, desc, child), ui, r| {
-            in_card(ui, r, |ui, r| {
-                let card = SettingsCard::new(icon, &title).description(&desc);
-                let size = trailing(&child, ui.content_width(), width, false);
-                ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
-            })
-        },
-    )
+    let header = Header::Generated(icon, Rc::new((title.into(), description.into())));
+    make_card(header, width, false, content)
 }
 
 pub fn section_title<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
@@ -110,20 +116,32 @@ fn measure_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     Size::new(width, card.measured_height(width, content))
 }
 fn make_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    card: SettingsCard<'a>,
+    header: Header<'a>,
     minimum: f32,
     auto: bool,
     control: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
-    Element::with_content(
-        control,
-        move |child, c| measure_card(card, child, c, minimum, auto),
+    let measure = header.clone();
+    let locate = header.clone();
+    control.wrap_child(
+        move |child, c| measure_card(measure.card(), child, c, minimum, auto),
+        move |child, key, area| {
+            let width = (area.right - area.left).max(0.);
+            let size = trailing(child, width, minimum, auto);
+            let slot = locate
+                .card()
+                .content_bounds((area.left, area.top, width), size);
+            child.section(key, slot)
+        },
         move |child, ui, r| {
             in_card(ui, r, |ui, r| {
                 let size = trailing(&child, ui.content_width(), minimum, auto);
-                ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
+                ui.setting_content(r.top, header.card(), size, |ui, area| {
+                    child.present(ui, area)
+                });
             })
         },
+        true,
     )
 }
 /// Size the trailing control from its desired width. A narrow row
@@ -133,14 +151,14 @@ pub fn adaptive_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     minimum: f32,
     control: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
-    make_card(card, minimum, true, control)
+    make_card(Header::Borrowed(card), minimum, true, control)
 }
 pub fn setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     card: SettingsCard<'a>,
     width: f32,
     control: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
-    make_card(card, width, false, control)
+    make_card(Header::Borrowed(card), width, false, control)
 }
 pub fn toggle_row<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     row: ToggleCard<'a, A>,
@@ -167,25 +185,34 @@ pub fn settings_expander<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
     expanded: bool,
     body: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
-    Element::with_content(
-        body,
-        move |body, c| {
-            let width = c.max_size().width;
-            let mut h = card.link_height(width);
-            if expanded {
-                h += 1. + body.height_for(width - (width - 148.).clamp(0., 42.));
-            }
-            Size::new(0., h)
+    // A collapsed expander has no child in the mounted tree. Do not even
+    // prepare its local state or subscriptions until the header is opened.
+    if !expanded {
+        return card_content(move |ui, r| {
+            ui.setting_header(r.top, card, id, Some(false));
+        })
+        .measured(move |c| Size::new(0., card.link_height(c.max_size().width)));
+    }
+    let slot = move |body: &Element<'a, A, P>, left, top, width| {
+        let bottom = top + card.link_height(width);
+        let (left, y, width) = SettingsCard::expanded_body((left, bottom, width));
+        rect_f(left, y, width, body.height_for(width))
+    };
+    body.wrap_child(
+        move |body, c| Size::new(0., slot(body, 0., 0., c.max_size().width).bottom),
+        move |body, key, area| {
+            body.section(key, slot(body, area.left, area.top, area.right - area.left))
         },
         move |body, ui, r| {
             in_card(ui, r, |ui, r| {
-                ui.settings_expander(r.top, card, id, expanded, |ui, y| {
+                ui.settings_expander(r.top, card, id, true, |ui, y| {
                     let h = body.height_for(ui.content_width());
                     body.present(ui, rect_f(ui.left, y, ui.content_width(), h));
                     y + h
                 });
             })
         },
+        true,
     )
 }
 pub fn shortcut<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
@@ -237,24 +264,27 @@ pub fn settings_group<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     pitch: f32,
     details: impl IntoIterator<Item = Element<'a, A, P>>,
 ) -> Element<'a, A, P> {
-    let details: Vec<_> = details.into_iter().collect();
+    let rows: Vec<_> = std::iter::once(header).chain(details).collect();
     let group = crate::SettingsGroup {
         top: 0.,
-        children: details.len(),
+        children: rows.len() - 1,
         pitch: pitch.max(0.),
     };
-    card_content(move |ui, area| {
-        let group = crate::SettingsGroup {
-            top: area.top,
-            ..group
-        };
-        ui.group(group);
-        for (i, row) in std::iter::once(header).chain(details).enumerate() {
-            row.present(
-                ui,
-                rect_f(area.left, group.row(i), area.right - area.left, crate::ROW),
-            );
-        }
+    Element::custom_panel(rows, move |limits, rows| {
+        let size = limits.constrain(Size::new(0., group.bottom()));
+        let slots = (0..rows.len())
+            .map(|i| rect_f(0., group.row(i), size.width, crate::ROW))
+            .collect();
+        (size, slots)
+    })
+    .decorate(move |rows, ui, area| {
+        in_card(ui, area, |ui, area| {
+            ui.group(crate::SettingsGroup {
+                top: area.top,
+                ..group
+            });
+            rows.present(ui, area);
+        })
     })
     .sized(0., group.bottom())
 }
