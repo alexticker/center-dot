@@ -132,6 +132,47 @@ function Assert-CommandSample([string]$Name) {
     Wait-Gallery $expected { (Find-GalleryItem 'Demo(Result)').Current.Name -eq $expected }
 }
 
+function Assert-ColorDialog {
+    # Only interact with the Gallery's native dialog on the private desktop.
+    function Open-ColorDialog {
+        (Get-ActionPattern 'Hex' 'Invoke').Invoke()
+        Wait-Gallery 'native color editor' {
+            $dialog = [GalleryProbe]::FindWindow('#32770', 'Edit color')
+            if ($dialog -eq 0) { return }
+            [uint32]$dialogOwner = 0
+            $tid = [GalleryProbe]::GetWindowThreadProcessId($dialog, [ref]$dialogOwner)
+            if ($dialogOwner -ne $process.Id) { throw 'Unexpected color dialog owner' }
+            [GalleryDesktop]::AssertPrivate($TestDesktop, $tid)
+            if ([GalleryProbe]::GetDlgItem($dialog, 1001) -ne 0) { $dialog }
+        } -PassThru
+    }
+    function Click-DialogButton([int]$Id) {
+        # BM_CLICK runs the native button procedure without moving the pointer.
+        $button = [GalleryProbe]::GetDlgItem($dialog, $Id)
+        if ($button -eq 0 -or ![GalleryProbe]::PostMessage($button, 0x00F5, 0, 0)) {
+            throw "Failed to click dialog button $Id"
+        }
+    }
+    $alpha = Get-ActionPattern 'Channel(Alpha)' 'RangeValue'
+    $alpha.SetValue(85)
+    Wait-Gallery 'partial opacity' { $alpha.Current.Value -eq 85 }
+    $dialog = Open-ColorDialog
+    Wait-Gallery 'initial hex with alpha' { [GalleryProbe]::ReadField($dialog, 1001) -like '#55??????' }
+    [GalleryProbe]::EditHex($dialog, '#xyz')
+    Click-DialogButton 1
+    Wait-Gallery 'invalid hex feedback' { [GalleryProbe]::ReadField($dialog, 1000) -eq 'Use six or eight hexadecimal digits.' }
+    [GalleryProbe]::EditHex($dialog, '#00FF00')
+    Click-DialogButton 1
+    Wait-Gallery 'RGB commit preserving alpha' { (Find-GalleryItem 'Hex').Current.Name -eq '#5500FF00' }
+
+    $dialog = Open-ColorDialog
+    Wait-Gallery 'saved RGB value' { [GalleryProbe]::ReadField($dialog, 1001) -eq '#5500FF00' }
+    [GalleryProbe]::EditHex($dialog, '#FF112233')
+    Click-DialogButton 2
+    Wait-Gallery 'color dialog dismissed' { [GalleryProbe]::FindWindow('#32770', 'Edit color') -eq 0 }
+    if ((Get-ItemById 'Hex').Current.Name -ne '#5500FF00') { throw 'Cancel changed the color' }
+}
+
 function Assert-FolderTree {
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
     $branch = Get-ItemById 'Extra(Folder(0))'
@@ -164,9 +205,24 @@ function Assert-FolderTree {
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class GalleryProbe {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int cmd);
+ [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+ // Native EDIT controls may have no UIA Value provider on a private desktop.
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+ static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,StringBuilder value,uint flags,uint ms,out IntPtr result);
+ public static string ReadField(IntPtr dialog, int id) {
+     var text = new StringBuilder(128);
+     if (SendMessageTimeout(GetDlgItem(dialog,id), 0x000D, (IntPtr)text.Capacity, text, 2, 1000, out _) == IntPtr.Zero)
+         throw new InvalidOperationException("Cannot read dialog field");
+     return text.ToString();
+ }
+ public static void EditHex(IntPtr dialog, string value) {
+     if (SendMessageTimeout(GetDlgItem(dialog,1001), 0x000C, IntPtr.Zero, new StringBuilder(value), 2, 1000, out var ok) == IntPtr.Zero || ok == IntPtr.Zero)
+         throw new InvalidOperationException("Cannot edit hex value");
+ }
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
  [DllImport("user32.dll",EntryPoint="PostMessageW",ExactSpelling=true)] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
 }
@@ -355,6 +411,7 @@ try {
     $hue = Get-ActionPattern 'Channel(Hue)' 'RangeValue'
     $hue.SetValue(42)
     Wait-Gallery 'hue 42' { $hue.Current.Value -eq 42 }
+    if ($TestDesktop) { Assert-ColorDialog }
     Open-Page 'More'
     $all = Get-ActionPattern 'Extra(All)' 'Toggle'
     if ($all.Current.ToggleState -ne 'Indeterminate') {throw 'Missing mixed state'}
@@ -395,6 +452,13 @@ try {
     'Gallery UI Automation checks passed'
  } finally {
     if (!$process.HasExited) {
+        if ($TestDesktop) {
+            $modal = [GalleryProbe]::FindWindow('#32770', 'Edit color')
+            [uint32]$modalOwner = 0
+            if ($modal -ne 0 -and [GalleryProbe]::GetWindowThreadProcessId($modal, [ref]$modalOwner) -and $modalOwner -eq $process.Id) {
+                $null = [GalleryProbe]::PostMessage($modal,0x0010,0,0)
+            }
+        }
         $null = $process.CloseMainWindow()
         if (!$process.WaitForExit(3000)) {
             $process.Kill()
