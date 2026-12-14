@@ -136,8 +136,7 @@ impl App {
         }
         if self.cfg != old {
             if matches!(a, ToggleDot | ToggleOutline | LinkColor) {
-                self.view
-                    .reveal_group(a, &self.cfg.style, self.viewport().1);
+                self.view.reveal_group(a, &self.cfg, self.viewport());
             }
             self.changed();
         }

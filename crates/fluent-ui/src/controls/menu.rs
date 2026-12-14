@@ -55,6 +55,5 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             );
             y += 38.;
         }
-        self.finish(|_| true);
     }
 }

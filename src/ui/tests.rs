@@ -116,18 +116,22 @@ impl SettingsFixture {
             self.dpi,
             Some(self.pal.window_bg),
             |rt, dw, _, width, height| {
-                let mut ui = Ui {
-                    rt,
-                    dw,
+                let bar = self.view.scrollbar(&self.config, height, width);
+                fluent_ui::Frame::new(
+                    fluent_ui::Surface {
+                        rt,
+                        dw,
+                        pal: &self.pal,
+                    },
+                    input,
                     width,
                     height,
                     scale,
-                    input,
-                    pal: &self.pal,
-                    left: LEFT,
-                    padding: 24.,
-                };
-                Painter { ui: &mut ui }.settings(&self.config, &self.view, &self.screens);
+                )
+                .margins(LEFT, 24.)
+                .show(bar, self.view.scroll, Action::fixed, |env| {
+                    settings(env, &self.config, &self.view, &self.screens)
+                });
             },
         );
     }
@@ -318,4 +322,61 @@ fn menu_focus_wraps_in_both_directions() {
     assert_eq!(input.focus, Some(Action::Exit));
     input.advance(1);
     assert_eq!(input.focus, Some(Action::Show));
+}
+
+#[test]
+fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_core::Result<()> {
+    use crate::config::Shape;
+    let mut canvas = D2dCanvas::new()?;
+    for (w, h) in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT), (920, 1180)] {
+        let mut fixture = SettingsFixture::new(Page::Mark, (w, h), 96);
+        let mut input = Input::default();
+        input.motion.enabled = false;
+        for shape in [Shape::Dot, Shape::Ring, Shape::Cross, Shape::Bullseye] {
+            for enabled in [false, true] {
+                let style = &mut fixture.config.style;
+                style.shape = shape;
+                style.outline_enabled = enabled;
+                style.cross.dot = enabled;
+                style.cross.dot_color = None;
+                let height = fixture
+                    .view
+                    .mark_height(&fixture.config, h as f32, w as f32);
+                fixture.config.style.cross.dot_color = Some(0x112233);
+                let independent = fixture
+                    .view
+                    .mark_height(&fixture.config, h as f32, w as f32);
+                let cross = shape == Shape::Cross;
+                assert_eq!(
+                    independent - height,
+                    if enabled && cross {
+                        fluent_ui::DETAIL
+                    } else {
+                        0.
+                    }
+                );
+                fixture.view.scroll = fixture
+                    .view
+                    .scrollbar(&fixture.config, h as f32, w as f32)
+                    .limit;
+                fixture.draw(&mut canvas, &mut input, true);
+                let find = |a| {
+                    (0..)
+                        .map_while(|i| input.get(i))
+                        .find(|hit| hit.action == a)
+                };
+                assert_eq!(find(Action::ToggleDot).is_some(), cross);
+                assert_eq!(find(Action::Number(Field::Size)).is_some(), !cross);
+                assert_eq!(
+                    find(Action::Picker(ColorTarget::Center)).is_some(),
+                    enabled && cross
+                );
+                assert_eq!(find(Action::Number(Field::Outline)).is_some(), enabled);
+                let reset = find(Action::Reset).unwrap();
+                assert_eq!(reset.area.bottom, independent.min(h as f32) - 12.);
+                assert_eq!(reset.area.right, w as f32 - 24.);
+            }
+        }
+    }
+    Ok(())
 }

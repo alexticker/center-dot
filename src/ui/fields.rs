@@ -1,5 +1,5 @@
 //! Binding between editable pixels or percentages and persisted settings.
-use super::{Action, Painter, View};
+use super::{Action, Node, View};
 use crate::config::{Config, MAX_OFFSET};
 use fluent_ui::number::NumberBox;
 
@@ -78,26 +78,23 @@ pub(super) fn field_name(f: Field, c: &Config) -> &'static str {
     c.tr(zh, en)
 }
 
-impl Painter<'_, '_> {
-    pub(super) fn slider(&mut self, c: &Config, v: &View, field: Field, y: f32) {
-        self.ui.slider_number(
-            y,
-            Action::Slide(field),
-            field.slider_bounds(),
-            NumberBox {
-                name: field_name(field, c),
-                action: Action::Number(field),
-                value: field.get(c),
-                bounds: field.bounds(),
-                edit: v
-                    .number
-                    .as_ref()
-                    .filter(|(f, _)| *f == field)
-                    .map(|(_, e)| e),
-                unit: if field == Field::Opacity { "%" } else { "px" },
-            },
-        );
-    }
+pub(super) fn slider<'a>(c: &Config, v: &'a View, field: Field) -> Node<'a> {
+    Node::slider_number(
+        Action::Slide(field),
+        field.slider_bounds(),
+        NumberBox {
+            name: field_name(field, c),
+            action: Action::Number(field),
+            value: field.get(c),
+            bounds: field.bounds(),
+            edit: v
+                .number
+                .as_ref()
+                .filter(|(f, _)| *f == field)
+                .map(|(_, e)| e),
+            unit: if field == Field::Opacity { "%" } else { "px" },
+        },
+    )
 }
 #[cfg(test)]
 mod tests {

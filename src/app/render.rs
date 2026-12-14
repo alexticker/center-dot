@@ -2,10 +2,14 @@
 use super::{App, accessibility, repaint};
 use crate::{
     icon,
-    ui::{self, MENU, Painter},
+    ui::{self, Action, Field, Input, MENU},
 };
 use center_dot::config;
-use fluent_ui::{Ui, draw::apply_win11_backdrop, motion, theme};
+use fluent_ui::{
+    Frame, ScrollBar, Surface,
+    draw::{apply_win11_backdrop, rect_f},
+    motion, theme,
+};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT, WPARAM},
     Graphics::Gdi::HDC,
@@ -76,14 +80,6 @@ impl App {
         }
         let is_menu = h == self.menu;
         let dpi = self.draw_dpi(h);
-        if !is_menu {
-            let height = r.bottom as f32 * 96. / dpi as f32;
-            self.view.scroll = self.view.scroll.min(
-                self.view
-                    .scrollbar(&self.cfg, height, r.right as f32 * 96. / dpi as f32)
-                    .limit,
-            );
-        }
         let input = if is_menu {
             &mut self.popup
         } else {
@@ -100,22 +96,27 @@ impl App {
             dirty,
             |rt, dw, _, width, height| {
                 input.begin_paint(h, dpi, dirty);
-                let mut ui = Ui {
-                    left: ui::LEFT,
-                    padding: 24.,
-                    rt,
-                    dw,
-                    pal: p,
+                let frame = Frame::new(
+                    Surface { rt, dw, pal: p },
                     input,
                     width,
                     height,
-                    scale: dpi as f32 / 96.,
-                };
-                let mut painter = Painter { ui: &mut ui };
+                    dpi as f32 / 96.,
+                )
+                .margins(ui::LEFT, 24.);
                 if is_menu {
-                    painter.menu(&self.cfg, &self.view)
+                    frame.show(
+                        ScrollBar::new(height, height, 0.),
+                        0.,
+                        |_| true,
+                        |_| ui::menu(&self.cfg, &self.view),
+                    );
                 } else {
-                    painter.settings(&self.cfg, &self.view, &self.screens)
+                    let bar = self.view.scrollbar(&self.cfg, height, width);
+                    self.view.scroll = self.view.scroll.clamp(0., bar.limit);
+                    frame.show(bar, self.view.scroll, ui::Action::fixed, |env| {
+                        ui::settings(env, &self.cfg, &self.view, &self.screens)
+                    });
                 }
             },
         );

@@ -1,4 +1,4 @@
-use super::{Action, Field, LEFT, PREVIEW_BASE_HEIGHT, Painter, View, fields::field_name};
+use super::{Action, Env, Field, LEFT, Node, PREVIEW_BASE_HEIGHT, View, fields::field_name};
 use crate::{
     config::Config,
     desktop::{Screen, selected},
@@ -6,7 +6,7 @@ use crate::{
 use fluent_ui::{
     Key, ROW,
     draw::{fill_rect, fill_rounded_rect, rect_f, stroke_rounded_rect},
-    layout::{Constraints, Grid, Track},
+    layout::{Constraints, Grid, GridCell, Track},
     rendering::View as Component,
     rgb,
 };
@@ -32,55 +32,48 @@ pub(super) fn content_height(height: f32, width: f32) -> f32 {
         + 12.
 }
 
-impl Painter<'_, '_> {
-    pub(super) fn display(&mut self, c: &Config, v: &View, screens: &[Screen]) {
-        let t = |a, b| c.tr(a, b);
-        let grid = grid(self.ui.height);
-        let size = grid.measure(Constraints::for_width(self.ui.card_width()));
-        let layout = grid.arrange(size.at(self.ui.left, TOP));
-        let [target, _, base, _, horizontal, _, vertical, _, _] = layout.rows;
-        let current = selected(screens, c);
-        self.ui
-            .row(target.top, "\u{E7F4}", t("目标显示器", "Target display"));
-        let i = screens
-            .iter()
-            .position(|m| m.name == current.name)
-            .unwrap_or(0)
-            + 1;
-        let info = format!(
-            "{} {i}  ·  {} × {}",
-            if current.primary {
-                t("主屏", "Primary")
-            } else {
-                t("屏幕", "Display")
-            },
-            current.width(),
-            current.height()
-        );
-        let actions = (screens.len() > 1).then_some([
-            (Action::Monitor(-1), t("上一台显示器", "Previous display")),
-            (Action::Monitor(1), t("下一台显示器", "Next display")),
-        ]);
-        self.ui.stepper(target.top, &info, actions);
+pub(super) fn display<'a>(
+    env: &Env,
+    c: &'a Config,
+    v: &'a View,
+    screens: &'a [Screen],
+) -> Node<'a> {
+    let t = move |a, b| c.tr(a, b);
+    let current = selected(screens, c);
+    let i = screens
+        .iter()
+        .position(|m| m.name == current.name)
+        .unwrap_or(0)
+        + 1;
+    let info = format!(
+        "{} {i}  ·  {} × {}",
+        if current.primary {
+            t("主屏", "Primary")
+        } else {
+            t("屏幕", "Display")
+        },
+        current.width(),
+        current.height()
+    );
+    let actions = (screens.len() > 1).then_some([
+        (Action::Monitor(-1), t("上一台显示器", "Previous display")),
+        (Action::Monitor(1), t("下一台显示器", "Next display")),
+    ]);
+    let on_screen = (-current.width() / 2..(current.width() + 1) / 2).contains(&c.x)
+        && (-current.height() / 2..(current.height() + 1) / 2).contains(&c.y);
+
+    let preview = Node::canvas(move |s, base| {
         let extra = base.bottom - base.top - PREVIEW_HEIGHT;
-        fill_rounded_rect(self.ui.rt, base, 6., rgb(0x1b2029));
+        fill_rounded_rect(s.rt, base, 6., rgb(0x1b2029));
         let cx = (base.left + base.right) / 2.;
         let cy = (base.top + base.bottom) / 2.;
         let w = ((112. + extra) * current.width() as f32 / current.height().max(1) as f32)
-            .min((360. + 2. * extra).min(self.ui.card_width() - 48.));
+            .min((360. + 2. * extra).min(base.right - base.left - 48.));
         let h = w * current.height() as f32 / current.width().max(1) as f32;
         let bounds = rect_f(cx - w / 2., cy - h / 2., w, h);
-        stroke_rounded_rect(self.ui.rt, bounds, 4., 1.5, rgb(0x8e99a9));
-        fill_rect(
-            self.ui.rt,
-            rect_f(cx - w / 2., cy - 0.5, w, 1.),
-            rgb(0x475164),
-        );
-        fill_rect(
-            self.ui.rt,
-            rect_f(cx - 0.5, cy - h / 2., 1., h),
-            rgb(0x475164),
-        );
+        stroke_rounded_rect(s.rt, bounds, 4., 1.5, rgb(0x8e99a9));
+        fill_rect(s.rt, rect_f(cx - w / 2., cy - 0.5, w, 1.), rgb(0x475164));
+        fill_rect(s.rt, rect_f(cx - 0.5, cy - h / 2., 1., h), rgb(0x475164));
         let scale = w / current.width().max(1) as f32;
         let dot = rect_f(
             cx + scale * c.x as f32 - 4.,
@@ -88,38 +81,67 @@ impl Painter<'_, '_> {
             8.,
             8.,
         );
-        let on_screen = (-current.width() / 2..(current.width() + 1) / 2).contains(&c.x)
-            && (-current.height() / 2..(current.height() + 1) / 2).contains(&c.y);
         if on_screen {
-            fill_rounded_rect(self.ui.rt, dot, 4., rgb(c.style.color));
-            stroke_rounded_rect(self.ui.rt, dot, 4., 1., rgb(0xeef0f3));
+            fill_rounded_rect(s.rt, dot, 4., rgb(c.style.color));
+            stroke_rounded_rect(s.rt, dot, 4., 1., rgb(0xeef0f3));
         }
-        for (y, icon, field) in [
-            (horizontal.top, "\u{E8AB}", Field::X),
-            (vertical.top, "\u{E8CB}", Field::Y),
-        ] {
-            self.ui.row(y, icon, field_name(field, c));
-            self.slider(c, v, field, y);
-        }
-        if !on_screen {
-            self.ui.label(
-                t(
-                    "准星已移出目标显示器，可重新居中",
-                    "Marker outside the selected display. Recenter to bring it back.",
+    });
+    let full = |i| GridCell::new(i, 0).span(1, 2);
+    let row = |icon, name, content| {
+        Node::overlay([
+            Node::setting(
+                fluent_ui::SettingsCard::new(icon, name).compact(),
+                0.,
+                Node::empty(),
+            ),
+            content,
+        ])
+    };
+    let offset = |icon, field| {
+        row(
+            icon,
+            field_name(field, c),
+            super::fields::slider(c, v, field),
+        )
+    };
+    let notice = if on_screen {
+        Node::empty()
+    } else {
+        Node::caption(
+            t(
+                "准星已移出目标显示器，可重新居中",
+                "Marker outside the selected display. Recenter to bring it back.",
+            ),
+            12.,
+            env.pal.text_secondary,
+        )
+    };
+    let size = grid(env.height).measure(Constraints::for_width(env.card_width()));
+    Node::grid(
+        grid(env.height),
+        [
+            (
+                full(0),
+                row(
+                    "\u{E7F4}",
+                    t("目标显示器", "Target display"),
+                    Node::stepper(info, actions),
                 ),
-                layout.cell(ACTION_ROW, 0),
-                12.,
-                self.ui.pal.text_secondary,
-            );
-        }
-        self.ui.mount(
-            Key("display.recenter", u64::from(c.english)),
-            layout.cell(ACTION_ROW, 1),
-            || Component::button(t("重新居中", "Recenter"), Action::Center).accent(),
-        );
-    }
+            ),
+            (full(2), preview),
+            (full(4), offset("\u{E8AB}", Field::X)),
+            (full(6), offset("\u{E8CB}", Field::Y)),
+            (GridCell::new(ACTION_ROW, 0), notice),
+            (
+                GridCell::new(ACTION_ROW, 1),
+                Node::bound(Key("display.recenter", u64::from(c.english)), move || {
+                    Component::button(t("重新居中", "Recenter"), Action::Center).accent()
+                }),
+            ),
+        ],
+    )
+    .at(size.at(env.left, TOP))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
