@@ -26,7 +26,7 @@ fn toggle_track(right: f32, cy: f32) -> D2D_RECT_F {
 fn row_parts(area: D2D_RECT_F, has_value: bool) -> (D2D_RECT_F, D2D_RECT_F, bool) {
     let right = (area.right - 4.).max(area.left + TOGGLE_WIDTH);
     let track = toggle_track(right, (area.top + area.bottom) * 0.5);
-    let value_width = TOGGLE_LABEL_GAP + 30.;
+    let value_width = TOGGLE_LABEL_GAP + crate::style::toggle_label_width();
     let show_value = has_value && track.left - area.left >= value_width;
     let text_right = track.left - TOGGLE_LABEL_GAP - if show_value { value_width } else { 0. };
     (
@@ -85,7 +85,9 @@ impl Surface<'_> {
     }
 }
 fn toggle_hit(right: f32, cy: f32) -> D2D_RECT_F {
-    rect_f(right - 82., cy - 19., 86., 38.)
+    let width = crate::style::toggle_width();
+    let height = crate::style::control_height().max(38.);
+    rect_f(right - width, cy - height * 0.5, width + 4., height)
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {

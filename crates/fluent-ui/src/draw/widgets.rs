@@ -304,15 +304,17 @@ pub fn draw_fluent_toggle_animated(
     press_t: f32,
     pal: &ThemePalette,
 ) {
+    let label_width = crate::style::toggle_label_width();
+    let label_height = crate::style::text_size(20.).max(20.) + 4.;
     draw_text(
         rt,
         dwrite,
         state_label,
         rect_f(
-            toggle_rect.left - TOGGLE_LABEL_GAP - 30.,
-            toggle_rect.top - 2.,
-            30.,
-            24.,
+            toggle_rect.left - TOGGLE_LABEL_GAP - label_width,
+            (toggle_rect.top + toggle_rect.bottom - label_height) * 0.5,
+            label_width,
+            label_height,
         ),
         BODY,
         WEIGHT_NORMAL,

@@ -15,6 +15,8 @@ use windows_core::w;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
+    /// Independent of monitor DPI. Use 1.0 for reference screenshots.
+    pub text_scale: f32,
     pub is_dark: bool,
     pub high_contrast: bool,
     pub window_bg: Color,
@@ -180,6 +182,7 @@ impl ThemePalette {
         let control_strong_border = pair(0x72000000, 0x8bffffff);
         let text_primary = pair(0xe4000000, 0xffffffff);
         Self {
+            text_scale: 1.,
             is_dark,
             high_contrast: false,
             window_bg: pair(0xfff3f3f3, 0xff202020),
@@ -236,6 +239,7 @@ impl ThemePalette {
         let highlight = color(COLOR_HIGHLIGHT);
         let selected = color(COLOR_HIGHLIGHTTEXT);
         Self {
+            text_scale: 1.,
             is_dark: bg.r * 0.299 + bg.g * 0.587 + bg.b * 0.114 < 0.5,
             high_contrast: true,
             window_bg: bg,
@@ -284,11 +288,16 @@ impl ThemePalette {
 }
 
 pub fn current_palette(is_dark: bool) -> ThemePalette {
-    if system_high_contrast() {
+    let mut palette = if system_high_contrast() {
         ThemePalette::contrast(|index| from_colorref(unsafe { GetSysColor(index) }))
     } else {
         ThemePalette::standard(is_dark, system_accent(is_dark))
-    }
+    };
+    palette.text_scale = UISettings::new()
+        .and_then(|s| s.TextScaleFactor())
+        .unwrap_or(1.)
+        .clamp(1., 2.25) as f32;
+    palette
 }
 
 #[cfg(test)]

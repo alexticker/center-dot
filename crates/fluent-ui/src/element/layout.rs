@@ -29,7 +29,7 @@ where
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
-    pub(super) fn with_content<T: 'a>(
+    pub(crate) fn with_content<T: 'a>(
         child: T,
         measure: impl Fn(&T, Constraints) -> Size + 'a,
         present: impl FnOnce(T, &mut Ui<'_, A, P>, Rect) + 'a,

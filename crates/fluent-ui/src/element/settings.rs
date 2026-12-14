@@ -13,15 +13,21 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         width: f32,
         content: Self,
     ) -> Self {
-        let (title, description) = (title.into(), description.into());
-        Self::card_content(move |ui, r| {
-            let card = SettingsCard::new(icon, &title).description(&description);
-            ui.setting(r.top, card, width, |ui, slot| content.present(ui, slot));
-        })
-        .measured(move |c| {
-            let card = SettingsCard::new(icon, "").description("");
-            Size::new(width, card.height_for(c.max_size().width, width))
-        })
+        Self::with_content(
+            (title.into(), description.into(), content),
+            move |(title, desc, child), c| {
+                let card = SettingsCard::new(icon, title).description(desc);
+                let size = child.trailing(c.max_size().width, width, false);
+                Size::new(size.width, card.measured_height(c.max_size().width, size))
+            },
+            move |(title, desc, child), ui, r| {
+                Self::in_card(ui, r, |ui, r| {
+                    let card = SettingsCard::new(icon, &title).description(&desc);
+                    let size = child.trailing(ui.card_width(), width, false);
+                    ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
+                })
+            },
+        )
     }
 
     pub fn section_title(title: &'a str) -> Self {
@@ -31,43 +37,49 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     pub(super) fn card_content(render: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
         Self::widget(move |ui, r| Self::in_card(ui, r, render))
     }
-    fn in_card(ui: &mut Ui<'_, A, P>, r: Rect, render: impl FnOnce(&mut Ui<'_, A, P>, Rect)) {
+    pub(super) fn in_card(
+        ui: &mut Ui<'_, A, P>,
+        r: Rect,
+        render: impl FnOnce(&mut Ui<'_, A, P>, Rect),
+    ) {
         let old = (ui.left, ui.padding);
         (ui.left, ui.padding) = (r.left, ui.width - r.right);
         render(ui, r);
         (ui.left, ui.padding) = old;
     }
-    /// Size the trailing control from its desired width. A narrow row
-    /// moves the control below the header, leaving the action reachable.
-    pub fn adaptive_setting(card: SettingsCard<'a>, minimum: f32, control: Self) -> Self {
-        let width = move |item: &Self| {
-            item.measure(Constraints::new(
-                Size::default(),
-                Size::new(f32::INFINITY, 32.),
-            ))
-            .width
-            .max(minimum)
-        };
+    fn trailing(&self, card_width: f32, minimum: f32, auto: bool) -> Size {
+        let available = (card_width - 2. * crate::tokens::CARD_PADDING).max(0.);
+        let mut width = minimum;
+        if auto {
+            let natural = self.measure(Constraints::new(Size::default(), Size::new(available, 0.)));
+            width = width.max(natural.width);
+        }
+        let width = width.min(available);
+        let height = self.height_for(width).max(crate::style::control_height());
+        Size::new(width, height)
+    }
+    fn card(card: SettingsCard<'a>, minimum: f32, auto: bool, control: Self) -> Self {
         Self::with_content(
             control,
             move |child, c| {
-                let width = width(child);
-                Size::new(width, card.height_for(c.max_size().width, width))
+                let size = child.trailing(c.max_size().width, minimum, auto);
+                Size::new(size.width, card.measured_height(c.max_size().width, size))
             },
             move |child, ui, r| {
                 Self::in_card(ui, r, |ui, r| {
-                    ui.setting(r.top, card, width(&child), |ui, area| {
-                        child.present(ui, area)
-                    });
+                    let size = child.trailing(ui.card_width(), minimum, auto);
+                    ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
                 })
             },
         )
     }
+    /// Size the trailing control from its desired width. A narrow row
+    /// moves the control below the header, leaving the action reachable.
+    pub fn adaptive_setting(card: SettingsCard<'a>, minimum: f32, control: Self) -> Self {
+        Self::card(card, minimum, true, control)
+    }
     pub fn setting(card: SettingsCard<'a>, width: f32, control: Self) -> Self {
-        Self::card_content(move |ui, r| {
-            ui.setting(r.top, card, width, |ui, area| control.present(ui, area));
-        })
-        .measured(move |c| Size::new(width, card.height_for(c.max_size().width, width)))
+        Self::card(card, width, false, control)
     }
     pub fn toggle_row(row: ToggleCard<'a, A>, labels: ToggleLabels<'a>) -> Self {
         Self::with_content(
@@ -80,14 +92,14 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self::card_content(move |ui, r| {
             ui.setting_link(r.top, card, id);
         })
-        .sized(0., card.height())
+        .measured(move |c| Size::new(0., card.link_height(c.max_size().width)))
     }
     pub fn settings_expander(card: SettingsCard<'a>, id: A, expanded: bool, body: Self) -> Self {
         Self::with_content(
             body,
             move |body, c| {
                 let width = c.max_size().width;
-                let mut h = card.height();
+                let mut h = card.link_height(width);
                 if expanded {
                     h += 1. + body.height_for(width - (width - 148.).clamp(0., 42.));
                 }

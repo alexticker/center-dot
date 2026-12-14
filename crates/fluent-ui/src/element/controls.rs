@@ -33,7 +33,12 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     pub fn caption(text: impl Into<Label<'a>>, size: f32, color: Color) -> Self {
         Self::with_content(
             text.into(),
-            move |text, _| Size::new(label_width(text, size, WEIGHT_NORMAL), size + 8.),
+            move |text, _| {
+                Size::new(
+                    label_width(text, size, WEIGHT_NORMAL),
+                    crate::style::text_size(size) + 8.,
+                )
+            },
             move |text, ui, r| {
                 if ui.input.needs_paint(r) {
                     ui.label(&text, r, size, color)
@@ -44,7 +49,12 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     pub fn centered(text: impl Into<Label<'a>>, size: f32, color: Color) -> Self {
         Self::with_content(
             text.into(),
-            move |text, _| Size::new(label_width(text, size, WEIGHT_MEDIUM), size + 8.),
+            move |text, _| {
+                Size::new(
+                    label_width(text, size, WEIGHT_MEDIUM),
+                    crate::style::text_size(size) + 8.,
+                )
+            },
             move |text, ui, r| {
                 if ui.input.needs_paint(r) {
                     ui.centered(&text, r, size, color)
@@ -58,7 +68,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             |label, _| {
                 Size::new(
                     (label_width(label, 14., WEIGHT_NORMAL).ceil() + 24.).max(64.),
-                    32.,
+                    crate::style::control_height(),
                 )
             },
             move |label, ui, r| ui.button(r, &label, action, accent),
@@ -108,13 +118,13 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     }
     pub fn toggle(id: A, state: (&'a str, bool), labels: ToggleLabels<'a>) -> Self {
         Self::widget(move |ui, r| ui.toggle((r.right, (r.top + r.bottom) * 0.5), id, state, labels))
-            .sized(82., 32.)
+            .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
     }
     pub fn toggle_button(id: A, state: (&'a str, bool), labels: ToggleLabels<'a>) -> Self {
         Self::widget(move |ui, r| {
             ui.toggle_button((r.right, (r.top + r.bottom) * 0.5), id, state, labels)
         })
-        .sized(82., 32.)
+        .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
     }
     pub fn slider(slider: Slider<'a, A>) -> Self {
         Self::widget(move |ui, r| ui.slider(r, slider)).sized(120., 20.)
@@ -146,7 +156,10 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                     .iter()
                     .map(|(text, _)| label_width(text, 14., WEIGHT_NORMAL))
                     .fold(0., f32::max);
-                Size::new((max.ceil() + 24.) * items.len() as f32, 32.)
+                Size::new(
+                    (max.ceil() + 24.) * items.len() as f32,
+                    crate::style::control_height(),
+                )
             },
             move |items, ui, r| ui.segments(r, items.as_ref(), active),
         )

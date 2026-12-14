@@ -66,6 +66,7 @@ mod platform;
 pub mod primitives;
 pub mod reactive;
 pub mod rendering;
+pub mod style;
 pub mod testing;
 mod ui;
 

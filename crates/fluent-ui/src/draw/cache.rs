@@ -182,6 +182,10 @@ impl Cache {
         if text.is_empty() || w <= 0. || h <= 0. {
             return None;
         }
+        let mut style = style;
+        if style.mode != TextMode::Icon {
+            style.size = crate::style::text_size(f32::from_bits(style.size)).to_bits();
+        }
         let owned = self.factory == dw.as_raw() as usize;
         let cacheable = owned && text.len() <= 1024;
         if cacheable {
@@ -392,6 +396,7 @@ pub fn measure_text(
 /// locale switch or WM_FONTCHANGE. Used by mounted intrinsic layouts.
 pub(crate) fn text_revision() -> u64 {
     ACTIVE.with_borrow(|cache| cache.text_revision)
+        ^ ((crate::style::text_scale().to_bits() as u64) << 32)
 }
 
 // The shared factory is also used by D2dCanvas, so measurement inside a

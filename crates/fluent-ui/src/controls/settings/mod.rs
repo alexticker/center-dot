@@ -8,10 +8,7 @@ mod segments;
 pub use rows::{DETAIL, ROW, SettingsGroup};
 
 use crate::{
-    Input, Surface, ToggleLabels, Ui,
-    draw::*,
-    layout::{Track, row},
-    motion::Track as MotionTrack,
+    Input, Surface, ToggleLabels, Ui, draw::*, layout::Size, motion::Track as MotionTrack,
     uia::Kind,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -21,7 +18,6 @@ const ICON_COLUMN: f32 = 42.;
 const CONTENT_GAP: f32 = 24.;
 const HEADER_MIN: f32 = 120.;
 const STACK_GAP: f32 = 8.;
-const SWITCH_WIDTH: f32 = 82.;
 
 #[derive(Clone, Copy)]
 pub struct SettingsCard<'a> {
@@ -36,6 +32,7 @@ struct Parts {
     bounds: D2D_RECT_F,
     icon: D2D_RECT_F,
     header: D2D_RECT_F,
+    description: D2D_RECT_F,
     trailing: D2D_RECT_F,
 }
 
@@ -71,53 +68,95 @@ impl<'a> SettingsCard<'a> {
             ICON_COLUMN
         }
     }
-    /// Measure before drawing, including the second row for narrow layouts.
+    /// Includes the measured header and a second row if the content stacks.
     pub fn height_for(&self, width: f32, content_width: f32) -> f32 {
-        let header = HEADER_MIN + self.icon_width() + PADDING * 2.;
-        if content_width > 0. && width < header + CONTENT_GAP + content_width {
-            self.height() + STACK_GAP + CONTROL_HEIGHT
-        } else {
-            self.height()
-        }
+        self.parts((0., 0., width), content_width).bounds.bottom
     }
-    fn parts(&self, (left, y, width): (f32, f32, f32), content_width: f32) -> Parts {
-        let width = width.max(0.);
-        let height = self.height_for(width, content_width);
-        let pad = (width * 0.5).min(PADDING);
-        let inside = rect_f(left + pad, y, width - 2. * pad, self.height());
-        let stacked = height > self.height();
-        let [icon, rest] = row(
-            inside,
-            0.,
-            [Track::fixed(self.icon_width()), Track::flex(1.)],
-        );
-        let [header, trailing] = if stacked {
-            let start = if rest.right - rest.left >= content_width {
-                rest.left
-            } else {
-                inside.left
-            };
-            [
-                rest,
-                rect_f(
-                    start,
-                    y + height - PADDING - CONTROL_HEIGHT,
-                    (inside.right - start).min(content_width),
-                    CONTROL_HEIGHT,
-                ),
-            ]
+    pub(crate) fn measured_height(&self, width: f32, content: Size) -> f32 {
+        self.layout((0., 0., width), content, false).bounds.bottom
+    }
+    pub(crate) fn link_height(&self, width: f32) -> f32 {
+        self.layout((0., 0., width), Size::default(), true)
+            .bounds
+            .bottom
+    }
+    fn parts(&self, bounds: (f32, f32, f32), width: f32) -> Parts {
+        self.layout(
+            bounds,
+            Size::new(width, crate::style::control_height()),
+            false,
+        )
+    }
+
+    /// Width is resolved first. The text and button can then grow independently.
+    /// All consumers, including the expander's child offset, use these slots.
+    fn layout(&self, (left, y, width): (f32, f32, f32), content: Size, link: bool) -> Parts {
+        let width = width.clamp(0., 1_000_000.);
+        let pad = PADDING.min(width * 0.5);
+        let inside = width - 2. * pad;
+        let nav = if link {
+            CONTROL_HEIGHT.min(inside * 0.25)
         } else {
-            let gap = if content_width > 0. { CONTENT_GAP } else { 0. };
-            let [header, mut trailing] =
-                row(rest, gap, [Track::flex(1.), Track::fixed(content_width)]);
-            trailing.top = y + (self.height() - CONTROL_HEIGHT) * 0.5;
-            trailing.bottom = trailing.top + CONTROL_HEIGHT;
-            [header, trailing]
+            0.
+        };
+        let icon_width = if inside - nav < ICON_COLUMN + 64. {
+            0.
+        } else {
+            self.icon_width()
+        };
+        let available = inside - icon_width - nav;
+        let stacked = content.width > 0.
+            && available
+                < HEADER_MIN * crate::style::text_scale().max(1.) + CONTENT_GAP + content.width;
+        let header_width = if stacked || content.width <= 0. {
+            available
+        } else {
+            available - content.width - CONTENT_GAP
+        };
+        let text_height =
+            |s: &str, size: f32, min: f32| text_size(s, size, header_width).height.max(min);
+        let title_h = text_height(self.title, BODY, 20.);
+        let desc_h = self
+            .description
+            .map_or(0., |text| text_height(text, CAPTION, 16.));
+        let minimum = self.height().max(title_h + desc_h + 24.);
+        let first = if stacked {
+            minimum
+        } else {
+            minimum.max(content.height + 24.)
+        };
+        let title_x = left + pad + icon_width;
+        let title_y = y + 0.5 * (first - title_h - desc_h);
+        let height = if stacked {
+            first + STACK_GAP + content.height
+        } else {
+            first
+        };
+        let trailing = if stacked {
+            let start = if available >= content.width {
+                title_x
+            } else {
+                left + pad
+            };
+            rect_f(
+                start,
+                y + height - PADDING - content.height,
+                content.width.min(inside),
+                content.height,
+            )
+        } else {
+            rect_f(
+                left + width - pad - content.width,
+                y + 0.5 * (first - content.height),
+                content.width,
+                content.height,
+            )
         };
         Parts {
             bounds: rect_f(left, y, width, height),
-            icon,
-            header,
+            icon: rect_f(left + pad, y, icon_width, first),
+            header: rect_f(title_x, title_y, header_width, title_h),
+            description: rect_f(title_x, title_y + title_h, header_width, desc_h),
             trailing,
         }
     }
@@ -129,40 +168,35 @@ impl<'a> SettingsCard<'a> {
                 rt,
                 dw,
                 self.icon,
-                rect_f(parts.icon.left + 2., parts.icon.top, 20., self.height()),
+                rect_f(
+                    parts.icon.left + 2.,
+                    parts.icon.top,
+                    20.,
+                    parts.icon.bottom - parts.icon.top,
+                ),
                 20.,
                 pal.text_primary,
             );
         }
-        let mut header = parts.header;
         if let Some(description) = self.description {
-            header.top += (self.height() - 36.) / 2.;
-            header.bottom = header.top + 20.;
-            let desc = D2D_RECT_F {
-                top: header.bottom,
-                bottom: header.bottom + 16.,
-                ..header
-            };
-            draw_text(
+            draw_wrapped_text(
                 rt,
                 dw,
                 description,
-                desc,
+                parts.description,
                 CAPTION,
                 WEIGHT_NORMAL,
                 pal.text_secondary,
-                ALIGN_LEFT,
             );
         }
-        draw_text(
+        draw_wrapped_text(
             rt,
             dw,
             self.title,
-            header,
+            parts.header,
             BODY,
             WEIGHT_NORMAL,
             pal.text_primary,
-            ALIGN_LEFT,
         );
     }
     pub fn draw(&self, surface: Surface<'_>, bounds: (f32, f32, f32)) {
@@ -185,13 +219,17 @@ pub struct ToggleCard<'a, A> {
 }
 impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
     pub fn height_for(&self, width: f32) -> f32 {
-        self.card.height_for(width, SWITCH_WIDTH)
+        self.card.height_for(width, crate::style::toggle_width())
     }
     pub fn semantics(&self) -> (&'a str, Kind) {
         (self.card.title, Kind::Toggle(self.checked))
     }
+    #[cfg(test)]
     pub(crate) fn anchor(&self, bounds: (f32, f32, f32)) -> (f32, f32) {
-        let area = self.card.parts(bounds, SWITCH_WIDTH).trailing;
+        let area = self
+            .card
+            .parts(bounds, crate::style::toggle_width())
+            .trailing;
         (area.right, (area.top + area.bottom) / 2.)
     }
     pub fn draw<P: Copy + PartialEq>(
@@ -201,13 +239,16 @@ impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
         bounds: (f32, f32, f32),
         labels: ToggleLabels<'_>,
     ) {
-        let parts = self.card.parts(bounds, SWITCH_WIDTH);
+        let parts = self.card.parts(bounds, crate::style::toggle_width());
         if input.needs_paint(parts.bounds) {
             self.card.paint(surface, parts, 0., false);
         }
         surface.toggle(
             input,
-            self.anchor(bounds),
+            (
+                parts.trailing.right,
+                (parts.trailing.top + parts.trailing.bottom) * 0.5,
+            ),
             self.action,
             self.checked,
             self.semantics(),
@@ -219,6 +260,7 @@ impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     /// Draw a card with an arbitrary trailing control. Returns the card bottom.
     /// Use the width of the complete control, including its padding.
+    #[cfg(test)]
     pub fn setting(
         &mut self,
         y: f32,
@@ -226,7 +268,21 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         width: f32,
         content: impl FnOnce(&mut Self, D2D_RECT_F),
     ) -> f32 {
-        let p = card.parts(self.card_bounds(y), width.max(0.));
+        self.setting_content(
+            y,
+            card,
+            Size::new(width, crate::style::control_height()),
+            content,
+        )
+    }
+    pub(crate) fn setting_content(
+        &mut self,
+        y: f32,
+        card: SettingsCard<'_>,
+        size: Size,
+        content: impl FnOnce(&mut Self, D2D_RECT_F),
+    ) -> f32 {
+        let p = card.layout(self.card_bounds(y), size, false);
         if self.input.needs_paint(p.bounds) {
             card.paint(self.surface(), p, 0., false);
         }
@@ -245,9 +301,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         action: A,
         expanded: Option<bool>,
     ) -> (f32, f32) {
-        let mut p = card.parts(self.card_bounds(y), 0.);
-        let button_width = CONTROL_HEIGHT.min((p.header.right - p.header.left).max(0.));
-        p.header.right -= button_width;
+        let p = card.layout(self.card_bounds(y), Size::default(), true);
+        let button_width = (p.bounds.right - PADDING - p.header.right).max(0.);
         let button = self.input.button_base(p.bounds, action, || {
             (
                 card.title.to_owned(),
@@ -263,7 +318,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             )
         });
         if button_width >= 16. {
-            let area = rect_f(p.header.right, y, button_width, card.height());
+            let area = rect_f(p.header.right, y, button_width, p.bounds.bottom - y);
             if expanded.is_some() {
                 let t = reveal;
                 for (glyph, alpha) in [("\u{E70D}", 1. - t), ("\u{E70E}", t)] {
