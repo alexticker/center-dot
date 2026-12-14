@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Requires a Windows desktop session and a built gallery example.
 param(
-    [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/examples/gallery.exe'),
+    [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/mica-gallery.exe'),
     [switch]$AllSamples,
     [switch]$PerformanceOnly,
     [Parameter(DontShow)][string]$TestDesktop
@@ -236,7 +236,7 @@ public static class GalleryProbe {
 }
 '@
 
-if ([GalleryProbe]::FindWindow('FluentUI.Window','Fluent UI Gallery') -ne 0) { throw 'Gallery is already open' }
+if ([GalleryProbe]::FindWindow('Mica.Window','Mica Gallery') -ne 0) { throw 'Gallery is already open' }
 # Give the child its own library, independent of the user's favorites and history.
 if ($TestDesktop) {
     # The observer owns this directory so it can clean up even on timeout.
@@ -254,7 +254,7 @@ if ($TestDesktop) {
 }
 try {
     $null = $process.WaitForInputIdle(5000)
-    $h=[GalleryProbe]::FindWindow('FluentUI.Window','Fluent UI Gallery')
+    $h=[GalleryProbe]::FindWindow('Mica.Window','Mica Gallery')
     [uint32]$owner=0
     $windowThread=[GalleryProbe]::GetWindowThreadProcessId($h,[ref]$owner)
     if($owner -ne $process.Id){throw 'Unexpected gallery window'}
@@ -361,7 +361,7 @@ try {
     $star.Toggle()
     Wait-Gallery 'Button added to favorites' { $star.Current.ToggleState -eq 'On' }
     (Get-ActionPattern 'Demo(Source)' 'ExpandCollapse').Expand()
-    if ((Get-ItemById 'Demo(Code)').Current.Name -notmatch 'View::button\(') {throw 'Rust sample missing'}
+    if ((Get-ItemById 'Demo(Code)').Current.Name -notmatch 'button\("Add"\)\.accent\(\)\.on_click\(') {throw 'Rust sample missing'}
     Assert-ButtonCount 2
     (Get-ActionPattern 'Back' 'Invoke').Invoke()
     Wait-Gallery 'restored search query after Back' { $query.Current.Value -eq 'button' }
@@ -407,7 +407,7 @@ try {
             (Get-ActionPattern $id 'Invoke').Invoke()
             Assert-CommandSample $name
             (Get-ActionPattern 'Demo(Source)' 'ExpandCollapse').Expand()
-            if ((Get-ItemById 'Demo(Code)').Current.Name -notlike 'fn example(*') {throw "Missing code for $name"}
+            if ((Get-ItemById 'Demo(Code)').Current.Name -notlike 'use mica_fluent::prelude::*fn example(*') {throw "Missing code for $name"}
             # WM_APPCOMMAND with APPCOMMAND_BROWSER_BACKWARD from a mouse.
             $null = [GalleryProbe]::PostMessage($h,0x0319,$h,0x80010000)
             Wait-Selected 'Page(All)'

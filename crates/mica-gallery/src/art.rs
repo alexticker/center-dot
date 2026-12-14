@@ -3,7 +3,7 @@
 mod render;
 
 use super::{Env, View};
-use fluent_ui::{
+use mica_fluent::{
     Surface,
     draw::{fill_rect, rect_f},
 };

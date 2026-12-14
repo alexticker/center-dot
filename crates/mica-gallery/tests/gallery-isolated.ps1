@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Keep the UIA driver and its Gallery window off the input desktop.
 param(
-    [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/examples/gallery.exe'),
+    [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/mica-gallery.exe'),
     [switch]$AllSamples,
     [switch]$PerformanceOnly,
     [switch]$NativeTests,
@@ -16,7 +16,7 @@ if ($WorkerDesktop) {
         [GalleryDesktop]::AssertPrivate($WorkerDesktop, 0)
         "UIA worker PID $PID verified on non-input desktop $WorkerDesktop" | Out-File -LiteralPath $report
         if ($NativeTests) {
-            $env:FLUENT_UI_NATIVE_REPORT = $report
+            $env:MICA_NATIVE_REPORT = $report
             $tests = [GalleryDesktop]::StartOnDesktop($WorkerDesktop, $Binary,
                 '--ignored', '--test-threads=1', 'platform::tests::', 'platform::uia::tests::native_window_', 'platform::window::native::tests::native_window_', 'draw::presenter::tests::native_window_')
             $peak = 0L

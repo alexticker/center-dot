@@ -1,6 +1,11 @@
 //! Theme, animation and notification controls.
 use super::{Action, Env, Gallery, View};
-use fluent_ui::{SettingsCard, ToggleLabels, window::Context};
+use mica_fluent::{
+    SettingsCard, ToggleLabels,
+    prelude::{IntoElement, column, settings_card},
+    widget,
+    window::Context,
+};
 
 const LABELS: ToggleLabels<'_> = ToggleLabels {
     on: "On",
@@ -38,7 +43,7 @@ impl Settings {
 
     fn cards(&self) -> View<'_> {
         use Action::*;
-        let choices = View::segments(
+        let choices = widget::segments(
             [
                 ("System", Theme(0)),
                 ("Light", Theme(1)),
@@ -52,36 +57,41 @@ impl Settings {
             ("Quiet hours", Quiet, self.quiet),
         ]
         .map(|(title, id, checked)| {
-            View::toggle_row(
+            widget::toggle_row(
                 SettingsCard::new("", title).compact().toggle(id, checked),
                 LABELS,
             )
         });
-        View::stack(
-            4.,
-            [
-                View::setting(SettingsCard::new("\u{E790}", "Appearance"), 218., choices),
-                View::toggle_row(
-                    SettingsCard::new("\u{E7C1}", "Motion")
-                        .description("Respect the Windows animation setting")
-                        .toggle(Animate, self.animate),
-                    LABELS,
-                ),
-                View::settings_expander(
-                    SettingsCard::new("\u{EA8F}", "Notifications")
-                        .description("Choose how you receive alerts"),
-                    Advanced,
-                    self.advanced,
-                    View::stack(1., notifications),
-                ),
-                View::setting_link(
+        column()
+            .gap(4.)
+            .child(
+                settings_card("Appearance")
+                    .icon("\u{E790}")
+                    .width(218.)
+                    .content(choices),
+            )
+            .child(widget::toggle_row(
+                SettingsCard::new("\u{E7C1}", "Motion")
+                    .description("Respect the Windows animation setting")
+                    .toggle(Animate, self.animate),
+                LABELS,
+            ))
+            .child(widget::settings_expander(
+                SettingsCard::new("\u{EA8F}", "Notifications")
+                    .description("Choose how you receive alerts"),
+                Advanced,
+                self.advanced,
+                column().gap(1.).children(notifications).into_element(),
+            ))
+            .child(
+                widget::setting_link(
                     SettingsCard::new("\u{E2B1}", "Choose a color")
                         .description("Open the color picker"),
                     GoPicker,
                 )
                 .inset([0., 8., 0., 0.]),
-            ],
-        )
+            )
+            .into_element()
     }
 
     pub(super) fn set_theme(&mut self, c: &mut Context<Gallery>, n: usize) {

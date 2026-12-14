@@ -1,0 +1,13 @@
+[package]
+name = "mica-gallery"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Mica Fluent controls gallery and performance probes"
+
+[dependencies]
+mica-fluent = { path = "../mica-fluent" }
+windows-core.workspace = true
+windows-numerics.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Direct2D", "Win32_Graphics_DirectWrite"] }

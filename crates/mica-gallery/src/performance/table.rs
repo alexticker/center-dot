@@ -4,10 +4,11 @@ use super::{
     Action, View,
     runner::{CASES, Case, Measurement},
 };
-use fluent_ui::{
+use mica_fluent::{
     draw::*,
     layout::{Track, row},
     uia::Kind,
+    widget,
 };
 use windows::Win32::Graphics::{
     Direct2D::Common::D2D_RECT_F as Rect, DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -188,8 +189,8 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
             };
             table.push(
                 View::overlay([
-                    View::caption(case.title(), 14., pal.text_primary).at(title),
-                    View::caption(note, 13., pal.text_secondary).at(Rect {
+                    widget::caption(case.title(), 14., pal.text_primary).at(title),
+                    widget::caption(note, 13., pal.text_secondary).at(Rect {
                         right: relative.right,
                         ..median
                     }),
@@ -272,7 +273,7 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
     ];
 
     table.extend(lines.into_iter().enumerate().map(|(i, text)| {
-        View::caption(text, 12., pal.text_secondary).at(rect_f(
+        widget::caption(text, 12., pal.text_secondary).at(rect_f(
             x,
             TOP + TABLE_HEIGHT + 8. + i as f32 * 20.,
             width,

@@ -1,6 +1,6 @@
 //! In-place source disclosure with accessible text and a Unicode clipboard action.
 use super::{Action::Demo, Command, Env, Kind, View};
-use fluent_ui::draw::*;
+use mica_fluent::{draw::*, prelude::button};
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE},
     Graphics::{
@@ -131,13 +131,10 @@ pub(super) fn show<'a>(
             fill_rounded_rect(s.rt, rect_f(x + 16., y + 38., 29., 3.), 1.5, s.pal.accent);
         })
         .at(rect_f(x + 1., y - 1., width - 2., TOOLS + 1.)),
-        View::named_button(
-            label,
-            Demo(Command::Copy),
-            false,
-            format!("{label} Rust source code"),
-        )
-        .at(rect_f(right - 100., y + 10., 84., 32.)),
+        button(label)
+            .name(format!("{label} Rust source code"))
+            .on_click(Demo(Command::Copy))
+            .at(rect_f(right - 100., y + 10., 84., 32.)),
         View::canvas(move |s, r| {
             if monospace(&s, code, r).is_err() {
                 for (i, line) in code.lines().enumerate() {
@@ -160,7 +157,7 @@ pub(super) fn show<'a>(
 }
 
 fn monospace(
-    ui: &fluent_ui::Surface<'_>,
+    ui: &mica_fluent::Surface<'_>,
     code: &str,
     bounds: D2D_RECT_F,
 ) -> windows_core::Result<()> {

@@ -1,6 +1,6 @@
 //! Components page. IDs are independent of list position within the viewport.
 mod view;
-use fluent_ui::{
+use mica_fluent::{
     collections::{GridViewport, ListViewport},
     feedback::Severity,
 };

@@ -1,8 +1,9 @@
 //! Color-picker state and host-owned hexadecimal input.
 use super::{Action, Env, Gallery, View};
-use fluent_ui::{
+use mica_fluent::{
     dialog::{Prompt, prompt_validated},
     picker::{Channel, ColorPicker, PickerActions, PickerColor, Spectrum},
+    widget,
     window::Context,
 };
 
@@ -30,7 +31,7 @@ impl Picker {
         self.card().inset([env.left, 64., env.padding, 20.])
     }
     fn card(&mut self) -> View<'_> {
-        View::color_picker(ColorPicker {
+        widget::color_picker(ColorPicker {
             color: self.color,
             hsv: self.hsv,
             spectrum: &mut self.spectrum,

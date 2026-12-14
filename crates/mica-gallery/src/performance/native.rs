@@ -4,7 +4,13 @@ use super::{
     Action, Gallery, Performance, View,
     runner::{CASES, DIPS, SAMPLES_PER_CASE, SCALES, WARMUP},
 };
-use fluent_ui::{draw::*, uia::Kind, window::Context};
+use mica_fluent::{
+    draw::*,
+    prelude::{button, checkbox},
+    uia::Kind,
+    widget,
+    window::Context,
+};
 use std::{collections::VecDeque, fmt::Write, path::PathBuf};
 
 pub(super) const HEIGHT: f32 = 384.;
@@ -223,21 +229,18 @@ impl WindowSamples {
         };
         let panel = rect_f(x, top + 44., width, HEIGHT - 44.);
         let mut controls = vec![
-            View::caption("Window diagnostics", 18., text).at(rect_f(x, top, width - 268., 32.)),
-            View::button("Inspector  F12", id(Tool::Inspector), false).at(rect_f(
-                env.right() - 256.,
-                top,
-                128.,
-                32.,
-            )),
-            View::button("Export CSV", id(Tool::Export), false).at(rect_f(
+            widget::caption("Window diagnostics", 18., text).at(rect_f(x, top, width - 268., 32.)),
+            button("Inspector  F12")
+                .on_click(id(Tool::Inspector))
+                .at(rect_f(env.right() - 256., top, 128., 32.)),
+            button("Export CSV").on_click(id(Tool::Export)).at(rect_f(
                 env.right() - 120.,
                 top,
                 120.,
                 32.,
             )),
             View::canvas(move |s, r| {
-                let key = fluent_ui::Key("bench.card", 0);
+                let key = mica_fluent::Key("bench.card", 0);
                 let mut version = 0u64;
                 for c in [s.pal.card_bg, s.pal.card_border] {
                     for channel in [c.r, c.g, c.b, c.a] {
@@ -249,8 +252,8 @@ impl WindowSamples {
                 });
             })
             .at(panel),
-            View::caption("Backend", 14., text).at(rect_f(x + 16., top + 56., 96., 32.)),
-            View::segments(
+            widget::caption("Backend", 14., text).at(rect_f(x + 16., top + 56., 96., 32.)),
+            widget::segments(
                 [
                     ("Auto", mode(PresentMode::Auto)),
                     ("DC", mode(PresentMode::Dc)),
@@ -259,18 +262,14 @@ impl WindowSamples {
                 mode(self.options.mode),
             )
             .at(rect_f(env.right() - 352., top + 56., 336., 32.)),
-            View::checkbox(
-                "Layer cache",
-                id(Tool::Layers),
-                self.options.layer_budget > 0,
-            )
-            .at(rect_f(x + 16., top + 98., 168., 32.)),
-            View::checkbox(
-                "Compositor animation",
-                id(Tool::Motion),
-                self.options.compose_motion,
-            )
-            .at(rect_f(x + 188., top + 98., width - 204., 32.)),
+            checkbox("Layer cache")
+                .checked(self.options.layer_budget > 0)
+                .on_change(id(Tool::Layers))
+                .at(rect_f(x + 16., top + 98., 168., 32.)),
+            checkbox("Compositor animation")
+                .checked(self.options.compose_motion)
+                .on_change(id(Tool::Motion))
+                .at(rect_f(x + 188., top + 98., width - 204., 32.)),
         ];
         let mut labels = vec![self.dc.label("DC"), self.composition.label("DXGI")];
         if let Some(f) = &last.latest {
@@ -305,7 +304,7 @@ impl WindowSamples {
         }
         for (i, label) in labels.into_iter().enumerate() {
             controls.push(
-                View::caption(
+                widget::caption(
                     label.clone(),
                     13.,
                     if i < 2 { text } else { pal.text_secondary },
@@ -325,7 +324,7 @@ impl WindowSamples {
             &self.status
         };
         controls.push(
-            View::caption(status.to_owned(), 12., pal.text_secondary)
+            widget::caption(status.to_owned(), 12., pal.text_secondary)
                 .passive(id(Tool::Report(7)), status, Kind::Label)
                 .at(rect_f(x + 16., top + 340., width - 32., 28.)),
         );

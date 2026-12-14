@@ -4,16 +4,17 @@ use super::{
     Command::{self, *},
     Demo, Env, Example, Kind, PERCENT, TOP, View,
 };
-use fluent_ui::{
+use mica_fluent::{
     CommandItem as Item, SettingsCard, ToggleLabels,
     collections::TreeItem,
     draw::{draw_fluent_icon, fill_rect, rect_f},
     feedback::{Badge, InfoBar, Progress, Severity},
     layout::Track,
     navigation::Tab,
-    number::Slider as RangeSlider,
     picker::Channel,
+    prelude::{IntoElement, bind, button, checkbox, column, slider, text, toggle_switch},
     reactive::Signal,
+    widget,
 };
 
 const LABELS: ToggleLabels<'static> = ToggleLabels {
@@ -27,8 +28,8 @@ fn result<'a>(env: &Env, height: f32, title: &'static str, value: &str) -> View<
     let top = TOP + (height - 44.) * 0.5;
     View::overlay([
         View::canvas(|s, r| fill_rect(s.rt, r, s.pal.card_border)).at(rect_f(x, TOP, 1., height)),
-        View::caption(title, 12., env.pal.text_secondary).at(rect_f(x + 20., top, 138., 18.)),
-        View::caption(value.to_owned(), 14., env.pal.text_primary)
+        widget::caption(title, 12., env.pal.text_secondary).at(rect_f(x + 20., top, 138., 18.)),
+        widget::caption(value.to_owned(), 14., env.pal.text_primary)
             .passive(Act(Result), format!("{title}: {value}"), Kind::Label)
             .at(rect_f(x + 20., top + 20., 138., 24.)),
     ])
@@ -38,8 +39,11 @@ fn buttons(clicks: Signal<u32>) -> View<'static> {
     let buttons = View::row(
         8.,
         [
-            (Track::fixed(104.), View::button("Add", Act(Add), true)),
-            (Track::fixed(104.), View::button("Reset", Act(Reset), false)),
+            (
+                Track::fixed(104.),
+                button("Add").accent().on_click(Act(Add)),
+            ),
+            (Track::fixed(104.), button("Reset").on_click(Act(Reset))),
         ],
     )
     .inset([0., 32., 0., 32.]);
@@ -50,23 +54,19 @@ fn buttons(clicks: Signal<u32>) -> View<'static> {
 
 fn checkboxes(parts: Signal<[bool; 2]>) -> View<'static> {
     let all = parts.clone();
-    let parent = View::observe(
-        "all",
-        move || {
+    let parent = checkbox("Select all")
+        .checked(bind("all", move || {
             let [a, b] = all.get();
             (a == b).then_some(a)
-        },
-        |checked| View::checkbox("Select all", Act(Toggle), checked),
-    )
-    .inset([0., 0., 10., 0.]);
+        }))
+        .on_change(Act(Toggle))
+        .inset([0., 0., 10., 0.]);
     let option = |i, name: &'static str| {
         let selected = parts.clone();
-        View::observe(
-            name,
-            move || selected.get()[i],
-            move |checked| View::checkbox(name, Act(Part(i)), checked),
-        )
-        .inset([24., 0., 0., 0.])
+        checkbox(name)
+            .checked(bind(name, move || selected.get()[i]))
+            .on_change(Act(Part(i)))
+            .inset([24., 0., 0., 0.])
     };
     let choices = View::column(
         0.,
@@ -97,25 +97,26 @@ fn with_summary(
     value: impl FnMut() -> String + 'static,
 ) -> View<'static> {
     let inset = (height - 44.) * 0.5;
-    let summary =
-        View::column(
-            2.,
-            [
-                (
-                    Track::fixed(18.),
-                    View::canvas(move |s, r| s.label(title, r, 12., s.pal.text_secondary)),
-                ),
-                (
-                    Track::fixed(24.),
-                    View::observe(title, value, move |label| {
-                        let name = format!("{title}: {label}");
-                        View::canvas(move |s, r| s.label(&label, r, 14., s.pal.text_primary))
-                            .passive(Act(Result), name, Kind::Label)
-                    }),
-                ),
-            ],
-        )
-        .inset([19., inset, 7., inset]);
+    let summary = View::column(
+        2.,
+        [
+            (
+                Track::fixed(18.),
+                View::canvas(move |s, r| s.label(title, r, 12., s.pal.text_secondary)),
+            ),
+            (
+                Track::fixed(24.),
+                View::observe(title, value, move |label| {
+                    let name = format!("{title}: {label}");
+                    text(label)
+                        .single_line()
+                        .into_element()
+                        .passive(Act(Result), name, Kind::Label)
+                }),
+            ),
+        ],
+    )
+    .inset([19., inset, 7., inset]);
     View::row(
         0.,
         [
@@ -142,20 +143,24 @@ impl Demo {
                 self.advanced.preview(env, kind)
             }
             ToggleButton => View::overlay([
-                View::stack(
-                    12.,
-                    [
-                        View::command_toggle(
+                column()
+                    .gap(12.)
+                    .child(
+                        widget::command_toggle(
                             Item::new("Pin", Act(Toggle))
                                 .icon("\u{E718}")
                                 .enabled(!self.dismissed),
                             self.checked,
                         )
                         .inset([0., 0., 68., 0.]),
-                        View::checkbox("Disable button", Act(Dismiss), self.dismissed),
-                    ],
-                )
-                .at(rect_f(x, TOP + 24., 188., 76.)),
+                    )
+                    .child(
+                        checkbox("Disable button")
+                            .checked(self.dismissed)
+                            .on_change(Act(Dismiss)),
+                    )
+                    .into_element()
+                    .at(rect_f(x, TOP + 24., 188., 76.)),
                 result(
                     env,
                     128.,
@@ -171,8 +176,11 @@ impl Demo {
                     Item::new("Relevance", Act(Choice(3))).enabled(false),
                 ];
                 View::overlay([
-                    View::drop_down_button(Item::new("Sort by", Act(Menu)).icon("\u{E8CB}"), items)
-                        .at(mini(144.)),
+                    widget::drop_down_button(
+                        Item::new("Sort by", Act(Menu)).icon("\u{E8CB}"),
+                        items,
+                    )
+                    .at(mini(144.)),
                     result(env, 96., "Sort by", items[self.selected].label),
                 ])
             }
@@ -185,7 +193,7 @@ impl Demo {
                 let label = ["Apply accent", "Apply success", "Apply warning"][self.selected];
                 let name = self.applied.map_or("None", |i| choices[i].label);
                 let mut children = vec![
-                    View::split_button(
+                    widget::split_button(
                         Item::new(label, Act(Add)).icon("\u{E790}"),
                         Item::new("Choose color", Act(Menu)),
                         choices,
@@ -231,7 +239,7 @@ impl Demo {
                     .map_or("None", |item| item.label);
                 let [new, open, save, print, share, details] = commands;
                 View::overlay([
-                    View::command_bar(
+                    widget::command_bar(
                         "File",
                         [new, open, save, print],
                         Item::new("More commands", Act(Menu)),
@@ -261,24 +269,23 @@ impl Demo {
             RadioButtons => {
                 let labels = ["Email", "Text message", "Push"];
                 View::overlay([
-                    View::stack(
-                        0.,
-                        labels.into_iter().enumerate().map(|(i, title)| {
-                            View::radio(title, Act(Choice(i)), self.selected == i)
-                        }),
-                    )
-                    .at(rect_f(x, TOP + 24., 196., 96.)),
+                    column()
+                        .children(labels.into_iter().enumerate().map(|(i, title)| {
+                            widget::radio(title, Act(Choice(i)), self.selected == i)
+                        }))
+                        .into_element()
+                        .at(rect_f(x, TOP + 24., 196., 96.)),
                     result(env, 144., "Delivery", labels[self.selected]),
                 ])
             }
             ToggleSwitch => View::overlay([
-                View::caption("Notifications", 14., text).at(mini(114.)),
-                View::toggle(Act(Toggle), ("Notifications", self.checked), LABELS).at(rect_f(
-                    x + 130.,
-                    TOP + 32.,
-                    82.,
-                    32.,
-                )),
+                widget::caption("Notifications", 14., text).at(mini(114.)),
+                toggle_switch()
+                    .name("Notifications")
+                    .labels(LABELS)
+                    .checked(self.checked)
+                    .on_change(Act(Toggle))
+                    .at(rect_f(x + 130., TOP + 32., 82., 32.)),
                 result(
                     env,
                     96.,
@@ -294,24 +301,23 @@ impl Demo {
                 ];
                 let size = [12., 16., 22.][self.selected];
                 View::overlay([
-                    View::combo_box("Text size", Act(Menu), sizes, selected).at(mini(164.)),
-                    View::caption("Sample", size, text)
+                    widget::combo_box("Text size", Act(Menu), sizes, selected).at(mini(164.)),
+                    widget::caption("Sample", size, text)
                         .passive(Act(Result), format!("Sample, {size}"), Kind::Label)
                         .at(rect_f(env.right() - 142., TOP + 28., 132., 40.)),
                 ])
             }
             Example::Slider => View::overlay([
-                View::slider(RangeSlider {
-                    name: "Volume",
-                    action: Act(Command::Slider),
-                    bounds: PERCENT,
-                    value: self.value,
-                })
-                .at(rect_f(x + 12., TOP + 38., w - 176., 20.)),
+                slider()
+                    .name("Volume")
+                    .range(PERCENT.0, PERCENT.1)
+                    .value(self.value)
+                    .on_change(Act(Command::Slider))
+                    .at(rect_f(x + 3., TOP + 29., w - 158., 38.)),
                 result(env, 96., "Volume", &format!("{}%", self.value)),
             ]),
             NumberBox => View::overlay([
-                View::number_box(fluent_ui::number::NumberBox {
+                widget::number_box(mica_fluent::number::NumberBox {
                     name: "Zoom",
                     action: Act(Field),
                     bounds: PERCENT,
@@ -323,7 +329,7 @@ impl Demo {
                 result(env, 96., "Zoom", &format!("{}%", self.value)),
             ]),
             RatingControl => View::overlay([
-                View::rating(
+                widget::rating(
                     "Rating",
                     self.selected + 1,
                     [0, 1, 2, 3, 4].map(|i| Act(Choice(i))),
@@ -332,7 +338,7 @@ impl Demo {
                 result(env, 96., "Rating", &format!("{} of 5", self.selected + 1)),
             ]),
             HyperlinkButton => {
-                let link = View::hyperlink(
+                let link = widget::hyperlink(
                     if self.checked {
                         "Hide details"
                     } else {
@@ -345,7 +351,7 @@ impl Demo {
                     let details = "Last updated yesterday";
                     View::overlay([
                         link,
-                        View::caption(details, 14., text)
+                        widget::caption(details, 14., text)
                             .passive(Act(Result), details, Kind::Label)
                             .at(rect_f(x + 144., TOP + 32., w - 144., 32.)),
                     ])
@@ -369,8 +375,8 @@ impl Demo {
                     "Four active members",
                 ][self.selected];
                 View::overlay([
-                    View::tab_strip(tabs, selected).at(rect_f(x, TOP + 22., w, 32.)),
-                    View::caption(label, 14., text)
+                    widget::tab_strip(tabs, selected).at(rect_f(x, TOP + 22., w, 32.)),
+                    widget::caption(label, 14., text)
                         .passive(Act(Result), label, Kind::Label)
                         .at(rect_f(x + 12., TOP + 68., w - 24., 32.)),
                 ])
@@ -381,11 +387,12 @@ impl Demo {
                     ("Photos", Act(Choice(1))),
                     ("Trips", Act(Choice(2))),
                 ];
-                let crumbs = View::breadcrumb(&PATH[..=self.selected], PATH[0]).at(mini(w - 116.));
+                let crumbs =
+                    widget::breadcrumb(&PATH[..=self.selected], PATH[0]).at(mini(w - 116.));
                 if self.selected < 2 {
                     View::overlay([
                         crumbs,
-                        View::button("Restore", Act(Choice(2)), false).at(rect_f(
+                        button("Restore").on_click(Act(Choice(2))).at(rect_f(
                             x + w - 102.,
                             TOP + 32.,
                             102.,
@@ -398,9 +405,9 @@ impl Demo {
             }
             Chip => View::overlay([
                 if self.dismissed {
-                    View::hyperlink("Restore filter", Act(Dismiss)).at(mini(140.))
+                    widget::hyperlink("Restore filter", Act(Dismiss)).at(mini(140.))
                 } else {
-                    View::chip(
+                    widget::chip(
                         Tab {
                             title: "Favorites",
                             id: Act(Toggle),
@@ -428,15 +435,18 @@ impl Demo {
                         draw_fluent_icon(s.rt, s.dw, "\u{E715}", r, 24., s.pal.text_primary)
                     })
                     .at(mini(40.)),
-                    View::info_badge("Unread", Act(Indicator), Badge::Count(self.count))
+                    widget::info_badge("Unread", Act(Indicator), Badge::Count(self.count))
                         .at(rect_f(x + 28., TOP + 26., 20., 20.)),
                     View::row(
                         8.,
                         [
-                            (Track::fixed(104.), View::button("Add one", Act(Add), true)),
+                            (
+                                Track::fixed(104.),
+                                button("Add one").accent().on_click(Act(Add)),
+                            ),
                             (
                                 Track::fixed(120.),
-                                View::button("Mark all read", Act(Reset), false),
+                                button("Mark all read").on_click(Act(Reset)),
                             ),
                         ],
                     )
@@ -452,7 +462,7 @@ impl Demo {
                     ("Month", Act(Choice(2))),
                 ];
                 View::overlay([
-                    View::segments(views, selected).at(mini(236.)),
+                    widget::segments(views, selected).at(mini(236.)),
                     result(env, 96., "Calendar view", views[self.selected].0),
                 ])
             }
@@ -467,7 +477,7 @@ impl Demo {
         for (i, folder) in FOLDERS.into_iter().enumerate() {
             if folder.to_lowercase().contains(&filter) {
                 rows.push(
-                    View::caption(folder, 14., env.pal.text_primary)
+                    widget::caption(folder, 14., env.pal.text_primary)
                         .passive(Act(Match(i)), folder, Kind::Label)
                         .sized(0., 32.),
                 );
@@ -476,17 +486,18 @@ impl Demo {
         let matches = format!("{} of {}", rows.len(), FOLDERS.len());
         if rows.is_empty() {
             rows.push(
-                View::caption("No matching folders", 14., env.pal.text_secondary).sized(0., 32.),
+                widget::caption("No matching folders", 14., env.pal.text_secondary).sized(0., 32.),
             );
         }
         View::overlay([
-            View::search_box(Act(Query), Act(ClearQuery), "Find a folder", &self.query).at(rect_f(
-                x,
-                TOP + 24.,
-                width,
-                32.,
+            widget::search_box(Act(Query), Act(ClearQuery), "Find a folder", &self.query)
+                .at(rect_f(x, TOP + 24., width, 32.)),
+            column().gap(2.).children(rows).into_element().at(rect_f(
+                x + 8.,
+                TOP + 70.,
+                width - 16.,
+                100.,
             )),
-            View::stack(2., rows).at(rect_f(x + 8., TOP + 70., width - 16., 100.)),
             result(env, 196., "Matches", &matches),
         ])
     }
@@ -498,29 +509,28 @@ impl Demo {
         let hex = format!("#{:06X}", self.color.argb() & 0xffffff);
         let hue = self.color.channel(Channel::Hue);
         View::overlay([
-            View::color_spectrum(Act(Color), "Color", self.color, &mut self.spectrum).at(rect_f(
+            widget::color_spectrum(Act(Color), "Color", self.color, &mut self.spectrum).at(rect_f(
                 x,
                 TOP + 24.,
                 w - 212.,
                 152.,
             )),
-            View::color_preview(self.color).at(rect_f(edge, TOP + 30., 44., 44.)),
-            View::caption(hex.clone(), 14., env.pal.text_primary)
+            widget::color_preview(self.color).at(rect_f(edge, TOP + 30., 44., 44.)),
+            widget::caption(hex.clone(), 14., env.pal.text_primary)
                 .passive(Act(Result), hex, Kind::Label)
                 .at(rect_f(edge + 56., TOP + 36., 134., 32.)),
-            View::caption(format!("Hue  {hue}°"), 14., env.pal.text_secondary).at(rect_f(
+            widget::caption(format!("Hue  {hue}°"), 14., env.pal.text_secondary).at(rect_f(
                 edge,
                 TOP + 96.,
                 184.,
                 28.,
             )),
-            View::slider(RangeSlider {
-                name: "Hue",
-                action: Act(Hue),
-                bounds: (0, 359),
-                value: hue,
-            })
-            .at(rect_f(edge + 12., TOP + 136., 166., 20.)),
+            slider()
+                .name("Hue")
+                .range(0, 359)
+                .value(hue)
+                .on_change(Act(Hue))
+                .at(rect_f(edge + 3., TOP + 127., 184., 38.)),
         ])
     }
 
@@ -528,7 +538,7 @@ impl Demo {
         let x = env.left + 24.;
         let w = env.card_width() - 48.;
         if kind == Example::GridView {
-            use fluent_ui::layout::{Grid, GridCell};
+            use mica_fluent::layout::{Grid, GridCell};
             let grid = Grid::new([Track::flex(1.); 3], [Track::fixed(88.); 2]).gap(8., 8.);
             let items = [
                 ("Documents", "\u{E8A5}"),
@@ -541,7 +551,7 @@ impl Demo {
             .into_iter()
             .enumerate()
             .map(|(i, (label, icon))| {
-                let tile = View::grid_tile(
+                let tile = widget::grid_tile(
                     label,
                     Act(Choice(i)),
                     i == self.selected,
@@ -575,12 +585,16 @@ impl Demo {
                         },
                     )
                 });
-            View::tree_view("library", "Library folders", rows)
+            widget::tree_view("library", "Library folders", rows)
         } else {
             let rows = labels.into_iter().enumerate().map(|(i, label)| {
-                View::list_row(label, Act(Choice(i)), i == self.selected).sized(0., 34.)
+                widget::list_row(label, Act(Choice(i)), i == self.selected).sized(0., 34.)
             });
-            View::stack(2., rows).at(rect_f(x, TOP + 23., w - 164., 106.))
+            column()
+                .gap(2.)
+                .children(rows)
+                .into_element()
+                .at(rect_f(x, TOP + 23., w - 164., 106.))
         };
         View::overlay([
             content,
@@ -604,14 +618,14 @@ impl Demo {
         let choices = std::array::from_fn::<_, 4, _>(|i| {
             (
                 Track::flex(1.),
-                View::radio(notices[i].0, Act(Choice(i)), i == self.selected),
+                widget::radio(notices[i].0, Act(Choice(i)), i == self.selected),
             )
         });
         let banner = if self.dismissed {
-            View::hyperlink("Show message", Act(Dismiss)).at(rect_f(x, TOP + 88., 138., 32.))
+            widget::hyperlink("Show message", Act(Dismiss)).at(rect_f(x, TOP + 88., 138., 32.))
         } else {
             let (title, severity, message) = notices[self.selected];
-            View::info_bar(InfoBar {
+            widget::info_bar(InfoBar {
                 id: Act(Indicator),
                 severity,
                 title,
@@ -638,7 +652,7 @@ impl Demo {
         };
         let (indicator, label, end) = if kind == Example::ProgressRing {
             (
-                View::progress_ring("Transfer", Act(Indicator), progress).at(rect_f(
+                widget::progress_ring("Transfer", Act(Indicator), progress).at(rect_f(
                     x,
                     TOP + 20.,
                     44.,
@@ -649,7 +663,7 @@ impl Demo {
             )
         } else {
             (
-                View::progress_bar("Transfer", Act(Indicator), progress).at(rect_f(
+                widget::progress_bar("Transfer", Act(Indicator), progress).at(rect_f(
                     x,
                     TOP + 32.,
                     w - 94.,
@@ -661,19 +675,20 @@ impl Demo {
         };
         let mut nodes = vec![
             indicator,
-            View::caption(status, 14., env.pal.text_primary).at(label),
-            View::checkbox("Indeterminate", Act(Busy), self.busy.is_some())
+            widget::caption(status, 14., env.pal.text_primary).at(label),
+            checkbox("Indeterminate")
+                .checked(self.busy.is_some())
+                .on_change(Act(Busy))
                 .at(rect_f(x, end, 156., 32.)),
         ];
         if self.busy.is_none() {
             nodes.push(
-                View::slider(RangeSlider {
-                    name: "Progress",
-                    action: Act(Command::Slider),
-                    bounds: PERCENT,
-                    value: self.value,
-                })
-                .at(rect_f(x + 184., end + 6., w - 196., 20.)),
+                slider()
+                    .name("Progress")
+                    .range(PERCENT.0, PERCENT.1)
+                    .value(self.value)
+                    .on_change(Act(Command::Slider))
+                    .at(rect_f(x + 175., end - 3., w - 178., 38.)),
             );
         }
         View::overlay(nodes)
@@ -682,7 +697,7 @@ impl Demo {
     fn settings<'a>(&self, env: &Env, kind: Example) -> View<'a> {
         let row = SettingsCard::new("\u{EA8F}", "Alerts");
         let contents = if kind == Example::SettingsCard {
-            View::toggle_row(
+            widget::toggle_row(
                 row.description("Show desktop notifications")
                     .toggle(Act(Toggle), self.checked),
                 LABELS,
@@ -692,14 +707,19 @@ impl Demo {
                 .into_iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    View::toggle_row(
+                    widget::toggle_row(
                         SettingsCard::new("", name)
                             .compact()
                             .toggle(Act(Part(i)), self.parts[i]),
                         LABELS,
                     )
                 });
-            View::settings_expander(row, Act(Expand), self.expanded, View::stack(1., rows))
+            widget::settings_expander(
+                row,
+                Act(Expand),
+                self.expanded,
+                column().gap(1.).children(rows).into_element(),
+            )
         };
         let width = env.card_width() - 48.;
         let height = contents.height_for(width);
@@ -709,7 +729,7 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fluent_ui::testing::TestApp;
+    use mica_fluent::testing::TestApp;
 
     #[test]
     fn checkbox_selection_updates_the_parent_and_count_without_relayout() {
@@ -743,6 +763,7 @@ mod tests {
         let nodes = app.semantics(|a| format!("{a:?}"));
         assert_eq!(nodes[0].kind(), &Kind::Mixed);
         assert_eq!(nodes[3].name(), "Selected: 1 of 2");
+        let controls = [0, 1, 2].map(|i| app.node_at(i).unwrap());
         assert_eq!(app.click(14., 38.), Some(Act(Toggle)));
         app.model.activate(Toggle);
         let nodes = app.semantics(|a| format!("{a:?}"));
@@ -753,6 +774,7 @@ mod tests {
         let nodes = app.semantics(|a| format!("{a:?}"));
         assert_eq!(nodes[0].kind(), &Kind::Mixed);
         assert_eq!(nodes[3].name(), "Selected: 1 of 2");
+        assert_eq!(controls, [0, 1, 2].map(|i| app.node_at(i).unwrap()));
         assert!(app.last_damage().area() < 446 * 144);
     }
 

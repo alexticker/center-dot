@@ -4,7 +4,7 @@ use super::{
     catalog::{self, FAMILIES},
     samples::SAMPLES,
 };
-use fluent_ui::{draw::*, rgb, search::SearchBox, uia::Kind};
+use mica_fluent::{draw::*, rgb, search::SearchBox, uia::Kind, widget};
 
 pub(super) const TOP: f32 = 48.;
 const PANE: f32 = 238.;
@@ -113,7 +113,7 @@ fn row<'a>(
     )
     .at(rect_f(5., y + 2., pane - 10., pitch - 4.));
     if selected {
-        let mark = View::navigation_indicator().at(rect_f(6., y + pitch / 2. - 8., 3., 16.));
+        let mark = widget::navigation_indicator().at(rect_f(6., y + pitch / 2. - 8., 3., 16.));
         View::overlay([item, mark])
     } else {
         item
@@ -176,10 +176,10 @@ pub(super) fn chrome<'a>(
         draw_fluent_icon(s.rt, s.dw, "\u{E943}", r, 13., fg);
     })
     .at(rect_f(96., 15., 18., 18.));
-    let title = View::caption("Fluent UI Gallery", 12., env.pal.text_primary)
-        .at(rect_f(126., 0., 108., TOP));
+    let title =
+        widget::caption("Mica Gallery", 12., env.pal.text_primary).at(rect_f(126., 0., 108., TOP));
     let (x, w) = search_bounds(env.width);
-    let search = View::search_box(
+    let search = widget::search_box(
         Action::Search,
         Action::ClearSearch,
         "Search controls and samples…",

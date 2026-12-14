@@ -1,7 +1,7 @@
 //! Non-interactive thumbnails. Only the containing card is a UIA and hit target.
 use super::super::samples::Example;
 use super::{Color, Rect};
-use fluent_ui::{Surface, draw::*, feedback::Progress, rgb};
+use mica_fluent::{Surface, draw::*, feedback::Progress, paint::*, rgb};
 use std::sync::LazyLock;
 
 // Keep the color spectrum small enough to share one cached upload at any scale.

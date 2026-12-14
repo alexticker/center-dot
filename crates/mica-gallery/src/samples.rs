@@ -6,13 +6,14 @@ mod source;
 
 use super::{Action, Env, View};
 pub(super) use catalog::Example;
-use fluent_ui::{
+use mica_fluent::{
     draw::*,
     number::NumberEdit,
     picker::{Channel, PickerColor, Spectrum},
     reactive::Signal,
     search::SearchBox,
     uia::Kind,
+    widget,
     window::Event,
 };
 use std::time::Instant;
@@ -141,7 +142,7 @@ impl Demo {
 
     fn body_height(&self, sample: &Sample) -> f32 {
         if sample.kind == Example::SettingsExpander && self.expanded {
-            sample.body + 2. * (fluent_ui::ROW + 1.)
+            sample.body + 2. * (mica_fluent::ROW + 1.)
         } else {
             sample.body
         }
@@ -152,7 +153,7 @@ impl Demo {
             .height_for(width)
     }
 
-    pub(super) fn apply_focus(&mut self, ctx: &mut fluent_ui::window::Context<super::Gallery>) {
+    pub(super) fn apply_focus(&mut self, ctx: &mut mica_fluent::window::Context<super::Gallery>) {
         if let Some(next) = self.next_focus.take() {
             ctx.input.focus_action(Action::Demo(next));
         }
@@ -171,7 +172,7 @@ impl Demo {
         let height = bottom - TOP + source::height(sample.code, self.opened);
         let source = source::show(env, bottom, sample.code, self.opened, self.copied);
         View::overlay([
-            View::caption(sample.description, 14., env.pal.text_primary)
+            widget::caption(sample.description, 14., env.pal.text_primary)
                 .passive(
                     Action::Demo(Command::Description),
                     sample.description,
@@ -500,7 +501,10 @@ mod tests {
         demo.select_page(i);
         let expanded = demo.height(i, 470.);
         demo.event(Event::Activate(Act(Expand)));
-        assert_eq!(expanded - demo.height(i, 470.), 2. * (fluent_ui::ROW + 1.));
+        assert_eq!(
+            expanded - demo.height(i, 470.),
+            2. * (mica_fluent::ROW + 1.)
+        );
     }
 
     #[test]
@@ -532,7 +536,7 @@ mod tests {
 
     #[test]
     fn inline_composition_is_transient_and_uses_the_focused_editor() {
-        use fluent_ui::primitives::Composition::{Cancel, Commit, Update};
+        use mica_fluent::primitives::Composition::{Cancel, Commit, Update};
         let mut demo = Demo::default();
         demo.select_page(page(Example::SearchBox));
         demo.event(Event::Activate(Act(Query)));

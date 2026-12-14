@@ -1,6 +1,6 @@
 //! History records a scroll position and the search that led to a sample.
 use super::{Action, Gallery, Page, shell};
-use fluent_ui::window::{Context, Event};
+use mica_fluent::window::{Context, Event};
 
 pub(super) struct Visit {
     page: Page,

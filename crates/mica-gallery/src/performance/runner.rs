@@ -4,9 +4,10 @@ use super::super::{
     Action, Gallery, Page,
     samples::{Command, SAMPLES},
 };
-use fluent_ui::{
+use mica_fluent::{
     Input,
     draw::{D2dCanvas, DamageSet, rect_f},
+    prelude::button,
     rgb,
     theme::ThemePalette,
     window::{Application, Event},
@@ -212,7 +213,10 @@ impl Fixture {
             target: Target::new(size)?,
             input,
             gallery,
-            palette: ThemePalette::standard(dark, rgb(if dark { 0x60cdff } else { 0x005fb8 })),
+            palette: mica_fluent::theme::standard(
+                dark,
+                rgb(if dark { 0x60cdff } else { 0x005fb8 }),
+            ),
             dpi: 96 * scale / 100,
             client,
             pending,
@@ -233,8 +237,8 @@ impl Fixture {
             dirty,
             |rt, dw, _, width, height| {
                 self.input.begin_offscreen_regions(false, self.dpi, dirty);
-                fluent_ui::Frame::new(
-                    fluent_ui::Surface {
+                mica_fluent::Frame::new(
+                    mica_fluent::Surface {
                         rt,
                         dw,
                         pal: &self.palette,
@@ -250,8 +254,11 @@ impl Fixture {
                     if let Some(value) = self.corners {
                         let [a, b] = corners();
                         View::overlay([
-                            View::button("Top", Action::Add, value).at(a),
-                            View::button("Bottom", Action::Clear, !value).at(b),
+                            button("Top").accent_if(value).on_click(Action::Add).at(a),
+                            button("Bottom")
+                                .accent_if(!value)
+                                .on_click(Action::Clear)
+                                .at(b),
                         ])
                     } else {
                         self.gallery.view(env)
@@ -346,7 +353,7 @@ impl Fixture {
     }
 }
 
-fn corners() -> [fluent_ui::element::Rect; 2] {
+fn corners() -> [mica_fluent::element::Rect; 2] {
     [
         rect_f(20., 20., 80., 32.),
         rect_f(DIPS.0 as f32 - 100., DIPS.1 as f32 - 52., 80., 32.),
@@ -382,7 +389,7 @@ mod tests {
         let folder =
             std::path::PathBuf::from(std::env::var_os("GALLERY_PREVIEWS").unwrap_or_else(|| {
                 std::env::temp_dir()
-                    .join("fluent-ui-previews")
+                    .join("mica-gallery-previews")
                     .into_os_string()
             }));
         std::fs::create_dir_all(&folder).unwrap();
@@ -443,7 +450,7 @@ mod tests {
 
     #[test]
     fn home_tabs_and_layout_choices_have_independent_arrow_navigation() {
-        use fluent_ui::Pointer;
+        use mica_fluent::Pointer;
         let mut f = Fixture::scene(Page::Home, (780, 518), 100, true).unwrap();
         f.input.focus_action(Action::Featured);
         assert_eq!(

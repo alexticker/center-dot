@@ -101,6 +101,7 @@ pub(super) struct Library {
 }
 impl Library {
     pub fn load() -> Self {
+        // Keep favorites and history from earlier Gallery builds.
         let path = std::env::var_os("LOCALAPPDATA")
             .map(|v| PathBuf::from(v).join("FluentUiGallery").join("library.txt"));
         let mut result = Self {

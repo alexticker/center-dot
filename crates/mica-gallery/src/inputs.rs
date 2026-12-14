@@ -1,11 +1,12 @@
 //! Input examples and the profile-name prompt.
 use super::{Action, Env, Gallery, View};
-use fluent_ui::{
-    SettingsCard,
+use mica_fluent::{
     dialog::{Prompt, prompt_validated},
-    draw::*,
+    draw::draw_fluent_card,
     layout::Track,
     number::{NumberBox, NumberEdit},
+    prelude::{IntoElement, Typography, button, column, settings_card, text},
+    widget,
     window::Context,
 };
 
@@ -42,18 +43,21 @@ impl Inputs {
         let buttons = View::row(
             6.,
             [
-                (Track::flex(1.), View::button("Add", Add, true)),
-                (Track::flex(1.), View::button("Reset", Clear, false)),
-                (Track::flex(1.), View::disabled_action("Disabled", Disabled)),
+                (Track::flex(1.), button("Add").accent().on_click(Add)),
+                (Track::flex(1.), button("Reset").on_click(Clear)),
+                (
+                    Track::flex(1.),
+                    button("Disabled").disabled().on_click(Disabled),
+                ),
             ],
         );
         let volume = View::overlay([
-            View::setting(
-                SettingsCard::new("\u{E767}", "Volume").compact(),
-                0.,
-                View::empty(),
-            ),
-            View::slider_number(
+            settings_card("Volume")
+                .icon("\u{E767}")
+                .compact()
+                .width(0.)
+                .content(View::empty()),
+            widget::slider_number(
                 Slider,
                 (0, 100),
                 NumberBox {
@@ -66,8 +70,8 @@ impl Inputs {
                 },
             ),
         ])
-        .sized(0., fluent_ui::ROW);
-        let language = View::combo_box(
+        .sized(0., mica_fluent::ROW);
+        let language = widget::combo_box(
             "Text sample",
             Language,
             [
@@ -78,73 +82,71 @@ impl Inputs {
             ],
             Sample(self.sample),
         );
-        View::stack(
-            4.,
-            [
-                View::described_setting(
-                    "\u{E7C9}",
-                    "Buttons",
-                    format!("{} clicks", self.count),
-                    250.,
-                    buttons,
-                ),
-                View::setting(
-                    SettingsCard::new("\u{E77B}", "Text input").description(&self.profile),
-                    96.,
-                    View::button("Edit name", Rename, false),
-                ),
-                volume.inset([0., 4., 0., 0.]),
-                View::setting(
-                    SettingsCard::new("\u{E8C1}", "Text sample").compact(),
-                    158.,
-                    language,
-                ),
-                View::section_title("Typography").inset([0., 8., 0., 0.]),
-                self.typography(),
-            ],
-        )
+        column()
+            .gap(4.)
+            .child(widget::described_setting(
+                "\u{E7C9}",
+                "Buttons",
+                format!("{} clicks", self.count),
+                250.,
+                buttons,
+            ))
+            .child(
+                settings_card("Text input")
+                    .icon("\u{E77B}")
+                    .description(&self.profile)
+                    .width(96.)
+                    .content(button("Edit name").on_click(Rename)),
+            )
+            .child(volume.inset([0., 4., 0., 0.]))
+            .child(
+                settings_card("Text sample")
+                    .icon("\u{E8C1}")
+                    .compact()
+                    .width(158.)
+                    .content(language),
+            )
+            .child(widget::section_title("Typography").inset([0., 8., 0., 0.]))
+            .child(self.typography())
+            .into_element()
     }
 
     fn typography(&self) -> View<'_> {
         let sample = [
-            "Fluent UI  ·  系统设置",
+            "Mica Fluent  ·  系统设置",
             "System settings",
             "系统设置",
             "システム設定",
         ][self.sample];
         let rows = [
-            ("Title", 28., WEIGHT_SEMIBOLD),
-            ("Subtitle", 20., WEIGHT_SEMIBOLD),
-            ("Body", 14., WEIGHT_NORMAL),
-            ("Caption", 12., WEIGHT_NORMAL),
+            ("Title", Typography::Title),
+            ("Subtitle", Typography::Subtitle),
+            ("Body", Typography::Body),
+            ("Caption", Typography::Caption),
         ]
-        .map(|(name, size, weight)| {
-            let text = |label: &'static str| {
-                View::canvas(move |s, r| {
-                    draw_text(
-                        s.rt,
-                        s.dw,
-                        label,
-                        r,
-                        size,
-                        weight,
-                        s.pal.text_primary,
-                        ALIGN_LEFT,
-                    );
-                })
-                .sized(0., 36.)
+        .map(|(name, style)| {
+            let line = |label: &'static str| {
+                text(label)
+                    .typography(style)
+                    .single_line()
+                    .into_element()
+                    .sized(0., 36.)
             };
             View::row(
                 6.,
                 [
-                    (Track::fixed(130.), text(name)),
-                    (Track::flex(1.), text(sample)),
+                    (Track::fixed(130.), line(name)),
+                    (Track::flex(1.), line(sample)),
                 ],
             )
         });
         View::overlay([
             View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
-            View::stack(4., rows).inset([18., 11., 11., 11.]),
+            column()
+                .gap(4.)
+                .children(rows)
+                .into_element()
+                .inset([18., 11., 11., 11.]),
         ])
         .sized(0., 178.)
     }
@@ -168,7 +170,7 @@ impl Inputs {
         self.edit.is_some()
     }
 
-    pub(super) fn compose(&mut self, event: &fluent_ui::primitives::text::Composition) -> bool {
+    pub(super) fn compose(&mut self, event: &mica_fluent::primitives::text::Composition) -> bool {
         let Some(edit) = &mut self.edit else {
             return false;
         };

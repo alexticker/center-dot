@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! Run with cargo run -p fluent-ui --example gallery
+//! Run with cargo run -p mica-gallery
 
 mod art;
 mod catalog;
@@ -18,7 +18,8 @@ use inputs::Inputs;
 use picker::Picker;
 use settings::Settings;
 
-use fluent_ui::{
+use mica_fluent::{
+    PageExt,
     draw::{fill_rounded_rect, rect_f},
     picker::Channel,
     search::SearchBox,
@@ -82,8 +83,8 @@ enum Action {
     // Debug output is the public UI Automation ID for this example.
     Extra(components::Command),
 }
-type View<'a> = fluent_ui::Element<'a, Action, Page>;
-type Env = fluent_ui::ViewContext<Action>;
+type View<'a> = mica_fluent::Element<'a, Action, Page>;
+type Env = mica_fluent::ViewContext<Action>;
 
 #[cfg(test)]
 fn test_context(width: f32) -> Env {
@@ -93,9 +94,9 @@ fn test_context(width: f32) -> Env {
         left: 0.,
         padding: 0.,
         scale: 1.,
-        pal: fluent_ui::theme::ThemePalette::standard(false, fluent_ui::rgb(0x005fb8)),
+        pal: mica_fluent::theme::standard(false, mica_fluent::rgb(0x005fb8)),
         focus: None,
-        runtime: fluent_ui::reactive::Runtime::new(),
+        runtime: mica_fluent::reactive::Runtime::new(),
         scroll: 0.,
     }
 }
@@ -214,12 +215,12 @@ impl Gallery {
 }
 
 impl Application for Gallery {
-    fn presented(&mut self, report: &fluent_ui::draw::FrameReport) {
+    fn presented(&mut self, report: &mica_fluent::draw::FrameReport) {
         self.performance.presented(report);
     }
     type Action = Action;
     type Page = Page;
-    const TITLE: &'static str = "Fluent UI Gallery";
+    const TITLE: &'static str = "Mica Gallery";
     const INSPECTOR: bool = true;
 
     const MIN_SIZE: (i32, i32) = (780, 518);
@@ -270,7 +271,7 @@ impl Application for Gallery {
         })
     }
 
-    fn editing(&self, input: &fluent_ui::Input<Action, Page>) -> bool {
+    fn editing(&self, input: &mica_fluent::Input<Action, Page>) -> bool {
         input.focus == Some(Action::Search)
             || self.inputs.editing()
             || (matches!(self.page, Page::Details(_)) && self.demo.editing())

@@ -6,7 +6,7 @@ use super::{
     samples::SAMPLES,
     shell::icon_button,
 };
-use fluent_ui::{Surface, draw::*, rgb, uia::Kind};
+use mica_fluent::{Surface, draw::*, prelude::button, rgb, uia::Kind, widget};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
 pub(super) fn background(ui: &Env) -> Color {
@@ -108,7 +108,7 @@ impl Gallery {
     fn directory_layout(&self, width: f32) -> Directory {
         Directory::new(width, self.page == Page::Home, self.list_mode)
     }
-    pub(super) fn reveal_result(&self, c: &mut fluent_ui::window::Context<Self>, index: usize) {
+    pub(super) fn reveal_result(&self, c: &mut mica_fluent::window::Context<Self>, index: usize) {
         let grid = self.directory_layout(self.layout(c.width).content(c.width));
         let r = grid.rect(0., index);
         let bottom = (r.bottom + 12. - (c.height - super::shell::TOP)).max(0.);
@@ -137,17 +137,19 @@ impl Gallery {
             View::canvas(move |s, r| {
                 label(
                     s,
-                    "Fluent UI Gallery",
+                    "Mica Gallery",
                     r,
                     if compact { 29. } else { 34. },
                     s.pal.text_primary,
                 )
             })
             .at(rect_f(x, 26., 330., 50.)),
-            View::caption(subtitle, 14., p.text_secondary).at(rect_f(x, 78., 360., 24.)),
-            View::button("Browse all controls", Action::Link(Page::All), true)
+            widget::caption(subtitle, 14., p.text_secondary).at(rect_f(x, 78., 360., 24.)),
+            button("Browse all controls")
+                .accent()
+                .on_click(Action::Link(Page::All))
                 .at(rect_f(x, 123., 150., 34.)),
-            View::selector_bar(
+            widget::selector_bar(
                 "Library",
                 [
                     ("Featured", Action::Featured),
@@ -223,17 +225,19 @@ impl Gallery {
                 } else {
                     format!("{n} controls")
                 };
-                children.push(View::caption(count, 13., env.pal.text_secondary).at(rect_f(
-                    env.left + width + 16.,
-                    24.,
-                    100.,
-                    30.,
-                )));
+                children.push(
+                    widget::caption(count, 13., env.pal.text_secondary).at(rect_f(
+                        env.left + width + 16.,
+                        24.,
+                        100.,
+                        30.,
+                    )),
+                );
             }
         }
         let list = self.list_mode;
         children.push(
-            View::icon_selector(
+            widget::icon_selector(
                 "View",
                 [
                     ("Grid view", "\u{ECA5}", Action::ListMode(false)),
@@ -264,12 +268,14 @@ impl Gallery {
                 })
                 .at(rect_f(env.left, grid.top + 12., env.card_width(), 40.)),
             );
-            children.push(View::centered(hint, 14., env.pal.text_secondary).at(rect_f(
-                env.left,
-                grid.top + 56.,
-                env.card_width(),
-                30.,
-            )));
+            children.push(
+                widget::centered(hint, 14., env.pal.text_secondary).at(rect_f(
+                    env.left,
+                    grid.top + 56.,
+                    env.card_width(),
+                    30.,
+                )),
+            );
         }
         for (position, &index) in self.results.iter().enumerate() {
             let sample = &SAMPLES[index];

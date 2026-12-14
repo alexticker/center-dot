@@ -1,12 +1,14 @@
 //! Selection, feedback and collection demos.
 use super::{Collection, Command, Components, ITEM_COUNT, LIST_TOP, NOTICES, PITCH, grid_view};
 use crate::{Action::Extra, Env, View};
-use fluent_ui::{
+use mica_fluent::{
     collections::TreeItem,
     draw::{draw_fluent_card, draw_fluent_icon, rect_f},
     feedback::{Badge, InfoBar, Progress},
     layout::Track,
     navigation::Tab,
+    prelude::{IntoElement, button, checkbox, column, text},
+    widget,
 };
 
 const TITLES: [&str; 3] = ["Workspace", "Documents", "Photos"];
@@ -21,17 +23,14 @@ fn card<'a>(body: View<'a>, height: f32) -> View<'a> {
 
 impl Components {
     pub(crate) fn show(&self, env: &Env, scroll: f32) -> View<'_> {
-        let panels = View::stack(
-            0.,
-            [
-                self.selection(),
-                View::section_title("Status").inset([0., 8., 0., 2.]),
-                self.status(env),
-                View::section_title("Collections").inset([0., 10., 0., 4.]),
-                self.collections(env),
-                self.tree(env).inset([0., 16., 0., 0.]),
-            ],
-        );
+        let panels = column()
+            .child(self.selection())
+            .child(widget::section_title("Status").inset([0., 8., 0., 2.]))
+            .child(self.status())
+            .child(widget::section_title("Collections").inset([0., 10., 0., 4.]))
+            .child(self.collections(env))
+            .child(self.tree(env).inset([0., 16., 0., 0.]))
+            .into_element();
         View::overlay([
             panels.at(rect_f(env.left, 64., env.card_width(), LIST_TOP - 64.)),
             self.items(env, scroll),
@@ -46,28 +45,34 @@ impl Components {
             [
                 (
                     Track::flex(1.),
-                    View::checkbox("Select all", Extra(Command::All), all),
+                    checkbox("Select all")
+                        .checked(all)
+                        .on_change(Extra(Command::All)),
                 ),
                 (
                     Track::flex(1.),
-                    View::checkbox("Documents", Extra(Command::Part(0)), self.parts[0]),
+                    checkbox("Documents")
+                        .checked(self.parts[0])
+                        .on_change(Extra(Command::Part(0))),
                 ),
                 (
                     Track::flex(1.),
-                    View::checkbox("Photos", Extra(Command::Part(1)), self.parts[1]),
+                    checkbox("Photos")
+                        .checked(self.parts[1])
+                        .on_change(Extra(Command::Part(1))),
                 ),
             ],
         );
         card(choices.inset([16., 10., 16., 10.]), 52.)
     }
 
-    fn status(&self, env: &Env) -> View<'_> {
+    fn status(&self) -> View<'_> {
         let severities = View::row(
             0.,
             std::array::from_fn::<_, { NOTICES.len() }, _>(|index| {
                 (
                     Track::flex(1.),
-                    View::radio(
+                    widget::radio(
                         NOTICES[index].0,
                         Extra(Command::Severity(index)),
                         index == self.severity,
@@ -77,10 +82,10 @@ impl Components {
         )
         .selection_group(false);
         let notice = if self.dismissed {
-            View::hyperlink("Show message", Extra(Command::Restore)).inset([0., 6., 0., 30.])
+            widget::hyperlink("Show message", Extra(Command::Restore)).inset([0., 6., 0., 30.])
         } else {
             let (title, severity, message) = NOTICES[self.severity];
-            View::info_bar(InfoBar {
+            widget::info_bar(InfoBar {
                 id: Extra(Command::Notice),
                 title,
                 severity,
@@ -95,41 +100,45 @@ impl Components {
                 format!("{}%", self.progress),
             ),
         };
-        let indicator = View::stack(
-            4.,
-            [
-                View::caption(caption, 14., env.pal.text_primary),
-                View::progress_bar("Progress", Extra(Command::Bar), progress),
-            ],
-        );
+        let indicator = column()
+            .gap(4.)
+            .child(text(caption).single_line())
+            .child(widget::progress_bar(
+                "Progress",
+                Extra(Command::Bar),
+                progress,
+            ))
+            .into_element();
         let controls = View::row(
             16.,
             [
                 (
                     Track::fixed(36.),
-                    View::progress_ring("Ring", Extra(Command::Ring), progress)
+                    widget::progress_ring("Ring", Extra(Command::Ring), progress)
                         .inset([0., 2., 0., 2.]),
                 ),
                 (Track::flex(1.), indicator),
                 (
                     Track::fixed(96.),
-                    View::checkbox("Busy", Extra(Command::Busy), self.busy.is_some())
+                    checkbox("Busy")
+                        .checked(self.busy.is_some())
+                        .on_change(Extra(Command::Busy))
                         .inset([0., 4., 0., 4.]),
                 ),
                 (
                     Track::fixed(80.),
-                    View::button("+10%", Extra(Command::Next), false).inset([0., 4., 0., 4.]),
+                    button("+10%")
+                        .on_click(Extra(Command::Next))
+                        .inset([0., 4., 0., 4.]),
                 ),
             ],
         );
-        View::stack(
-            8.,
-            [
-                card(severities.inset([16., 10., 16., 10.]), 52.),
-                notice,
-                card(controls.inset([16., 16., 16., 16.]), 72.).inset([0., 4., 0., 0.]),
-            ],
-        )
+        column()
+            .gap(8.)
+            .child(card(severities.inset([16., 10., 16., 10.]), 52.))
+            .child(notice)
+            .child(card(controls.inset([16., 16., 16., 16.]), 72.).inset([0., 4., 0., 0.]))
+            .into_element()
     }
 
     fn collections(&self, env: &Env) -> View<'_> {
@@ -143,7 +152,7 @@ impl Components {
             path.push((TITLES[self.folder], Extra(Command::Crumb(self.folder))));
         }
         let tag = if let Some(active) = self.chip {
-            View::chip(
+            widget::chip(
                 Tab {
                     title: "Favorites",
                     id: Extra(Command::Chip),
@@ -153,7 +162,7 @@ impl Components {
             )
             .inset([2., 1., 4., 1.])
         } else {
-            View::hyperlink("Restore tag", Extra(Command::Chip))
+            widget::hyperlink("Restore tag", Extra(Command::Chip))
         };
         let choices = [1, 2, 3, 4, 5].map(|i| Extra(Command::Rate(i)));
         let rating = View::row(
@@ -163,22 +172,20 @@ impl Components {
                 (Track::flex(1.), View::empty()),
                 (
                     Track::fixed(160.),
-                    View::rating("Rating", self.rating, choices),
+                    widget::rating("Rating", self.rating, choices),
                 ),
                 (
                     Track::fixed(42.),
-                    View::caption(format!("{} / 5", self.rating), 14., env.pal.text_secondary),
+                    widget::caption(format!("{} / 5", self.rating), 14., env.pal.text_secondary),
                 ),
             ],
         );
-        let content = View::stack(
-            6.,
-            [
-                View::tab_strip(tabs, Extra(Command::Tab(self.folder))),
-                View::breadcrumb(path, ("Home", Extra(Command::Overflow))),
-                rating.inset([0., 7., 0., 0.]),
-            ],
-        );
+        let content = column()
+            .gap(6.)
+            .child(widget::tab_strip(tabs, Extra(Command::Tab(self.folder))))
+            .child(widget::breadcrumb(path, ("Home", Extra(Command::Overflow))))
+            .child(rating.inset([0., 7., 0., 0.]))
+            .into_element();
         card(content.inset([12., 12., 12., 12.]), 144.)
     }
 
@@ -202,7 +209,7 @@ impl Components {
                     },
                 )
             });
-        let grid_link = View::hyperlink(
+        let grid_link = widget::hyperlink(
             if self.collection == Collection::Grid {
                 "Hide grid"
             } else {
@@ -211,7 +218,7 @@ impl Components {
             Extra(Command::OpenGrid),
         )
         .at(rect_f(x + 206., 708., 100., 32.));
-        let list_link = View::hyperlink(
+        let list_link = widget::hyperlink(
             if self.collection == Collection::List {
                 "Hide virtual list"
             } else {
@@ -228,15 +235,15 @@ impl Components {
         };
         card(
             View::overlay([
-                View::tree_view("workspace", "Workspace folders", rows),
+                widget::tree_view("workspace", "Workspace folders", rows),
                 View::overlay(links),
-                View::info_badge(
+                widget::info_badge(
                     "Items",
                     Extra(Command::Count),
                     Badge::Count(ITEM_COUNT as u32),
                 )
                 .at(rect_f(x + 167., 714., 20., 20.)),
-                View::caption(
+                widget::caption(
                     format!("Selected item {}", self.selected + 1),
                     14.,
                     env.pal.text_secondary,
@@ -252,8 +259,8 @@ impl Components {
         let w = env.card_width();
         let selected = self.selected;
         match self.collection {
-            Collection::Grid => View::virtual_grid(grid_view(x, w), scroll, move |index| {
-                View::grid_tile(
+            Collection::Grid => widget::virtual_grid(grid_view(x, w), scroll, move |index| {
+                widget::grid_tile(
                     format!("Item {:04}", index + 1),
                     Extra(Command::Tile(index)),
                     index == selected,
@@ -263,8 +270,8 @@ impl Components {
                     },
                 )
             }),
-            Collection::List => View::virtual_list(ITEM_COUNT, PITCH, scroll, move |index| {
-                View::list_row(
+            Collection::List => widget::virtual_list(ITEM_COUNT, PITCH, scroll, move |index| {
+                widget::list_row(
                     format!("Item {:04}", index + 1),
                     Extra(Command::Row(index)),
                     selected == index,
