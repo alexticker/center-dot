@@ -31,6 +31,7 @@ pub(super) fn during<T, R>(slot: &Cell<T>, value: T, f: impl FnOnce() -> R) -> R
 
 #[derive(Default)]
 pub(super) struct Source {
+    pub(super) unobserved: std::cell::OnceCell<Box<dyn Fn()>>,
     pub(super) version: Cell<u64>,
     producer: RefCell<Weak<Job>>,
     pub(super) observers: RefCell<BTreeMap<u64, Weak<Job>>>,
@@ -66,7 +67,14 @@ impl Job {
     fn unlink(&self) {
         for (src, _) in self.inputs.borrow_mut().drain(..) {
             if let Some(src) = src.upgrade() {
-                src.observers.borrow_mut().remove(&self.id);
+                let empty = {
+                    let mut observers = src.observers.borrow_mut();
+                    observers.remove(&self.id);
+                    observers.is_empty()
+                };
+                if empty && let Some(remove) = src.unobserved.get() {
+                    remove();
+                }
             }
         }
     }
@@ -136,6 +144,16 @@ impl Runtime {
                 during(&self.0.observer, job, f)
             })
         })
+    }
+
+    pub(super) fn tracking(&self) -> bool {
+        if ACTIVE.get() != Rc::as_ptr(&self.0) {
+            return false;
+        }
+        let observer = self.0.observer.take();
+        let tracking = observer.as_ref().is_some_and(|job| !job.stopped.get());
+        self.0.observer.set(observer);
+        tracking
     }
 
     pub(super) fn track(&self, src: &Rc<Source>) {

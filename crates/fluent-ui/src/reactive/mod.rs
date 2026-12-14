@@ -16,6 +16,10 @@
 //! ```
 
 mod graph;
+mod selector;
+pub use selector::{Selector, SetSelector};
+mod task;
+pub use task::{Cancellation, Task};
 #[cfg(test)]
 mod tests;
 
