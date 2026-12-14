@@ -5,6 +5,7 @@
 //! See [rendering::Retained] for independently updatable custom controls.
 
 pub mod accessibility;
+pub mod animation;
 pub mod draw;
 pub mod element;
 pub mod input;
@@ -34,6 +35,7 @@ pub use style::theme;
 pub mod prelude {
     pub use crate::{
         Context, Element, Key, Slot, Slots, Template, ViewContext,
+        animation::{Direction, Easing, Keyframes, Spring, Transition},
         builders::*,
         input::{
             EventResponse, Modifiers, PointerDevice, PointerEvent, PointerKind, RoutedEvent,
