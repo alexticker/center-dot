@@ -5,6 +5,45 @@ use crate::{
 };
 
 #[test]
+fn updates_beyond_the_client_do_not_lose_accessibility_or_repaint_visible_rows() {
+    let mut app = TestApp::with_model(
+        180.,
+        120.,
+        None,
+        |model, env| {
+            let count = model.get_or_insert_with(|| env.runtime.signal(0));
+            Element::<u32>::stack(
+                0.,
+                (0..1000).map(|id| {
+                    let count = count.clone();
+                    Element::button_text(Key("row", id.into()), id, false, move || {
+                        if id == 999 {
+                            count.get().to_string()
+                        } else {
+                            id.to_string()
+                        }
+                    })
+                }),
+            )
+        },
+        |_, _| false,
+    );
+    let before = app.snapshot(|n| n.to_string());
+    for n in 1..100 {
+        app.model.as_ref().unwrap().set(n);
+    }
+    assert!(app.refresh());
+    let after = app.snapshot(|n| n.to_string());
+    assert_eq!(app.stats().projected, 1);
+    assert_eq!(after.nodes[999].name(), "99");
+    assert_eq!(after.pixels, before.pixels);
+    assert_eq!(after.changes_since(&before).properties, ["999"]);
+    app.runtime()
+        .invalidate(crate::draw::rect_f(-200., -200., 20., 20.));
+    assert!(!app.refresh());
+}
+
+#[test]
 fn changing_one_row_does_not_scan_rebuild_or_remeasure_its_siblings() {
     let mut costs = Vec::new();
     for rows in [100, 1000] {

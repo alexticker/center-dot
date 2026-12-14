@@ -16,6 +16,24 @@ impl<A, P> Input<A, P> {
 
     pub(crate) fn track_region(&self, region: &PaintRegion, area: Rect, scale: f32) {
         let damage = self.mapped_damage(area, scale);
+        // A completely off-client rectangle does not schedule WM_PAINT.
+        // UIA still needs a successful frame before publishing its new value.
+        // Wake with the smallest valid region and replay its background.
+        if let Some((width, height)) = self.client_pixels
+            && let Damage::Area(r) = damage
+            && (r.left >= width || r.top >= height || r.bottom <= 0 || r.right <= 0)
+        {
+            region.set(if self.accessible {
+                Damage::Area(RECT {
+                    right: 1,
+                    bottom: 1,
+                    ..Default::default()
+                })
+            } else {
+                Damage::Empty
+            });
+            return;
+        }
         // A clipped control may still need to publish a new UIA value.
         region.set(if self.accessible && damage == Damage::Empty {
             Damage::Full

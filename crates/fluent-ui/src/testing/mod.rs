@@ -153,8 +153,13 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static> T
             return false;
         };
         let size = self.pixels();
-        self.passes += 1;
         self.last = damage.clipped(size);
+        // Explicit paint requests can miss the client completely. Bound
+        // accessibility updates have already supplied a visible wake region.
+        if size.0 > 0 && size.1 > 0 && self.last.rects().is_empty() {
+            return false;
+        }
+        self.passes += 1;
         if size.0 == 0 || size.1 == 0 {
             self.input.begin_pass(true);
             self.input.end_pass();

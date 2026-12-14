@@ -175,6 +175,7 @@ struct Subscription {
     value: Option<Value>,
     region: PaintRegion,
     sink: Option<(Weak<Queue>, usize)>,
+    queued: bool,
     paragraph: Option<(f32, f32, f32)>,
     button_width: Option<(f32, f32)>,
 }
@@ -194,10 +195,12 @@ impl Subscription {
                 self.region.set(Damage::Full);
             }
         }
-        if let Some((queue, i)) = &self.sink
+        if !self.queued
+            && let Some((queue, i)) = &self.sink
             && let Some(queue) = queue.upgrade()
         {
             queue.borrow_mut().push(*i);
+            self.queued = true;
         }
         self.value = Some(value);
     }
@@ -347,10 +350,12 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
     }
     let mut changed = column.changes.take();
     changed.sort_unstable();
-    changed.dedup();
     for &index in &changed {
         let row = &mut column.rows[index];
-        (row.command.label, row.command.kind) = row.value.borrow().value.clone().unwrap();
+        let mut sub = row.value.borrow_mut();
+        sub.queued = false;
+        (row.command.label, row.command.kind) = sub.value.clone().unwrap();
+        drop(sub);
         ui.input.patch_target = Some(index);
         row.projection = row.command.project(ui.input).unwrap();
         ui.input.patch_target = None;

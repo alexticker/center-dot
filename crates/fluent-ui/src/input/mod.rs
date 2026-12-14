@@ -105,6 +105,7 @@ pub struct WindowRuntime<A, P = ()> {
     text_caret: Option<Rect>,
     scale: f32,
     pub(crate) paint_clip: Option<crate::damage::DamageSet>,
+    pub(crate) client_pixels: Option<(i32, i32)>,
     animation: crate::damage::Damage,
     dependencies: std::collections::HashMap<Key, crate::damage::Damage>,
     pub(crate) native_capture: Option<crate::platform::NativeCapture>,
@@ -154,6 +155,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             text_caret: None,
             scale: 1.,
             paint_clip: None,
+            client_pixels: None,
             animation: Default::default(),
             dependencies: Default::default(),
             native_capture: None,
@@ -248,6 +250,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 
     pub fn begin_pass(&mut self, accessible: bool) {
+        self.client_pixels = None;
+        self.patch_target = None;
         self.column = None;
         self.changed = None;
         self.stats = Default::default();

@@ -319,6 +319,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             .motion
             .start_frame(self.input.clock.unwrap_or_else(std::time::Instant::now));
         let area = rect_f(0., 0., self.width, self.height);
+        self.input.client_pixels = Some((
+            (self.width * self.scale).round() as i32,
+            (self.height * self.scale).round() as i32,
+        ));
         layout::during_presentation(|| match root {
             Element {
                 content: Content::Column(rows, gap),
