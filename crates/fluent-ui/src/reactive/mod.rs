@@ -23,7 +23,7 @@ pub use task::{Cancellation, Task};
 #[cfg(test)]
 mod tests;
 
-use graph::{Job, Jobs, Source};
+use graph::{Job, Jobs, Output, Source};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::VecDeque,
@@ -40,6 +40,7 @@ struct Scheduler {
     observer: Cell<Option<Rc<Job>>>,
     deferred: Cell<bool>,
     queue: RefCell<VecDeque<Weak<Job>>>,
+    selectors: RefCell<Vec<Weak<Job>>>,
     waker: RefCell<Option<Waker>>,
     // None outside delivery. A nested request extends the pending region.
     pending_wake: Cell<Option<Damage>>,
@@ -191,11 +192,11 @@ pub struct Memo<T>(Signal<Option<T>>);
 
 impl<T: Clone> Memo<T> {
     pub fn get(&self) -> T {
-        self.0.runtime.refresh_source(&self.0.source);
+        self.0.runtime.pull_memo(&self.0.source);
         self.0.get().expect("memo not initialized")
     }
     pub fn peek(&self) -> T {
-        self.0.runtime.refresh_source(&self.0.source);
+        self.0.runtime.pull_memo(&self.0.source);
         self.0.peek().expect("memo not initialized")
     }
 }
@@ -230,7 +231,7 @@ impl Scope {
     /// Panicking callbacks are disconnected before unwinding to the caller.
     pub fn effect(&self, mut f: impl FnMut() + 'static) -> Effect {
         self.start(
-            None,
+            Output::Effect,
             Box::new(move || {
                 f();
                 true
@@ -248,7 +249,7 @@ impl Scope {
         let rt = self.runtime.clone();
         let mut last = None;
         self.start(
-            None,
+            Output::Effect,
             Box::new(move || {
                 let value = read();
                 if last.as_ref() == Some(&value) {
@@ -270,7 +271,7 @@ impl Scope {
         let slot = self.runtime.signal(None);
         let output = slot.clone();
         self.start(
-            Some(&slot.source),
+            Output::Memo(Rc::downgrade(&slot.source)),
             Box::new(move || {
                 // Readers were marked when the upstream signal changed.
                 output.replace(Some(read()))

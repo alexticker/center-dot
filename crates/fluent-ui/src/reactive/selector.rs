@@ -103,7 +103,7 @@ impl Scope {
         let mut previous = source.value.borrow().clone();
         // This job forwards invalidations only. Subscribers supply the damage.
         self.start(
-            None,
+            super::Output::Selector,
             Box::new(move || {
                 source.runtime.track(&source.source);
                 let now = source.value.borrow().clone();
@@ -124,6 +124,60 @@ impl Scope {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn pulling_a_memo_in_a_batch_refreshes_only_changed_members_without_running_effects() {
+        let rt = Runtime::new();
+        let scope = rt.scope();
+        let current = rt.signal(1);
+        let selected = scope.selector(current.clone());
+        let runs = Rc::new(Cell::new(0));
+        let fixed = scope.memo({
+            let selected = selected.clone();
+            let runs = runs.clone();
+            move || {
+                runs.set(runs.get() + 1);
+                selected.is(3)
+            }
+        });
+        let first = scope.memo(move || selected.is(1));
+        let derived = scope.memo(move || !first.get());
+        let log = Rc::new(RefCell::new(vec![]));
+        scope.effect({
+            let log = log.clone();
+            let derived = derived.clone();
+            move || log.borrow_mut().push(derived.get())
+        });
+        rt.batch(|| {
+            current.set(2);
+            assert!(derived.get());
+            assert!(!fixed.peek());
+            assert_eq!(runs.get(), 1);
+            assert_eq!(&*log.borrow(), &[false]);
+        });
+        assert_eq!(&*log.borrow(), &[false, true]);
+    }
+
+    #[test]
+    fn nested_batch_peek_observes_set_additions_and_removals_before_effect_delivery() {
+        let rt = Runtime::new();
+        let scope = rt.scope();
+        let current = rt.signal(HashSet::from([1, 2]));
+        let selected = scope.set_selector(current.clone());
+        let pair = scope.memo(move || (selected.contains(1), selected.contains(3)));
+        rt.batch(|| {
+            current.set(HashSet::from([2, 3]));
+            assert_eq!(pair.peek(), (false, true));
+            rt.batch(|| {
+                current.update(|set| {
+                    set.insert(1);
+                });
+                assert_eq!(pair.get(), (true, true));
+            });
+            current.set(HashSet::new());
+        });
+        assert_eq!(pair.get(), (false, false));
+    }
 
     #[test]
     fn only_changed_keys_run_and_disposed_rows_leave_no_entries() {

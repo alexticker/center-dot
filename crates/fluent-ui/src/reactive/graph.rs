@@ -41,11 +41,17 @@ pub(super) struct Source {
 type Callback = Box<dyn FnMut() -> bool>;
 pub(super) type Jobs = RefCell<BTreeMap<u64, Rc<Job>>>;
 
+pub(super) enum Output {
+    Effect,
+    Selector,
+    Memo(Weak<Source>),
+}
+
 pub(super) struct Job {
     id: u64,
     owner: Weak<Jobs>,
     callback: Cell<Option<Callback>>,
-    output: Option<Weak<Source>>,
+    output: Output,
     region: std::cell::OnceCell<PaintRegion>,
     inputs: RefCell<Vec<(Weak<Source>, u64)>>,
     pending: Cell<bool>,
@@ -109,7 +115,7 @@ impl Job {
 }
 
 impl Scope {
-    pub(super) fn start(&self, output: Option<&Rc<Source>>, callback: Callback) -> Effect {
+    pub(super) fn start(&self, output: Output, callback: Callback) -> Effect {
         assert!(!self.disposed.get(), "scope already disposed");
         let rt = &self.runtime;
         let id = rt.0.next.get();
@@ -119,7 +125,7 @@ impl Scope {
             id,
             owner: Rc::downgrade(jobs),
             callback: Cell::new(Some(callback)),
-            output: output.map(Rc::downgrade),
+            output,
             region: Default::default(),
             inputs: RefCell::default(),
             pending: Cell::default(),
@@ -128,7 +134,9 @@ impl Scope {
             stopped: Cell::default(),
         });
         let weak = Rc::downgrade(&job);
-        if let Some(source) = output {
+        if let Output::Memo(output) = &job.output
+            && let Some(source) = output.upgrade()
+        {
             source.producer.replace(weak.clone());
         }
         jobs.borrow_mut().insert(id, job.clone());
@@ -184,12 +192,16 @@ impl Runtime {
             if job.pending.replace(true) {
                 continue;
             }
-            if let Some(output) = &job.output {
-                if let Some(output) = output.upgrade() {
-                    self.mark(&output);
+            match &job.output {
+                Output::Memo(output) => {
+                    if let Some(output) = output.upgrade() {
+                        self.mark(&output);
+                    }
                 }
-            } else {
-                self.0.queue.borrow_mut().push_back(weak.clone());
+                // Forward key changes ahead of ordinary consumers. Repeated
+                // writes still coalesce until a memo read or the outer flush.
+                Output::Selector => self.0.selectors.borrow_mut().push(weak.clone()),
+                Output::Effect => self.0.queue.borrow_mut().push_back(weak.clone()),
             }
         }
     }
@@ -199,7 +211,28 @@ impl Runtime {
         self.flush();
     }
 
-    pub(super) fn refresh_source(&self, src: &Source) {
+    fn refresh_selectors(&self) {
+        loop {
+            let Some(weak) = self.0.selectors.borrow_mut().pop() else {
+                break;
+            };
+            if let Some(job) = weak.upgrade() {
+                self.refresh(&job);
+            }
+        }
+    }
+
+    pub(super) fn pull_memo(&self, src: &Source) {
+        // Key membership has many possible outputs. A deferred selector
+        // must mark those outputs before a memo can know whether it is stale.
+        // Leave effects and host invalidation queued until the batch ends.
+        if self.0.deferred.get() {
+            self.refresh_selectors();
+        }
+        self.refresh_source(src);
+    }
+
+    fn refresh_source(&self, src: &Source) {
         let producer = src.producer.borrow().upgrade();
         if let Some(job) = producer {
             assert!(!job.running.get(), "circular memo");
@@ -240,7 +273,10 @@ impl Runtime {
     }
 
     pub(super) fn flush(&self) {
-        if self.0.deferred.get() || self.0.queue.borrow().is_empty() || std::thread::panicking() {
+        if self.0.deferred.get()
+            || (self.0.queue.borrow().is_empty() && self.0.selectors.borrow().is_empty())
+            || std::thread::panicking()
+        {
             return;
         }
         let turn = self.0.turn.get().wrapping_add(1);
@@ -248,6 +284,7 @@ impl Runtime {
         let damage = during(&self.0.deferred, true, || {
             let mut damage = Damage::Empty;
             loop {
+                self.refresh_selectors();
                 let next = self.0.queue.borrow_mut().pop_front();
                 let Some(weak) = next else {
                     break;
