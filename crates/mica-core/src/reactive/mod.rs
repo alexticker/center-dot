@@ -91,6 +91,7 @@ impl Runtime {
             runtime: self.clone(),
             jobs: OnceCell::default(),
             cleanups: RefCell::default(),
+            mounts: RefCell::default(),
             disposed: Cell::default(),
         }
     }
@@ -239,10 +240,24 @@ pub struct Scope {
     // Static components do not need to allocate a subscription table.
     jobs: OnceCell<Rc<Jobs>>,
     cleanups: RefCell<Vec<Box<dyn FnOnce()>>>,
+    mounts: RefCell<Vec<Box<dyn FnOnce()>>>,
     disposed: Cell<bool>,
 }
 
 impl Scope {
+    /// Register during a component factory. Invoked once, after its first
+    /// presentation commits. Standalone measurement never invokes this hook.
+    pub fn on_mount(&self, callback: impl FnOnce() + 'static) {
+        if !self.disposed.get() {
+            let context = crate::Context::current();
+            self.mounts
+                .borrow_mut()
+                .push(Box::new(move || context.run(callback)));
+        }
+    }
+    pub(crate) fn take_mounts(&self) -> Vec<Box<dyn FnOnce()>> {
+        self.mounts.take()
+    }
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
@@ -304,7 +319,10 @@ impl Scope {
         if self.disposed.get() {
             self.runtime.untrack(f);
         } else {
-            self.cleanups.borrow_mut().push(Box::new(f));
+            let context = crate::Context::current();
+            self.cleanups
+                .borrow_mut()
+                .push(Box::new(move || context.run(f)));
         }
     }
 
@@ -314,6 +332,7 @@ impl Scope {
             return;
         }
         let cleanups = self.cleanups.take();
+        drop(self.mounts.take());
         self.runtime.untrack(|| {
             self.runtime.batch(|| {
                 if let Some(jobs) = self.jobs.get() {

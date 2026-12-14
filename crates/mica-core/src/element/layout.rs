@@ -12,6 +12,9 @@ pub(super) enum Pass {
 thread_local! {
     static PRESENTING: Cell<bool> = const {Cell::new(false)};
 }
+pub(super) fn presenting() -> bool {
+    PRESENTING.get()
+}
 pub(crate) fn during_presentation(f: impl FnOnce()) {
     struct Guard(bool);
     impl Drop for Guard {
@@ -106,7 +109,7 @@ where
     F: for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>),
 {
     fn layout(&self, limits: Constraints, pass: Pass) -> (Size, Vec<Rect>) {
-        if !PRESENTING.get() {
+        if !presenting() {
             return (self.arrange)(limits, &self.children);
         }
         let revision = crate::draw::text_revision();

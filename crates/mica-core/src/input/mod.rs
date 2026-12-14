@@ -278,7 +278,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         debug_assert!(self.viewports.is_empty() && self.parent.is_none() && self.region.is_none());
         // Child cleanup can write signals. Notify only after every retiring
         // scope has been disconnected, including its now-absent parent.
-        self.graph.batch(|| self.tree.finish());
+        self.graph.batch(|| {
+            self.tree.finish();
+            for commit in self.frame.commits.drain(..) {
+                commit();
+            }
+        });
         self.retain_layers();
         self.reconcile_scroll_drag();
         if let Some(id) = self.focus_id {

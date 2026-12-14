@@ -20,6 +20,7 @@ pub(crate) struct FrameState<A> {
     pub(crate) patch_target: Option<usize>,
     pub(crate) stats: FrameStats,
     pub(crate) clock: Option<std::time::Instant>,
+    pub(crate) commits: Vec<Box<dyn FnOnce()>>,
 }
 impl<A> Default for FrameState<A> {
     fn default() -> Self {
@@ -31,6 +32,7 @@ impl<A> Default for FrameState<A> {
             patch_target: None,
             stats: FrameStats::default(),
             clock: None,
+            commits: Vec::new(),
         }
     }
 }
@@ -122,7 +124,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
             && !self.input.inspector_enabled()
             && self.input.top_layer().is_none())
         .then(|| Scene::new(self));
-        crate::element::during_presentation(|| root.present(self, area));
+        root.present(self, area);
         self.finish(fixed);
         Scene::commit(self);
     }
@@ -174,8 +176,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
             if scene::update(self, fixed, scroll) {
                 return;
             }
-            let root = view(self.context(scroll));
-            self.present(root, fixed);
+            crate::element::during_presentation(|| {
+                let root = view(self.context(scroll));
+                self.present(root, fixed);
+            });
         });
         work.finish(&mut self.input.frame.stats);
     }

@@ -114,6 +114,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         state: Box<Mount<T>>,
     ) {
         self.parent = previous;
+        self.frame.commits.extend(state._scope.take_mounts());
         self.tree.put_state(id, state);
     }
     /// The native and windowless hosts use the same component lifetimes.

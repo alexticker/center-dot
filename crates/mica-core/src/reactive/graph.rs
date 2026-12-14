@@ -51,6 +51,7 @@ pub(super) struct Job {
     id: u64,
     owner: Weak<Jobs>,
     callback: Cell<Option<Callback>>,
+    context: crate::Context,
     output: Output,
     region: std::cell::OnceCell<PaintRegion>,
     inputs: RefCell<Vec<(Weak<Source>, u64)>>,
@@ -125,6 +126,7 @@ impl Scope {
             id,
             owner: Rc::downgrade(jobs),
             callback: Cell::new(Some(callback)),
+            context: crate::Context::current(),
             output,
             region: Default::default(),
             inputs: RefCell::default(),
@@ -263,7 +265,9 @@ impl Runtime {
         job.unlink();
         job.running.set(true);
         let _guard = CancelUnfinished(job);
-        let delivered = self.observe(Some(job.clone()), &mut call);
+        let delivered = job
+            .context
+            .run(|| self.observe(Some(job.clone()), &mut call));
         job.running.set(false);
         if job.stopped.get() {
             return false;

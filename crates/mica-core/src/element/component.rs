@@ -42,11 +42,19 @@ where
             Prepared::new(mount, move |state| Some(build(&mut state.value)))
         })
     }
-    // Standalone measurement (outside a host) has no previous tree.
+    // A speculative build would consume the FnOnce factory and prevent
+    // the real parent from supplying its previous mount.
     fn child<R>(&self, read: impl FnOnce(&Element<'_, A, P>) -> R) -> R {
         self.prepared
             .get()
-            .unwrap_or_else(|| self.resolve(None, &Runtime::new()))
+            .unwrap_or_else(|| {
+                assert!(
+                    !super::layout::presenting(),
+                    "component {:?} needs its parent before measurement or section lookup; use a layout panel or call Element::prepare(ui) in a custom host",
+                    self.key
+                );
+                self.resolve(None, &Runtime::new())
+            })
             .with_child(|child| read(child.as_ref().unwrap()))
     }
 }
@@ -61,6 +69,12 @@ where
         super::layout::Paint::Children
     }
     fn prepare(&self, input: &mut WindowRuntime<A, P>, parent: Parent) {
+        // Reject an offline probe before claiming or removing any live state.
+        assert!(
+            self.prepared.get().is_none(),
+            "component {:?} was measured outside its host; use a fresh declaration or call Element::prepare(ui) before measuring",
+            self.key
+        );
         let parent = parent.child(input, Identity::Component(self.key, TypeId::of::<T>()));
         let previous = parent.take(input);
         self.resolve(previous, input.reactive())
@@ -99,6 +113,14 @@ impl<'a, A: Copy + PartialEq + 'static, P: Copy + PartialEq + 'static> Element<'
     /// Create state once per parent, key and state type. Each declaration
     /// builds one child shared by measurement, section lookup and painting.
     /// Its contents may borrow the component's state until frame commit.
+    ///
+    /// Return the component to a layout panel for automatic measurement.
+    /// In a custom host, call [Self::prepare] before measuring the component
+    /// or looking up a descendant. Before preparation, measuring a component
+    /// while declaring a view panics because its parent is not yet known.
+    /// Offline measurements use temporary state and cannot subsequently be
+    /// mounted. Explicit sizes and lookup of the component's own key do not
+    /// need access to its child.
     pub fn component<T: 'static>(
         key: impl Into<Key>,
         create: impl FnOnce(&Scope) -> T + 'a,
@@ -114,3 +136,6 @@ impl<'a, A: Copy + PartialEq + 'static, P: Copy + PartialEq + 'static> Element<'
         )
     }
 }
+
+#[cfg(test)]
+mod tests;

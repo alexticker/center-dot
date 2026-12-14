@@ -4,6 +4,10 @@
 
 pub mod builders;
 mod component;
+mod context;
+mod template;
+pub use context::Context;
+pub use template::{Slot, Slots, Template};
 pub mod custom;
 mod layout;
 pub(crate) use layout::during_presentation;

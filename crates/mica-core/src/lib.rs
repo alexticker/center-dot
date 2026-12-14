@@ -19,7 +19,7 @@ pub mod testing;
 pub mod text;
 
 pub use builders::IntoElement;
-pub use element::{Element, ItemsRepeater, builders};
+pub use element::{Context, Element, ItemsRepeater, Slot, Slots, Template, builders};
 pub use input::{Hit, Pointer};
 pub use platform::{color_dialog, dialog, ime, popup, uia, window};
 pub use rendering::damage;
@@ -33,7 +33,7 @@ pub use style::theme;
 /// Common imports for layout and reactive components.
 pub mod prelude {
     pub use crate::{
-        Element, Key, ViewContext,
+        Context, Element, Key, Slot, Slots, Template, ViewContext,
         builders::*,
         layout::{Align, Justify, Track},
         reactive::{Runtime, Signal},
