@@ -33,15 +33,28 @@ impl From<&'static str> for Key {
     }
 }
 
+/// Static target identity must be available even without UI Automation.
+/// Exclude mutable values (e.g. a slider's range) and lazy descriptions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputRole {
+    Passive,
+    Button,
+    Toggle,
+    Slider,
+    Plane,
+    Trigger,
+    Editor,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Identity<A> {
-    // Legacy paint calls match by parent, command and occurrence. Explicit
-    // identities are independent of their associated commands.
-    Legacy(A, bool),
+    // Implicit targets match by parent, interaction role, command and
+    // occurrence. Retained targets supply their own concrete type instead.
+    Control(A, InputRole),
     // Repeated semantic containers supplied by the controls themselves.
     Group(Key),
     // A retained command slot. It carries no public automation key.
-    Leaf(std::any::TypeId),
+    Leaf(TypeId),
     Named(Key),
     Region(Key),
     // A change of state type replaces the entire mounted subtree.
@@ -52,7 +65,7 @@ impl<A> Identity<A> {
     fn explicit_key(&self) -> Option<Key> {
         match self {
             Self::Named(key) | Self::Region(key) | Self::Component(key, _) => Some(*key),
-            Self::Legacy(..) | Self::Group(_) | Self::Leaf(_) => None,
+            Self::Control(..) | Self::Group(_) | Self::Leaf(_) => None,
         }
     }
 }

@@ -108,7 +108,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for Ui<'_, A
         } = field;
         let value = value.to_string();
         let text = edit.map_or(value.as_str(), |e| e.text());
-        let (over, _) = self.input.register(r, action, || {
+        let (over, _) = self.input.register_editor(r, action, || {
             (name.to_owned(), Kind::Edit(lo, hi, text.to_owned()))
         });
         // A draft owns the focus treatment only on its actual focus node.

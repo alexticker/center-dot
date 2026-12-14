@@ -4,6 +4,7 @@ use crate::{
     accessibility::Kind,
     input::{Drag, fraction},
     motion::Track,
+    runtime::{Identity, InputRole},
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
@@ -12,6 +13,11 @@ pub struct ButtonState {
     pub node: NodeId,
     pub hover: f32,
     pub pressed: bool,
+}
+impl ButtonState {
+    pub(super) fn feedback(self) -> (f32, bool) {
+        (self.hover, self.pressed)
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub struct ToggleState {
@@ -27,21 +33,20 @@ pub struct SliderState {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
-    fn interaction(
+    pub(super) fn interaction(
         &mut self,
         area: Rect,
         action: A,
         drag: Drag,
         describe: impl FnOnce() -> (String, Kind),
     ) -> ButtonState {
-        let index = self.cursor();
-        let (hover, pressed) = self.register_control(area, action, drag, describe);
-        let node = self.node_at(index).expect("just registered");
-        ButtonState {
-            node,
-            hover,
-            pressed,
-        }
+        self.add(
+            Identity::Control(action, drag.role()),
+            area,
+            action,
+            Some(drag),
+            |_| describe(),
+        )
     }
 
     /// Wrap calls in a keyed scope for reorderable controls sharing a command.
@@ -62,7 +67,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         checked: bool,
         describe: impl FnOnce() -> (String, Kind),
     ) -> ToggleState {
-        let button = self.button_base(area, action, describe);
+        let button = self.add(
+            Identity::Control(action, InputRole::Toggle),
+            area,
+            action,
+            Some(Drag::Click),
+            |_| describe(),
+        );
         self.toggle_state(button, action, checked)
     }
 

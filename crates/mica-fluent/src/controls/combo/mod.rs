@@ -550,13 +550,28 @@ mod tests {
         assert!(input.active_trigger().is_none());
         assert!(input.focused_node().is_none());
         assert!(input.activate_control(1));
+        let trigger = input.active_trigger().unwrap();
         input.begin_pass(false);
         input.keyed("b", |input| {
             input.register(Default::default(), 1, || unreachable!());
         });
-        // A keyed slot may persist while its control stops being a combo.
+        // A new button cannot inherit the old combo's layer or restored focus.
+        assert_ne!(input.node_at(0), Some(trigger));
+        input.end_pass();
+        assert!(!input.tree().contains(trigger));
+        assert!(input.focused_node().is_none());
+        assert!(input.top_layer().is_none());
+
+        // Keeping the trigger but dropping its behavior also retires the layer.
+        project(&mut input, &["b"]);
+        assert!(input.activate_control(1));
+        input.begin_pass(false);
+        input.keyed("b", |input| {
+            input.register_node(Default::default(), 1, |_| unreachable!());
+        });
         assert_eq!(input.node_at(0), input.active_trigger());
         input.end_pass();
+        assert_eq!(input.focused_node(), input.node_at(0));
         assert!(input.active_trigger().is_none());
         assert!(!input.alt_key(40));
         assert!(input.top_layer().is_none());

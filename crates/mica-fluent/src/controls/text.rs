@@ -68,7 +68,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, 
         if show_icon && !state.text().is_empty() {
             field.right -= 32.;
         }
-        let (hover, _) = self.input.register(field, id, || {
+        let (hover, _) = self.input.register_editor(field, id, || {
             (
                 placeholder.to_owned(),
                 match kind {

@@ -9,6 +9,12 @@ pub enum Phase {
     Up,
 }
 impl<A: Copy + PartialEq> Control<A> {
+    pub(super) fn continues(&self, held: Self) -> bool {
+        self.id == held.id
+            && self.hit.action == held.hit.action
+            && self.drag.role() == held.drag.role()
+    }
+
     fn drag(self, x: f32, y: f32) -> Pointer<A> {
         match self.drag {
             Drag::Slider(a, b, _, geometry) => {

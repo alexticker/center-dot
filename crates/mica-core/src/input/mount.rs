@@ -36,26 +36,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         drag: Option<Drag>,
         describe: impl FnOnce() -> (String, Kind),
     ) -> ButtonState {
-        let index = self.cursor();
-        let (hover, pressed) = self.add(Some(Identity::Leaf(leaf)), area, action, drag, |_| {
-            describe()
-        });
-        let node = self.node_at(index).expect("just registered");
-        // Disabling a button keeps its accessibility identity, but enabling
-        // it again must not revive an old focus or hover.
-        if drag.is_none() {
-            if self.focus_id == Some(node) {
-                self.clear_focus();
-            }
-            if self.hover_id == Some(node) {
-                self.mouse_leave();
-            }
-        }
-        ButtonState {
-            node,
-            hover,
-            pressed,
-        }
+        self.add(Identity::Leaf(leaf), area, action, drag, |_| describe())
     }
 
     fn begin_mount<T: 'static>(

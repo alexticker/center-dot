@@ -90,6 +90,57 @@ fn pointer_capture_ends_on_removal_or_rebinding() {
 }
 
 #[test]
+fn switching_a_retained_controls_gesture_cancels_the_old_press() {
+    use std::any::TypeId;
+
+    let mut input = Input::<u8>::default();
+    let project = |input: &mut Input<u8>, drag| {
+        input.begin_pass(false);
+        let state = input.register_leaf(
+            TypeId::of::<u8>(),
+            rect_f(0., 0., 80., 32.),
+            1,
+            Some(drag),
+            || unreachable!(),
+        );
+        input.end_pass();
+        state
+    };
+    let original = project(&mut input, Drag::Plane);
+    let point = (40., 16.);
+    assert_eq!(
+        input.pointer(Phase::Down, point, None, |_| false),
+        Pointer::Point(1, 0.5, 0.5)
+    );
+    assert!(project(&mut input, Drag::Plane).pressed);
+    let next = project(&mut input, Drag::Click);
+    assert_eq!(next.node, original.node);
+    assert!(!next.pressed);
+    assert!(!input.captured());
+    assert_eq!(
+        input.pointer(Phase::Up, point, None, |_| false),
+        Pointer::Idle
+    );
+}
+
+#[test]
+fn a_command_cannot_inherit_an_editors_keyboard_focus_even_without_uia() {
+    let mut input = Input::<u8>::default();
+    let area = rect_f(0., 0., 120., 32.);
+    input.begin_pass(false);
+    input.register_editor(area, 1, || unreachable!());
+    input.end_pass();
+    let editor = input.node_at(0).unwrap();
+    assert!(input.focus_node(editor));
+    input.begin_pass(false);
+    input.register(area, 1, || unreachable!());
+    input.end_pass();
+    assert!(!input.tree().contains(editor));
+    assert_eq!(input.focus, None);
+    assert_eq!(input.navigate(13, false), Navigation::Pass);
+}
+
+#[test]
 fn retained_scopes_follow_parents_and_drop_child_subscriptions_first() {
     let mut input = Input::<u8>::default();
     let signal = input.reactive().signal(0);

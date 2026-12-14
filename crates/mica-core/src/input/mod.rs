@@ -14,9 +14,9 @@ mod tests;
 use crate::platform::wake::WindowWake;
 use crate::{
     reactive,
-    runtime::{Identity, Key, NodeId, Tree},
+    runtime::{Identity, InputRole, Key, NodeId, Tree},
 };
-use geometry::Viewport;
+pub(crate) use geometry::Viewport;
 type Rect = D2D_RECT_F;
 mod pointer;
 pub use keyboard::Navigation;
@@ -59,6 +59,15 @@ pub enum Drag {
     Click,
     Slider(i32, i32, i32, SliderGeometry),
     Plane,
+}
+impl Drag {
+    fn role(self) -> InputRole {
+        match self {
+            Self::Click => InputRole::Button,
+            Self::Slider(..) => InputRole::Slider,
+            Self::Plane => InputRole::Plane,
+        }
+    }
 }
 #[derive(Clone, Copy)]
 struct Control<A> {
@@ -301,10 +310,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             self.mouse_leave();
         }
         if let Some(held) = self.down {
-            // Use the latest bounds throughout a resize or scroll. If the
-            // binding changed during capture, neither action should fire.
+            // Keep the new bounds and range, never transfer a gesture to
+            // a different binding or input mode on the same retained node.
             if let Some(c) = self.active_control(held.id)
-                && c.hit.action == held.hit.action
+                && c.continues(held)
             {
                 self.down = Some(*c);
             } else {
@@ -491,12 +500,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         describe: impl FnOnce() -> (String, Kind),
     ) -> (f32, bool) {
         self.add(
-            Some(Identity::Named(key.into())),
+            Identity::Named(key.into()),
             area,
             action,
             Some(Drag::Click),
             |_| describe(),
         )
+        .feedback()
     }
     /// Set visual bounds when the most recently registered control paints
     /// beyond its hit target. Input and accessibility keep the original bounds.
@@ -508,7 +518,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 
     pub fn passive(&mut self, area: Rect, action: A, describe: impl FnOnce() -> (String, Kind)) {
-        self.add(None, area, action, None, |_| describe());
+        self.add(
+            Identity::Control(action, InputRole::Passive),
+            area,
+            action,
+            None,
+            |_| describe(),
+        );
     }
     pub fn register_control(
         &mut self,
@@ -517,7 +533,24 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         drag: Drag,
         describe: impl FnOnce() -> (String, Kind),
     ) -> (f32, bool) {
-        self.add(None, area, action, Some(drag), |_| describe())
+        self.interaction(area, action, drag, describe).feedback()
+    }
+    /// An editor handles clicks but owns a different keyboard and caret
+    /// lifetime from a command button that may occupy the same slot.
+    pub fn register_editor(
+        &mut self,
+        area: Rect,
+        action: A,
+        describe: impl FnOnce() -> (String, Kind),
+    ) -> (f32, bool) {
+        self.add(
+            Identity::Control(action, InputRole::Editor),
+            area,
+            action,
+            Some(Drag::Click),
+            |_| describe(),
+        )
+        .feedback()
     }
     pub fn register_node(
         &mut self,
@@ -525,28 +558,36 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         action: A,
         describe: impl FnOnce(NodeId) -> (String, Kind),
     ) -> (f32, bool) {
-        self.add(None, area, action, Some(Drag::Click), describe)
+        self.add(
+            Identity::Control(action, InputRole::Trigger),
+            area,
+            action,
+            Some(Drag::Click),
+            describe,
+        )
+        .feedback()
     }
     fn add(
         &mut self,
-        identity: Option<Identity<A>>,
+        identity: Identity<A>,
         area: Rect,
         action: A,
         drag: Option<Drag>,
         describe: impl FnOnce(NodeId) -> (String, Kind),
-    ) -> (f32, bool) {
+    ) -> ButtonState {
         let passive = drag.is_none();
         self.stats.projected += 1;
-        let identity = identity.unwrap_or(Identity::Legacy(action, passive));
         let key = match identity {
             Identity::Named(key) => Some(key),
             _ => None,
         };
-        let id = match self.patch_target {
-            Some(index) => self.targets[index].control.id,
-            None => self.tree.visit(self.parent, identity),
+        // A property update runs outside the original viewport and semantic
+        // scopes. Reuse the existing projection's structural context.
+        let prior = self.patch_target.map(|i| &self.targets[i]);
+        let (id, viewport) = match prior {
+            Some(t) => (t.control.id, t.control.viewport),
+            None => (self.tree.visit(self.parent, identity), self.viewport()),
         };
-        let viewport = self.viewport();
         let hit = Hit {
             area: viewport.map(area),
             action,
@@ -562,24 +603,37 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 id,
                 viewport,
                 hit,
-                layer: self.layers.projecting,
+                layer: prior.map_or(self.layers.projecting, |t| t.control.layer),
                 drag: drag.unwrap_or(Drag::Click),
             },
             key,
             passive,
-            group: self.region,
-            semantic_parent: None,
+            group: prior.map_or(self.region, |t| t.group),
+            semantic_parent: prior.and_then(|t| t.semantic_parent),
             description: (self.accessible || self.inspector_enabled()).then(|| describe(id)),
             editor: None,
-            item: None,
+            item: prior.and_then(|t| t.item),
         };
+        let pressed = self.down.is_some_and(|held| target.control.continues(held));
         if let Some(index) = self.patch_target {
             self.targets[index] = target;
         } else {
             self.targets.push(target);
         }
         if passive {
-            return (0., false);
+            // Disabled retained controls keep their automation identity.
+            // Re-enabling them must not resurrect interaction state.
+            if self.focus_id == Some(id) {
+                self.clear_focus();
+            }
+            if self.hover_id == Some(id) {
+                self.mouse_leave();
+            }
+            return ButtonState {
+                node: id,
+                hover: 0.,
+                pressed: false,
+            };
         }
         if self.focus_id == Some(id) {
             self.focus = Some(action);
@@ -594,10 +648,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             self.focus_id = Some(id);
         }
         let hover = self.hover_id == Some(id) && self.hover == Some(action);
-        (
-            self.motion
+        ButtonState {
+            node: id,
+            hover: self
+                .motion
                 .sample_node(id, Track::Hover(action), u8::from(hover) as f32),
-            self.down.is_some_and(|c| c.id == id),
-        )
+            pressed,
+        }
     }
 }

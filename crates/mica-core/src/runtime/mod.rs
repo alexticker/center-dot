@@ -8,6 +8,6 @@ mod viewport;
 pub use crate::input::WindowRuntime;
 pub use context::{Surface, Ui as WidgetContext, rgb};
 pub use diagnostics::FrameStats;
-pub(crate) use tree::Identity;
+pub(crate) use tree::{Identity, InputRole};
 pub use tree::{Key, NodeId, Tree};
 pub use viewport::ScrollBar;

@@ -369,24 +369,24 @@ mod tests {
     }
     #[test]
     fn compaction_and_slot_reuse_keep_animation_owners_separate() {
-        use crate::runtime::{Identity, Tree};
+        use crate::runtime::{Identity, InputRole, Tree};
         let mut tree = Tree::<u8>::default();
         let mut m = Motion::<u8, ()> {
             enabled: true,
             ..Default::default()
         };
         let now = Instant::now();
-        let a = tree.visit(None, Identity::Legacy(1, false));
-        let b = tree.visit(None, Identity::Legacy(2, false));
+        let a = tree.visit(None, Identity::Control(1, InputRole::Button));
+        let b = tree.visit(None, Identity::Control(2, InputRole::Button));
         let pos = Track::Position(1);
         m.begin_at((), |_| false, now);
         m.sample_node(a, pos, 0.);
         m.sample_node(b, pos, 1.);
         m.sample_node(b, Track::Press(1), 1.);
         tree.begin();
-        tree.visit(None, Identity::Legacy(2, false));
+        tree.visit(None, Identity::Control(2, InputRole::Button));
         tree.finish();
-        let c = tree.visit(None, Identity::Legacy(3, false));
+        let c = tree.visit(None, Identity::Control(3, InputRole::Button));
         assert_eq!(a.slot(), c.slot());
         m.begin_at((), |_| false, now);
         assert_eq!(m.sample_node(c, pos, 1.), 1.);

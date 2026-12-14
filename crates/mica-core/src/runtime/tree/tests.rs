@@ -1,18 +1,18 @@
-use super::{Identity::*, Key, Tree};
+use super::{Identity::*, InputRole, Key, Tree};
 use std::{any::TypeId, cell::Cell};
 
 #[test]
 fn recycling_rejects_stale_and_foreign_handles() {
     let mut tree = Tree::<u8>::default();
-    let a = tree.visit(None, Legacy(1, false));
+    let a = tree.visit(None, Control(1, InputRole::Button));
     tree.begin();
     tree.finish();
-    let b = tree.visit(None, Legacy(1, false));
+    let b = tree.visit(None, Control(1, InputRole::Button));
     assert_eq!(a.slot, b.slot);
     assert!(!tree.contains(a));
     assert!(tree.contains(b));
     let mut other = Tree::<u8>::default();
-    assert!(!tree.contains(other.visit(None, Legacy(1, false))));
+    assert!(!tree.contains(other.visit(None, Control(1, InputRole::Button))));
 }
 
 #[test]
@@ -37,8 +37,8 @@ fn stale_and_foreign_handles_cannot_steal_or_replace_mounted_state() {
 fn repeated_siblings_are_consumed_in_order_across_insertions_and_moves() {
     let mut tree = Tree::<u8>::default();
     let group = Group(Key("list", 0));
-    let button = Legacy(3, false);
-    let label = Legacy(3, true);
+    let button = Control(3, InputRole::Button);
+    let label = Control(3, InputRole::Passive);
     let [a, b, g, c, h] = [button, button, group, label, group].map(|i| tree.visit(None, i));
     tree.begin();
     tree.visit(None, Named(Key("list", 0)));
@@ -114,7 +114,10 @@ fn reversing_keyed_rows_keeps_children_local_and_reuses_state() {
     for i in 0..512 {
         let parent = tree.visit(None, Component(Key("row", i), TypeId::of::<u64>()));
         let label = tree.visit(Some(parent), Named(Key("name", 0)));
-        let child = tree.visit(Some(parent), Legacy(Action(i, &comparisons), false));
+        let child = tree.visit(
+            Some(parent),
+            Control(Action(i, &comparisons), InputRole::Button),
+        );
         tree.put_state(parent, Box::new(i));
         rows.push((i, parent, label, child));
     }
@@ -126,7 +129,10 @@ fn reversing_keyed_rows_keeps_children_local_and_reuses_state() {
         );
         assert_eq!(tree.visit(Some(parent), Named(Key("name", 0))), label);
         assert_eq!(
-            tree.visit(Some(parent), Legacy(Action(i, &comparisons), false)),
+            tree.visit(
+                Some(parent),
+                Control(Action(i, &comparisons), InputRole::Button)
+            ),
             child
         );
         assert_eq!(*tree.take_state::<u64>(parent).unwrap(), i);
@@ -139,7 +145,7 @@ fn reversing_keyed_rows_keeps_children_local_and_reuses_state() {
 fn an_empty_parent_does_not_claim_a_recycled_sibling_from_another_chain() {
     let mut tree = Tree::<u8>::default();
     let row = |n| Region(Key("row", n));
-    let item = Legacy(1, false);
+    let item = Control(1, InputRole::Button);
     let a = tree.visit(None, row(0));
     let retired = tree.visit(Some(a), item);
     let b = tree.visit(None, row(1));

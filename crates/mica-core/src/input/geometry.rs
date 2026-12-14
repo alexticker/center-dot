@@ -2,7 +2,7 @@
 use super::{Input, Rect};
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Viewport {
+pub(crate) struct Viewport {
     pub x: f32,
     pub y: f32,
     pub clip: Option<Rect>,
@@ -26,7 +26,7 @@ impl Viewport {
     }
 }
 impl<A, P> Input<A, P> {
-    pub(super) fn viewport(&self) -> Viewport {
+    pub(crate) fn viewport(&self) -> Viewport {
         self.viewports.last().copied().unwrap_or_default()
     }
     /// A viewport has its own window-space clip. Only the root relies on
