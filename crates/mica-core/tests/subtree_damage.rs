@@ -157,7 +157,17 @@ fn aligned_static_controls_keep_their_identity_on_reorder_and_resize() {
         },
         |_, _| false,
     );
-    assert_eq!(app.stats().cached_commands, 0);
+    assert_eq!(app.stats().cached_commands, 2);
+    app.pointer(mica_core::input::Phase::Move, 200., 20.);
+    assert_eq!(app.stats().path, FramePath::Replay);
+    assert_eq!(
+        (
+            app.stats().built,
+            app.stats().measured,
+            app.stats().projected
+        ),
+        (0, 0, 1)
+    );
     let first = app.node_at(0).unwrap();
     assert_eq!(
         app.runtime().get(0).unwrap().area,

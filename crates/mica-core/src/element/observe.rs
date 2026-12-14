@@ -13,7 +13,7 @@ use std::{
 };
 
 struct Observation<'a, A, P, R, F> {
-    key: Key,
+    key: Option<Key>,
     read: RefCell<R>,
     build: Cell<Option<F>>,
     child: OnceCell<Element<'a, A, P>>,
@@ -25,6 +25,12 @@ where
     R: FnMut() -> T,
     F: FnOnce(T) -> Element<'a, A, P>,
 {
+    fn identity(&self) -> Identity<A> {
+        match self.key {
+            Some(key) => Identity::Property(key, TypeId::of::<Option<Effect>>()),
+            None => Identity::Group(Key(std::any::type_name::<R>(), 0)),
+        }
+    }
     fn child(&self) -> &Element<'a, A, P> {
         self.child
             .get_or_init(|| (self.build.take().unwrap())((self.read.borrow_mut())()))
@@ -41,10 +47,7 @@ where
         super::layout::Paint::Children
     }
     fn prepare(&self, input: &mut WindowRuntime<A, P>, parent: Parent) {
-        let parent = parent.child(
-            input,
-            Identity::Component(self.key, TypeId::of::<Option<Effect>>()),
-        );
+        let parent = parent.child(input, self.identity());
         self.child().prepare_under(input, parent);
     }
     fn measure(&self, limits: Constraints) -> Size {
@@ -52,7 +55,7 @@ where
         self.child().measure(limits)
     }
     fn section(&self, key: Key, area: Rect) -> Option<Rect> {
-        if key == self.key {
+        if Some(key) == self.key {
             Some(area)
         } else {
             self.child().section(key, area)
@@ -61,9 +64,9 @@ where
     fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, _damage: Damage) {
         // The prepared declaration owns the value for this pass. Later
         // changes invalidate it, so the effect needs no second copy of it.
+        let identity = self.identity();
         let Self {
             child,
-            key,
             read,
             intrinsic,
             ..
@@ -76,8 +79,8 @@ where
             .scene
             .as_ref()
             .map(crate::rendering::scene::Scene::invalidator);
-        ui.subscribe(
-            key,
+        ui.subscribe_at(
+            identity,
             |scope| {
                 let mut initial = true;
                 let effect = scope.bind(read.into_inner(), move |_| {
@@ -110,9 +113,26 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         read: impl FnMut() -> T + 'static,
         view: impl FnOnce(T) -> Self + 'a,
     ) -> Self {
+        Self::observation(Some(key.into()), read, view)
+    }
+
+    /// Derive a subtree at a stable position. Use an explicit [Self::observe]
+    /// key for children which can move relative to their siblings.
+    pub fn watch<T: Clone + PartialEq + 'static>(
+        read: impl FnMut() -> T + 'static,
+        view: impl FnOnce(T) -> Self + 'a,
+    ) -> Self {
+        Self::observation(None, read, view)
+    }
+
+    fn observation<T: Clone + PartialEq + 'static>(
+        key: Option<Key>,
+        read: impl FnMut() -> T + 'static,
+        view: impl FnOnce(T) -> Self + 'a,
+    ) -> Self {
         Self::node(
             Observation {
-                key: key.into(),
+                key,
                 read: RefCell::new(read),
                 build: Cell::new(Some(view)),
                 child: OnceCell::new(),
@@ -139,6 +159,36 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
                     order
                         .into_iter()
                         .map(move |id| item(id).key(Key("item", id))),
+                )
+            },
+        )
+    }
+}
+
+impl<'a, A: Copy + PartialEq + 'static, P: Copy + PartialEq + 'static> Element<'a, A, P> {
+    /// A keyed stack for pure, owned retained leaves. Reordering or inserting
+    /// items reuses each surviving leaf's bindings and measured sizes. Provide
+    /// a version for non-reactive inputs as described by [Self::memoized].
+    /// Use [Self::keyed_stack] for borrowed children and [super::ItemsRepeater]
+    /// for large collections that should only realize a visible range.
+    pub fn keyed_memo_stack<V: PartialEq + 'static>(
+        key: impl Into<Key>,
+        gap: f32,
+        ids: Signal<Vec<u64>>,
+        mut version: impl FnMut(u64) -> V + 'a,
+        build: impl Fn(u64) -> Element<'static, A, P> + 'a,
+    ) -> Self {
+        let build = std::rc::Rc::new(build);
+        Self::observe(
+            key,
+            move || ids.get(),
+            move |order| {
+                Self::stack(
+                    gap,
+                    order.into_iter().map(move |id| {
+                        let build = build.clone();
+                        Self::memoized(Key("item", id), version(id), move || build(id))
+                    }),
                 )
             },
         )

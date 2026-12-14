@@ -57,6 +57,8 @@ pub(crate) enum Identity<A> {
     // the command so reordering sibling buttons preserves the pressed node.
     Leaf(TypeId),
     Static(A, TypeId),
+    Binding(A, TypeId),
+    Property(Key, TypeId),
     Named(Key),
     Region(Key),
     // A change of state type replaces the entire mounted subtree.
@@ -66,8 +68,15 @@ pub(crate) enum Identity<A> {
 impl<A> Identity<A> {
     fn explicit_key(&self) -> Option<Key> {
         match self {
-            Self::Named(key) | Self::Region(key) | Self::Component(key, _) => Some(*key),
-            Self::Control(..) | Self::Group(_) | Self::Leaf(_) | Self::Static(..) => None,
+            Self::Named(key)
+            | Self::Region(key)
+            | Self::Component(key, _)
+            | Self::Property(key, _) => Some(*key),
+            Self::Control(..)
+            | Self::Group(_)
+            | Self::Leaf(_)
+            | Self::Static(..)
+            | Self::Binding(..) => None,
         }
     }
 }

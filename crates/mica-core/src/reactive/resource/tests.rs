@@ -24,8 +24,7 @@ fn offscreen_host_delivers_a_completion_to_the_declarative_tree_without_polling_
                 (scope, item)
             });
             let item = item.clone();
-            Element::<u8>::observe(
-                "resource",
+            Element::<u8>::watch(
                 move || item.state(),
                 |state| {
                     let action = match *state {

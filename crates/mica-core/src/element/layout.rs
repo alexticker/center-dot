@@ -35,6 +35,14 @@ pub(super) enum Paint {
 // Every declaration follows this protocol, including panels and bindings.
 // Only presentation consumes it. Layout never registers input or draws.
 pub(super) trait Node<A, P> {
+    /// Transfer a supported owned leaf into a component's memo storage.
+    /// Borrowing, stateful and composite nodes keep the normal frame path.
+    fn memoize(
+        &mut self,
+        _runtime: &crate::reactive::Runtime,
+    ) -> Option<super::retained::CachedLeaf<A>> {
+        None
+    }
     /// Unknown controls may present dynamic descendants. Opt out when
     /// the complete subtree is known to have no bound leaves.
     fn may_bind(&self) -> bool {

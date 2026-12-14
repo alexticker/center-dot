@@ -1,5 +1,6 @@
 //! A binding owns property evaluation and layout dependencies. The scene
 //! records final leaf projections independently of their parent layout.
+mod cache;
 use super::{
     Element, Rect,
     layout::{Node, Paint},
@@ -11,9 +12,11 @@ use crate::{
     damage::{Damage, PaintRegion},
     input::Drag,
     layout::{Constraints, Size},
-    reactive::{Effect, Scope},
+    reactive::{Effect, Prop, Runtime, Scope, bind},
     rendering::{Interaction, Retained},
+    runtime::Identity,
 };
+pub(super) use cache::CachedLeaf;
 
 use std::{
     any::TypeId,
@@ -43,14 +46,47 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq, F: Fn(Surface<'_>, Rect) + 'stati
     }
 }
 
+struct Decoration<T>(T);
+
+impl<A: Copy + PartialEq, P: Copy + PartialEq, T: Retained<Visual = ()>> Node<A, P>
+    for Decoration<T>
+{
+    fn memoize(&mut self, _: &Runtime) -> Option<CachedLeaf<A>> {
+        Some(CachedLeaf::fixed(None, self.0.clone(), Some(())))
+    }
+    fn may_bind(&self) -> bool {
+        false
+    }
+    fn can_measure_children(&self) -> bool {
+        false
+    }
+    fn paint(&self) -> Paint {
+        Paint::Retained
+    }
+    fn measure(&self, limits: Constraints) -> Size {
+        self.0.measure(limits)
+    }
+    fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, damage: Damage) {
+        if T::MIN_SIZE.fits_in(area) {
+            scene::record_visual(ui, area, damage, move |surface, area| {
+                self.0.paint(&(), surface, area)
+            });
+        }
+    }
+}
+
 struct Static<A, T> {
     action: A,
     value: T,
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq, T: Retained> Node<A, P> for Static<A, T> {
-    fn may_bind(&self) -> bool {
-        false
+    fn memoize(&mut self, _: &Runtime) -> Option<CachedLeaf<A>> {
+        Some(CachedLeaf::fixed(
+            Some(self.action),
+            self.value.clone(),
+            None,
+        ))
     }
     fn can_measure_children(&self) -> bool {
         false
@@ -66,27 +102,75 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq, T: Retained> Node<A, P> for Stati
             return;
         }
         let Self { action, value } = *self;
-        let mut target = crate::rendering::project(
-            ui.input,
+        scene::record(
+            ui,
             action,
             area,
-            crate::runtime::Identity::Static(action, TypeId::of::<T>()),
-            value.interaction(),
-            || value.describe(),
+            Rc::new(RefCell::new(Fixed {
+                value,
+                visual: None,
+            })),
+            damage,
         );
-        let visual = value.project(&mut target);
-        scene::record_visual(ui, area, damage, move |s, r| value.paint(&visual, s, r));
     }
 }
 
+struct Fixed<T: Retained> {
+    value: T,
+    visual: Option<T::Visual>,
+}
+
+impl<T: Retained> Record for Fixed<T> {
+    fn implicit(&self) -> bool {
+        true
+    }
+    fn fits(&self, area: Rect) -> bool {
+        T::MIN_SIZE.fits_in(area)
+    }
+    fn listen(&mut self, _: Ticket) {}
+    fn target(&self) -> (TypeId, Option<Drag>) {
+        (TypeId::of::<T>(), self.value.interaction())
+    }
+    fn describe(&self) -> (String, Kind) {
+        self.value.describe()
+    }
+    fn project(&mut self, input: &mut dyn Interaction) {
+        self.visual = Some(self.value.project(input));
+    }
+    fn paint(&self, surface: Surface<'_>, area: Rect) {
+        self.value.paint(
+            self.visual.as_ref().expect("project before paint"),
+            surface,
+            area,
+        )
+    }
+}
+
+enum Target<A> {
+    Control(A),
+    Decoration(Identity<A>),
+}
+
 struct Binding<A> {
-    key: Key,
-    action: A,
+    key: Option<Key>,
+    ty: TypeId,
+    target: Target<A>,
     layout: Cell<Layout>,
-    source: Box<dyn Source>,
+    source: Option<Box<dyn Source>>,
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Node<A, P> for Binding<A> {
+    fn memoize(&mut self, runtime: &Runtime) -> Option<CachedLeaf<A>> {
+        let action = match self.target {
+            Target::Control(action) => Some(action),
+            Target::Decoration(_) => None,
+        };
+        Some(CachedLeaf::live(
+            action,
+            self.key,
+            self.source.take()?.cache(runtime),
+        ))
+    }
     fn can_measure_children(&self) -> bool {
         false
     }
@@ -94,24 +178,38 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Node<A, P> for Binding<A> {
         Paint::Retained
     }
     fn section(&self, key: Key, area: Rect) -> Option<Rect> {
-        (key == self.key).then_some(area)
+        (Some(key) == self.key).then_some(area)
     }
     fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, damage: Damage) {
         let item = *self;
         let region = PaintRegion::default();
-        ui.subscribe(
-            item.key,
-            |scope| item.source.bind(scope, item.layout.take(), region.clone()),
-            |ui, state| {
+        let source = item
+            .source
+            .expect("a cached binding is never consumed twice");
+        let subscribe = |scope: &Scope| source.bind(scope, item.layout.take(), region.clone());
+        match item.target {
+            Target::Control(action) => {
+                ui.subscribe_leaf(item.key, action, item.ty, subscribe, |ui, state| {
+                    ui.input.track_damage(&region, damage);
+                    if state.borrow().fits(area) {
+                        scene::record(ui, action, area, state, damage);
+                    }
+                })
+            }
+            Target::Decoration(identity) => ui.subscribe_at(identity, subscribe, |ui, state| {
                 ui.input.track_damage(&region, damage);
                 if state.borrow().fits(area) {
-                    scene::record(ui, item.action, area, state, damage);
+                    scene::record_decoration(ui, area, state, damage);
                 }
-            },
-        );
+            }),
+        }
     }
     fn measure(&self, limits: Constraints) -> Size {
-        let size = self.source.measure(limits);
+        let size = self
+            .source
+            .as_ref()
+            .expect("binding before transfer")
+            .measure(limits);
         let mut layout = self.layout.take();
         layout.track(limits, size);
         self.layout.set(layout);
@@ -142,12 +240,60 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         action: A,
         read: impl FnMut() -> T + 'static,
     ) -> Self {
+        Self::property(action, bind(key, read))
+    }
+
+    /// Use the command and control type for identity, just as for a static leaf.
+    pub fn reactive<T: Retained>(action: A, read: impl FnMut() -> T + 'static) -> Self {
+        Self::property(action, Prop::derive(read))
+    }
+
+    /// Mount all the properties of a leaf as one coherent projection.
+    pub fn property<T: Retained>(action: A, prop: Prop<T>) -> Self {
+        let key = prop.key();
+        let prop = match prop.into_static() {
+            Ok(value) => {
+                let mut leaf = Self::retained(action, value);
+                leaf.key = key;
+                return leaf;
+            }
+            Err(prop) => prop,
+        };
+        Self::binding(Target::Control(action), prop, None)
+    }
+
+    /// A measured, replayable visual without an input or automation target.
+    /// Only sizing and painting are used. Choose [Self::property] to expose
+    /// an accessible name or interaction state.
+    pub fn decoration<T: Retained<Visual = ()>>(prop: Prop<T>) -> Self {
+        let key = prop.key();
+        match prop.into_static() {
+            Ok(value) => {
+                let mut leaf = Self::node(Decoration(value), false);
+                leaf.key = key;
+                leaf
+            }
+            Err(prop) => {
+                let identity = match key {
+                    Some(key) => Identity::Property(key, TypeId::of::<T>()),
+                    None => Identity::Group(Key(std::any::type_name::<T>(), 0)),
+                };
+                Self::binding(Target::Decoration(identity), prop, Some(()))
+            }
+        }
+    }
+
+    fn binding<T: Retained>(target: Target<A>, prop: Prop<T>, visual: Option<T::Visual>) -> Self {
         Self::node(
             Binding {
-                key: key.into(),
-                action,
+                key: prop.key(),
+                ty: TypeId::of::<T>(),
+                target,
                 layout: Cell::default(),
-                source: Box::new(RefCell::new(read)),
+                source: Some(Box::new(Property {
+                    read: RefCell::new(prop),
+                    visual,
+                })),
             },
             false,
         )
@@ -225,6 +371,7 @@ impl Layout {
 // Erase the source only at the heterogeneous element boundary. Neither an
 // update nor a paint replay needs to allocate or downcast a visual.
 trait Source {
+    fn cache(self: Box<Self>, runtime: &Runtime) -> Box<dyn cache::Content>;
     fn measure(&self, limits: Constraints) -> Size;
     fn bind(
         self: Box<Self>,
@@ -234,9 +381,19 @@ trait Source {
     ) -> (Effect, Shared);
 }
 
-impl<T: Retained, F: FnMut() -> T + 'static> Source for RefCell<F> {
+struct Property<T: Retained> {
+    read: RefCell<Prop<T>>,
+    visual: Option<T::Visual>,
+}
+
+impl<T: Retained> Source for Property<T> {
+    fn cache(self: Box<Self>, runtime: &Runtime) -> Box<dyn cache::Content> {
+        let scope = runtime.scope();
+        let (_, state) = self.subscribe(&scope, Layout::Fixed, PaintRegion::default());
+        cache::content(Some(scope), state)
+    }
     fn measure(&self, limits: Constraints) -> Size {
-        limits.constrain((self.borrow_mut())().measure(limits))
+        limits.constrain(self.read.borrow_mut().get().measure(limits))
     }
 
     fn bind(
@@ -245,15 +402,27 @@ impl<T: Retained, F: FnMut() -> T + 'static> Source for RefCell<F> {
         layout: Layout,
         region: PaintRegion,
     ) -> (Effect, Shared) {
+        let (effect, state) = self.subscribe(scope, layout, region);
+        (effect, state)
+    }
+}
+
+impl<T: Retained> Property<T> {
+    fn subscribe(
+        self,
+        scope: &Scope,
+        layout: Layout,
+        region: PaintRegion,
+    ) -> (Effect, Rc<RefCell<Subscription<T>>>) {
         let slot = Rc::new(RefCell::new(Subscription::<T> {
             value: None,
-            visual: None,
+            visual: self.visual,
             layout,
             region: region.clone(),
             ticket: None,
         }));
         let writer = slot.clone();
-        let effect = scope.bind(self.into_inner(), move |value| {
+        let effect = scope.bind(self.read.into_inner().mount(scope), move |value| {
             writer.borrow_mut().assign(value)
         });
         effect.in_region(region);
@@ -300,10 +469,13 @@ impl<T: Retained> Record for Subscription<T> {
     fn describe(&self) -> (String, Kind) {
         self.value().describe()
     }
-    fn project(&mut self, input: &mut dyn Interaction) {
+    fn acknowledge(&mut self) {
         if let Some(ticket) = &mut self.ticket {
             ticket.acknowledge();
         }
+    }
+    fn project(&mut self, input: &mut dyn Interaction) {
+        self.acknowledge();
         self.visual = Some(self.value().project(input));
     }
     fn paint(&self, surface: Surface<'_>, area: Rect) {

@@ -284,6 +284,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
         let scale = dpi.max(1) as f32 / 96.;
         let stable =
             self.accessible == accessible && self.scale == scale && !self.needs_follow_up();
+        if stable && let Some(scene) = &self.frame.scene {
+            scene.interactions(self, self.animation != Damage::Empty, dirty);
+        }
         let path = self.frame.plan(dirty, stable);
         if path != crate::FramePath::Replay {
             self.begin_pass(accessible);
@@ -309,10 +312,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     }
 
     pub(crate) fn next_frame(&self) -> Damage {
+        let mut damage = self
+            .frame
+            .scene
+            .as_ref()
+            .map_or(Damage::Empty, |s| s.animation_damage());
         if !self.motion.active {
-            return Damage::Empty;
+            return damage;
         }
-        let mut damage = self.animation;
+        damage.include(self.animation);
         let mut tracked = false;
         self.motion.visit_active(|id| {
             tracked = true;

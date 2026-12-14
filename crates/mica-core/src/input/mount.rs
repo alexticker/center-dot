@@ -148,6 +148,56 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     }
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
+    /// Schedule a UI-thread action after the current declaration commits.
+    /// Retained paint replay does not rerun declaration callbacks.
+    pub fn after_frame(&mut self, callback: impl FnOnce() + 'static) {
+        let context = crate::Context::current();
+        self.input
+            .frame
+            .commits
+            .push(Box::new(move || context.run(callback)));
+    }
+    /// Property effects capture the current declaration. Keep the node ID
+    /// across declarations, but retire *all* derived properties with that
+    /// declaration, including intermediate memos created by a compound prop.
+    pub(crate) fn subscribe_leaf<R>(
+        &mut self,
+        key: Option<Key>,
+        action: A,
+        ty: TypeId,
+        bind: impl FnOnce(&reactive::Scope) -> (reactive::Effect, R),
+        show: impl FnOnce(&mut Self, R),
+    ) {
+        let identity = match key {
+            Some(key) => Identity::Property(key, ty),
+            None => Identity::Binding(action, ty),
+        };
+        self.subscribe_at(identity, bind, show);
+    }
+    pub(crate) fn subscribe_at<R>(
+        &mut self,
+        identity: Identity<A>,
+        bind: impl FnOnce(&reactive::Scope) -> (reactive::Effect, R),
+        show: impl FnOnce(&mut Self, R),
+    ) {
+        let id = self.input.tree.visit(self.input.parent, identity);
+        drop(self.input.tree.take_state::<reactive::Scope>(id));
+        let scope = self.input.graph.scope();
+        let previous = self.input.parent.replace(id);
+        project_scoped(
+            self,
+            scope,
+            |ui, scope| {
+                let (_, value) = bind(scope);
+                show(ui, value)
+            },
+            |ui, scope| {
+                ui.input.parent = previous;
+                ui.input.tree.put_state(id, Box::new(scope));
+            },
+        );
+    }
+
     pub(crate) fn mount_prepared<T: 'static, S>(
         &mut self,
         key: Key,
@@ -164,31 +214,6 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
             ui.input.end_mount(id, previous, release(state))
         });
     }
-    // A declaration can close over new signals or borrowed model snapshots
-    // on each full projection. Keep its parent identity, replacing just the
-    // effect. A property-only frame never reaches this path.
-    pub(crate) fn subscribe<R>(
-        &mut self,
-        key: Key,
-        bind: impl FnOnce(&reactive::Scope) -> (reactive::Effect, R),
-        show: impl FnOnce(&mut Self, R),
-    ) {
-        let (id, previous, state) = self.input.begin_mount(key, |_| None::<reactive::Effect>);
-        project_scoped(
-            self,
-            state,
-            |ui, state| {
-                if let Some(old) = state.value.take() {
-                    old.dispose();
-                }
-                let (effect, value) = bind(&state._scope);
-                state.value = Some(effect);
-                show(ui, value)
-            },
-            |ui, state| ui.input.end_mount(id, previous, state),
-        );
-    }
-
     /// Create once per parent, key and state type. Removing or replacing
     /// the component drops its subscriptions and local state at frame commit.
     pub fn retained<T: 'static, R>(

@@ -91,8 +91,7 @@ pub enum Track<A> {
 /// WinUI ControlFastOutSlowInKeySpline (0,0,0,1). Its x coordinate
 /// is u³, so the inverse has a closed form even near zero.
 fn ease(t: f32) -> f32 {
-    let u = t.clamp(0., 1.).cbrt();
-    u * u * (3. - 2. * u)
+    crate::animation::Easing::Control.sample(t)
 }
 
 // All tracks of a node share one short chain. Slot zero in the index
@@ -127,6 +126,7 @@ struct Tween<A> {
     target: f32,
     current: f32,
     seen: bool,
+    scheduled: bool,
 }
 
 impl<A: Copy> Tween<A> {
@@ -173,6 +173,8 @@ pub struct Motion<A, P> {
     page: Option<P>,
     entered: Option<Instant>,
     tracks: Vec<Tween<A>>,
+    // Settled positions can outnumber moving tracks by thousands.
+    running: Vec<usize>,
     index: TrackIndex,
 }
 
@@ -185,12 +187,18 @@ impl<A, P> Default for Motion<A, P> {
             page: None,
             entered: None,
             tracks: vec![],
+            running: vec![],
             index: TrackIndex::default(),
         }
     }
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
+    /// Timestamp shared by every sample during this frame.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
     /// Call once per paint, before sampling any controls. Unseen tracks expire
     /// after one frame so recycling virtual rows does not grow memory usage.
     pub fn begin(&mut self, page: P, is_navigation: impl Fn(A) -> bool) -> (f32, f32) {
@@ -203,6 +211,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
 
     /// Every root advances control animation, including a single unpaged form.
     pub(crate) fn start_frame(&mut self, now: Instant) {
+        self.running.clear();
         self.now = now;
         self.active = false;
         if !self.enabled {
@@ -220,7 +229,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
         self.now = now;
     }
 
+    /// Unrelated signal damage can arrive between two animation frames.
+    /// A track outside that damage must remain scheduled until painted.
+    pub(crate) fn finish_patch(&mut self) {
+        self.running.retain(|&i| {
+            let t = &mut self.tracks[i];
+            t.scheduled = t.seen && t.current != t.target;
+            t.scheduled
+        });
+        self.active = !self.running.is_empty();
+    }
+
     fn reindex(&mut self, keep: impl Fn(&Tween<A>) -> bool) {
+        self.running.clear();
         self.index.0.clear();
         let mut retained = 0;
         self.tracks.retain_mut(|t| {
@@ -230,6 +251,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
             t.next = self.index.link(t.node, retained);
             retained += 1;
             t.seen = false;
+            t.scheduled = false;
             true
         });
     }
@@ -259,7 +281,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
             visit(None);
             return;
         }
-        for t in &self.tracks {
+        for &i in &self.running {
+            let t = &self.tracks[i];
             if t.seen && t.current != t.target {
                 // An expander's reveal changes its entire child subtree.
                 visit(if matches!(t.id, Track::Reveal(_)) {
@@ -310,6 +333,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
                 target: initial,
                 current: initial,
                 seen: true,
+                scheduled: false,
             });
         }
         let t = &mut self.tracks[i];
@@ -320,7 +344,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
         }
         if t.current != target {
             t.current = t.value(self.now);
-            self.active |= t.current != target;
+            if t.current != target {
+                self.active = true;
+                if !t.scheduled {
+                    self.running.push(i);
+                    t.scheduled = true;
+                }
+            }
         }
         t.seen = !(idle_zero && t.current == 0. && target == 0.);
         t.current

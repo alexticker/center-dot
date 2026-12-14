@@ -2,6 +2,7 @@
 //! may borrow the model until presentation. No drawing or input registration
 //! takes place during construction or measurement.
 
+mod animation;
 pub mod builders;
 mod component;
 mod context;
@@ -12,6 +13,7 @@ pub mod custom;
 mod layout;
 pub(crate) use layout::during_presentation;
 mod observe;
+mod procedural;
 mod repeater;
 mod retained;
 pub use repeater::ItemsRepeater;

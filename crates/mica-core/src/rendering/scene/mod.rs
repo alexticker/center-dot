@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Default)]
 struct Queue {
+    playing: RefCell<Vec<usize>>,
     leaves: RefCell<Vec<usize>>,
     rebuild: Cell<bool>,
 }
@@ -40,6 +41,10 @@ impl Ticket {
 pub(crate) type Shared = Rc<RefCell<dyn Record>>;
 
 pub(crate) trait Record {
+    fn acknowledge(&mut self) {}
+    fn implicit(&self) -> bool {
+        false
+    }
     fn fits(&self, area: Rect) -> bool;
     fn listen(&mut self, ticket: Ticket);
     fn target(&self) -> (TypeId, Option<Drag>);
@@ -64,10 +69,12 @@ enum Command<A> {
         state: Shared,
         target: usize,
     },
+    Decoration(Shared),
     Visual(Box<dyn Fn(Surface<'_>, Rect)>),
 }
 
 struct Leaf<A> {
+    context: crate::Context,
     command: Command<A>,
     area: Rect,
     viewport: Viewport,
@@ -86,7 +93,11 @@ impl<A: Copy + PartialEq> Leaf<A> {
             ui.input,
             *action,
             self.area,
-            crate::runtime::Identity::Leaf(ty),
+            if state.implicit() {
+                crate::runtime::Identity::Static(*action, ty)
+            } else {
+                crate::runtime::Identity::Leaf(ty)
+            },
             mode,
             || state.describe(),
         );
@@ -94,15 +105,19 @@ impl<A: Copy + PartialEq> Leaf<A> {
     }
     fn paint(&self, s: Surface<'_>) {
         match &self.command {
-            Command::Control { state, .. } => state.borrow().paint(s, self.area),
+            Command::Control { state, .. } | Command::Decoration(state) => {
+                state.borrow().paint(s, self.area)
+            }
             Command::Visual(draw) => draw(s, self.area),
         }
     }
     fn replay<P: Copy + PartialEq>(&self, ui: &mut WidgetContext<'_, A, P>, pal: &ThemePalette) {
         let paint = |ui: &mut WidgetContext<'_, A, P>| {
-            self.paint(Surface {
-                pal,
-                ..ui.surface()
+            self.context.run(|| {
+                self.paint(Surface {
+                    pal,
+                    ..ui.surface()
+                })
             });
         };
         style::with_text_scale(pal.text_scale, || {
@@ -115,7 +130,16 @@ impl<A: Copy + PartialEq> Leaf<A> {
     }
 }
 
+struct Playback {
+    context: crate::Context,
+    active: Rc<Cell<bool>>,
+    bounds: Damage,
+    tick: Box<dyn FnMut(std::time::Instant, bool) -> bool>,
+}
+
 pub(crate) struct Scene<A> {
+    animated: Vec<Playback>,
+    live: bool,
     leaves: Vec<Leaf<A>>,
     index: BoundsIndex,
     changes: Rc<Queue>,
@@ -124,14 +148,22 @@ pub(crate) struct Scene<A> {
     // released. Only damage intersecting that content needs a fresh view.
     immediate: Vec<RECT>,
     immediate_index: BoundsIndex,
-    has_binding: bool,
+    by_target: Vec<usize>,
     client: (i32, i32),
+    motion_enabled: bool,
     focus: Option<NodeId>,
     hover: Option<NodeId>,
     revision: u64,
 }
 
 impl<A> Scene<A> {
+    pub(crate) fn animation_damage(&self) -> Damage {
+        let mut damage = Damage::Empty;
+        for &id in self.changes.playing.borrow().iter() {
+            damage.include(self.animated[id].bounds);
+        }
+        damage
+    }
     /// Structural subscriptions and explicit model invalidations win over
     /// leaf updates in the same batch, even for disjoint dirty rectangles.
     pub(crate) fn invalidate(&self) {
@@ -146,7 +178,7 @@ impl<A> Scene<A> {
         }
     }
     pub(crate) fn path(&self, dirty: DamageSet, stable: bool) -> FramePath {
-        if self.changes.leaves.borrow().is_empty() {
+        if self.changes.playing.borrow().is_empty() && self.changes.leaves.borrow().is_empty() {
             return FramePath::Declare;
         }
         if !stable {
@@ -177,16 +209,54 @@ impl<A> Scene<A> {
 }
 
 impl<A: Copy + PartialEq> Scene<A> {
+    /// A hover change touches at most two projections. An animation can
+    /// share this fast path only when every track belongs to a recorded leaf.
+    pub(crate) fn interactions<P: Copy + PartialEq>(
+        &self,
+        input: &crate::WindowRuntime<A, P>,
+        custom_motion: bool,
+        dirty: DamageSet,
+    ) {
+        let mut queue = self.changes.leaves.borrow_mut();
+        let mut enqueue = |id: Option<NodeId>| match id
+            .and_then(|id| input.index_of(id))
+            .and_then(|i| self.by_target.get(i))
+        {
+            Some(&i) if i != usize::MAX => queue.push(i),
+            _ => self.invalidate(),
+        };
+        let hover = input.hovered_node();
+        if hover != self.hover {
+            for id in [self.hover, hover].into_iter().flatten() {
+                enqueue(Some(id));
+            }
+        }
+        if input.motion.active {
+            let mut tracked = false;
+            input.motion.visit_active(|node| {
+                tracked = true;
+                if node.is_none_or(|id| covers_visible(dirty, input.node_damage(id), self.client)) {
+                    enqueue(node);
+                }
+            });
+            if custom_motion || !tracked {
+                self.invalidate();
+            }
+        }
+    }
     pub(crate) fn new<P: Copy + PartialEq>(ui: &WidgetContext<'_, A, P>) -> Self {
         Self {
+            animated: Vec::new(),
+            live: false,
             leaves: Vec::new(),
             index: BoundsIndex::default(),
             changes: Rc::default(),
             palettes: vec![*ui.pal],
             immediate: Vec::new(),
             immediate_index: BoundsIndex::default(),
-            has_binding: false,
+            by_target: Vec::new(),
             client: ui.input.frame.client_pixels.unwrap(),
+            motion_enabled: ui.input.motion.enabled,
             focus: None,
             hover: None,
             revision: crate::draw::text_revision(),
@@ -196,7 +266,10 @@ impl<A: Copy + PartialEq> Scene<A> {
         let Some(mut scene) = ui.input.frame.scene.take() else {
             return;
         };
-        if !scene.has_binding || ui.input.top_layer().is_some() || ui.input.inspector_enabled() {
+        if (!scene.live && scene.animated.is_empty())
+            || ui.input.top_layer().is_some()
+            || ui.input.inspector_enabled()
+        {
             return;
         }
         scene.index.build(&scene.leaves, |leaf| leaf.bounds);
@@ -255,6 +328,51 @@ pub(crate) fn record_visual<A: Copy + PartialEq, P: Copy + PartialEq>(
     }
 }
 
+/// A track owns its frame callback. The notifier only keeps a weak reference
+/// to this scene. Idle tracks incur no per-frame scan or wakeup.
+pub(crate) fn animate<A: Copy + PartialEq, P: Copy + PartialEq>(
+    ui: &mut WidgetContext<'_, A, P>,
+    area: Rect,
+    bounds: Damage,
+    running: bool,
+    tick: impl FnMut(std::time::Instant, bool) -> bool + 'static,
+) -> Box<dyn Fn()> {
+    let mut slot = None;
+    if let Some(scene) = &mut ui.input.frame.scene {
+        let index = scene.animated.len();
+        let active = Rc::new(Cell::new(running));
+        if running {
+            scene.changes.playing.borrow_mut().push(index);
+        }
+        slot = Some((Rc::downgrade(&scene.changes), index, active.clone()));
+        scene.animated.push(Playback {
+            context: crate::Context::current(),
+            active,
+            bounds,
+            tick: Box::new(tick),
+        });
+    } else if running {
+        ui.input.animate_region(area);
+    }
+    Box::new(move || {
+        if let Some((queue, index, active)) = &slot
+            && !active.replace(true)
+            && let Some(queue) = queue.upgrade()
+        {
+            queue.playing.borrow_mut().push(*index);
+        }
+    })
+}
+
+pub(crate) fn record_decoration<A: Copy + PartialEq, P: Copy + PartialEq>(
+    ui: &mut WidgetContext<'_, A, P>,
+    area: Rect,
+    state: Shared,
+    damage: Damage,
+) {
+    record_command(ui, area, damage, Command::Decoration(state));
+}
+
 pub(crate) fn record<A: Copy + PartialEq, P: Copy + PartialEq>(
     ui: &mut WidgetContext<'_, A, P>,
     action: A,
@@ -291,6 +409,7 @@ fn record_command<A: Copy + PartialEq, P: Copy + PartialEq>(
         }
     };
     let mut leaf = Leaf {
+        context: crate::Context::current(),
         command,
         area,
         viewport,
@@ -321,8 +440,12 @@ fn record_command<A: Copy + PartialEq, P: Copy + PartialEq>(
                 scene.palettes.push(*ui.pal);
                 len
             });
-        if let Command::Control { state, .. } = &leaf.command {
-            scene.has_binding = true;
+        if let Command::Control { target, .. } = &leaf.command {
+            scene.by_target.resize(*target + 1, usize::MAX);
+            scene.by_target[*target] = scene.leaves.len();
+        }
+        if let Command::Control { state, .. } | Command::Decoration(state) = &leaf.command {
+            scene.live = true;
             state.borrow_mut().listen(Ticket {
                 queue: Rc::downgrade(&scene.changes),
                 index: scene.leaves.len(),
@@ -333,6 +456,18 @@ fn record_command<A: Copy + PartialEq, P: Copy + PartialEq>(
     }
 }
 
+// Don't advance a track on a partial overlap from an unrelated update. Its
+// final sample could otherwise be painted on just one side of the visual.
+fn covers_visible(dirty: DamageSet, bounds: Damage, client: (i32, i32)) -> bool {
+    bounds.regions().is_some_and(|areas| {
+        areas
+            .clipped(client)
+            .rects()
+            .iter()
+            .all(|&r| dirty.covers(r))
+    })
+}
+
 pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
     ui: &mut WidgetContext<'_, A, P>,
     fixed: fn(A) -> bool,
@@ -341,7 +476,7 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
     if ui.input.frame.stats.path != FramePath::Replay {
         return false;
     }
-    let Some(scene) = ui.input.frame.scene.take() else {
+    let Some(mut scene) = ui.input.frame.scene.take() else {
         return false;
     };
     let dirty = ui.input.frame.paint_clip.unwrap();
@@ -350,14 +485,13 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
             (ui.width * ui.scale).round() as i32,
             (ui.height * ui.scale).round() as i32,
         )
+        || scene.motion_enabled != ui.input.motion.enabled
         || !ui.input.scroll_unchanged(scroll)
         || scene.palettes[0] != *ui.pal
         || scene.revision != crate::draw::text_revision()
     {
         Some(RebuildReason::Environment)
     } else if ui.input.focused_node() != scene.focus
-        || ui.input.hovered_node() != scene.hover
-        || ui.input.motion.active
         || ui.input.captured()
         || ui.input.top_layer().is_some()
         || ui.input.inspector_enabled()
@@ -371,26 +505,44 @@ pub(crate) fn update<A: Copy + PartialEq, P: Copy + PartialEq>(
         ui.input.frame.stats.path = FramePath::Rebuild(reason);
         return false;
     }
-    if ui.input.motion.enabled {
-        ui.input
-            .motion
-            .start_patch(ui.input.frame.clock.unwrap_or_else(std::time::Instant::now));
-    }
+    let now = ui.input.frame.clock.unwrap_or_else(std::time::Instant::now);
+    ui.input.motion.start_patch(now);
+    scene.changes.playing.borrow_mut().retain(|&index| {
+        let track = &mut scene.animated[index];
+        if !covers_visible(dirty, track.bounds, scene.client) {
+            return true;
+        }
+        let active = track
+            .context
+            .run(|| (track.tick)(now, ui.input.motion.enabled));
+        track.active.set(active);
+        active
+    });
     let mut changed = scene
         .changes
         .leaves
         .replace(std::mem::take(&mut ui.input.frame.changed));
     changed.sort_unstable();
-    for index in &mut changed {
+    changed.dedup();
+    scene.hover = ui.input.hovered_node();
+    changed.retain_mut(|index| {
         let leaf = &scene.leaves[*index];
+        if let Command::Decoration(state) = &leaf.command {
+            state.borrow_mut().acknowledge();
+            return false;
+        }
         let Command::Control { target, .. } = leaf.command else {
-            unreachable!("only bound controls enqueue changes")
+            unreachable!("only retained controls enqueue changes")
         };
         ui.input.frame.patch_target = Some(target);
-        style::with_text_scale(scene.palettes[leaf.palette].text_scale, || leaf.project(ui));
+        leaf.context.run(|| {
+            style::with_text_scale(scene.palettes[leaf.palette].text_scale, || leaf.project(ui))
+        });
         ui.input.frame.patch_target = None;
         *index = target;
-    }
+        true
+    });
+    ui.input.motion.finish_patch();
     ui.input.frame.changed = changed;
     scene.index.query(&scene.leaves, &dirty, |block| {
         for leaf in block {
