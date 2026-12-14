@@ -48,17 +48,17 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> PageExt<'a, A, P>
         offset: f32,
         chrome: Self,
     ) -> Self {
-        Self::widget(move |ui, r| {
+        self.scope(move |content, ui, r| {
             let animation = ui.input.motion.transition(page, fixed);
             chrome.present(ui, r);
-            let height = self.height_for(ui.width);
+            let height = content.height_for(ui.width);
             let body = rect_f(0., 0., ui.width, height);
             let (bar, offset) =
                 ui.input
                     .measure_scrollbar(ui.height, header_height, height, offset, |key| {
-                        self.section(key, body)
+                        content.section(key, body)
                     });
-            ui.scroll_body(bar, offset, animation, |ui| self.present(ui, body));
+            ui.scroll_body(bar, offset, animation, |ui| content.present(ui, body));
         })
     }
     /// Standard settings window with a navigation rail and pinned preview.
@@ -72,17 +72,18 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> PageExt<'a, A, P>
         header: Self,
     ) -> Self {
         let scroll = ctx.scroll;
-        Self::widget(move |ui, r| {
+        self.scope(move |content, ui, r| {
             let animation = ui.input.motion.transition(page, fixed);
             chrome.present(ui, r);
             // Settings body coordinates include the pinned header.
+            header.prepare(ui);
             let top = header.height_for(ui.width);
-            let height = self.height_for(ui.width);
+            let height = content.height_for(ui.width);
             let body = rect_f(0., 0., ui.width, height);
             let (bar, scroll) =
                 ui.input
                     .measure_scrollbar(ui.height, top, height - top, scroll, |key| {
-                        let mut r = self.section(key, body)?;
+                        let mut r = content.section(key, body)?;
                         r.top -= top;
                         r.bottom -= top;
                         Some(r)
@@ -96,7 +97,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> PageExt<'a, A, P>
                     animation,
                 },
                 |ui| header.present(ui, r),
-                |ui| self.present(ui, body),
+                |ui| content.present(ui, body),
             );
         })
     }

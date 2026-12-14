@@ -152,11 +152,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'
         let bounds = rect_f(0., 0., self.width, self.height);
         with_opacity(self.rt, opacity, || {
             self.viewport(0., slide, bounds, |ui| {
+                let title_rect = rect_f(ui.left, 8., 300., 50.);
+                ui.input.immediate_paint(title_rect);
                 draw_text(
                     ui.rt,
                     ui.dw,
                     title,
-                    rect_f(ui.left, 8., 300., 50.),
+                    title_rect,
                     28.,
                     WEIGHT_SEMIBOLD,
                     ui.pal.text_primary,
@@ -210,11 +212,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'
                 .motion
                 .sample(Track::Scrollbar, u8::from(active) as f32);
             let width = 3. + (crate::tokens::SCROLL_THUMB_WIDTH - 3.) * t;
-            fill_rounded_rect(
-                self.rt,
+            self.retained_paint(
                 rect_f(self.width - 9. - width / 2., bar.top, width, bar.length),
-                width / 2.,
-                self.pal.text_muted,
+                move |s, r| fill_rounded_rect(s.rt, r, width / 2., s.pal.text_muted),
             );
         }
     }

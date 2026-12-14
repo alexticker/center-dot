@@ -74,7 +74,7 @@ fn runtime_cost() {
         });
         assert_eq!(w.focused_node(), Some(last));
     }
-    for total in [100u32, 1000] {
+    for (total, padding) in [(100u32, 0.), (1000, 0.), (1000, 1.)] {
         let mut app = TestApp::with_model(
             140.,
             320.,
@@ -82,6 +82,7 @@ fn runtime_cost() {
             move |slot, env| {
                 let count = slot.get_or_insert_with(|| env.runtime.signal(0u32));
                 column::<u32, ()>()
+                    .padding(padding)
                     .children((0..total).map(|i| {
                         let value = count.clone();
                         button(bind(Key("row", i.into()), move || {
@@ -100,7 +101,7 @@ fn runtime_cost() {
         measure("idle frame", 1000, || {
             black_box(app.refresh());
         });
-        measure(&format!("one button among {total} rows"), 100, || {
+        measure(&format!("one of {total}, padding {padding}"), 100, || {
             app.model.as_ref().unwrap().update(|n| *n += 1);
             black_box(app.refresh());
         });
