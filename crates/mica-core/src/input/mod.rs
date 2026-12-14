@@ -432,10 +432,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             })
             .or_else(|| self.node_at(self.active_index(action)?))
     }
+    /// Visible fragment of an active control, suitable for a popup anchor.
+    /// Overscan rows keep their identity but have no anchor outside the viewport.
     pub fn node_anchor(&self, node: NodeId) -> Option<Hit<A>> {
         let c = self.active_control(node)?;
-        Some(Hit {
-            area: c.viewport.intersect(c.hit.area),
+        let area = c.viewport.intersect(c.hit.area);
+        (area.left < area.right && area.top < area.bottom).then_some(Hit {
+            area,
             action: c.hit.action,
         })
     }

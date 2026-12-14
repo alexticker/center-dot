@@ -214,8 +214,24 @@ fn repeated_actions_have_independent_toggle_animation_and_clipped_anchors() {
 }
 
 #[test]
+fn overscan_nodes_are_mounted_without_offscreen_popup_anchors() {
+    let mut input = WindowRuntime::<u8>::default();
+    input.begin_pass(false);
+    input.push_viewport(10., 10., rect_f(10., 10., 60., 40.));
+    for (x, y) in [(60., 0.), (0., 42.), (-30., 10.), (0., -20.)] {
+        input.register(rect_f(x, y, 20., 20.), 1, || unreachable!());
+    }
+    input.pop_viewport();
+    input.end_pass();
+    for i in 0..4 {
+        let node = input.node_at(i).unwrap();
+        assert!(input.node_anchor(node).is_none());
+    }
+}
+
+#[test]
 fn visible_bounds_clip_in_window_coordinates() {
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     let fallback = rect_f(0., 0., 60., 40.);
     let area = rect_f(40., 20., 40., 20.);
     assert_eq!(
