@@ -74,6 +74,9 @@ impl Surface<'_> {
         let state = input.toggle_base(toggle_hit(right, cy), action, checked, || {
             (name.to_owned(), kind)
         });
+        if !input.needs_paint(toggle_hit(right, cy)) {
+            return;
+        }
         self.paint_toggle(
             toggle_track(right, cy),
             if checked { labels.on } else { labels.off },

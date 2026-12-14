@@ -38,6 +38,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     }
     pub fn group(&self, group: SettingsGroup) {
         let height = group.bottom() - group.top;
+        if !self
+            .input
+            .needs_paint(rect_f(self.left, group.top, self.card_width(), height))
+        {
+            return;
+        }
         draw_fluent_card(
             self.rt,
             rect_f(self.left, group.top, self.card_width(), height),
@@ -66,6 +72,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     }
 
     pub fn row_label(&self, y: f32, icon: &str, name: &str) {
+        if !self.input.needs_paint(rect_f(self.left, y, 234., ROW)) {
+            return;
+        }
         if !icon.is_empty() {
             draw_fluent_icon(
                 self.rt,

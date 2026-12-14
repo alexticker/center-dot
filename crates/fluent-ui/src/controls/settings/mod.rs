@@ -184,6 +184,9 @@ pub struct ToggleCard<'a, A> {
     checked: bool,
 }
 impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
+    pub fn height_for(&self, width: f32) -> f32 {
+        self.card.height_for(width, SWITCH_WIDTH)
+    }
     pub fn semantics(&self) -> (&'a str, Kind) {
         (self.card.title, Kind::Toggle(self.checked))
     }
@@ -198,8 +201,10 @@ impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
         bounds: (f32, f32, f32),
         labels: ToggleLabels<'_>,
     ) {
-        self.card
-            .paint(surface, self.card.parts(bounds, SWITCH_WIDTH), 0., false);
+        let parts = self.card.parts(bounds, SWITCH_WIDTH);
+        if input.needs_paint(parts.bounds) {
+            self.card.paint(surface, parts, 0., false);
+        }
         surface.toggle(
             input,
             self.anchor(bounds),
@@ -222,7 +227,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         content: impl FnOnce(&mut Self, D2D_RECT_F),
     ) -> f32 {
         let p = card.parts(self.card_bounds(y), width.max(0.));
-        card.paint(self.surface(), p, 0., false);
+        if self.input.needs_paint(p.bounds) {
+            card.paint(self.surface(), p, 0., false);
+        }
         content(self, p.trailing);
         p.bounds.bottom
     }

@@ -20,13 +20,17 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             .toggle_base(area, id, checked.unwrap_or(true), || {
                 (label.to_owned(), checked.map_or(Kind::Mixed, Kind::Toggle))
             });
-        self.surface().paint_checkbox(area, label, checked, state);
+        if self.input.needs_paint(area) {
+            self.surface().paint_checkbox(area, label, checked, state);
+        }
     }
     pub fn radio(&mut self, area: Rect, label: &str, id: A, selected: bool) {
         let state = self.input.toggle_base(area, id, selected, || {
             (label.to_owned(), Kind::Choice(selected))
         });
-        self.surface().paint_radio(area, label, state);
+        if self.input.needs_paint(area) {
+            self.surface().paint_radio(area, label, state);
+        }
     }
 
     /// Values and selection are one-based. Zero means no current rating.

@@ -55,7 +55,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             self.input.visible_bounds(r, bounds)?;
             self.input.animate_region(r);
         }
-        Some(progress)
+        self.input.needs_paint(r).then_some(progress)
     }
 
     pub fn progress_bar(&mut self, r: Rect, label: &str, id: A, progress: Progress) {

@@ -89,6 +89,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         let (over, down) = self
             .input
             .register(r, id, || (label.to_owned(), role(selected)));
+        if !self.input.needs_paint(r) {
+            return;
+        }
         let p = self.pal;
         let mut bg = if selected {
             p.nav_selected_bg

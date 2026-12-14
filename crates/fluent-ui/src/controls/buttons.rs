@@ -29,7 +29,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         describe: impl FnOnce() -> (String, Kind),
     ) {
         let state = self.input.button_base(r, action, describe);
-        self.surface().paint_button(r, label, accent, state);
+        if self.input.needs_paint(r) {
+            self.surface().paint_button(r, label, accent, state);
+        }
     }
     pub fn disabled_button(&self, r: D2D_RECT_F, label: &str) {
         draw_fluent_disabled_button(self.rt, self.dw, r, label, false, self.pal);
@@ -38,14 +40,18 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
     pub fn disabled_action(&mut self, r: D2D_RECT_F, label: &str, action: A) {
         self.input
             .passive(r, action, || (label.to_owned(), Kind::DisabledButton));
-        self.disabled_button(r, label);
+        if self.input.needs_paint(r) {
+            self.disabled_button(r, label);
+        }
     }
     /// A host-routed HyperlinkButton. The label is never executed or interpreted as a URI.
     pub fn hyperlink(&mut self, area: D2D_RECT_F, label: &str, id: A) {
         let state = self
             .input
             .button_base(area, id, || (label.to_owned(), Kind::Link));
-        self.surface().paint_hyperlink(area, label, state);
+        if self.input.needs_paint(area) {
+            self.surface().paint_hyperlink(area, label, state);
+        }
     }
 
     pub fn shortcut_buttons(&mut self, y: f32, buttons: ShortcutButtons<'_, A>) {
@@ -92,6 +98,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             .input
             .button_base(r, action, || (name.to_owned(), kind))
             .hover;
+        if !self.input.needs_paint(r) {
+            return;
+        }
         fill_rounded_rect(
             self.rt,
             r,

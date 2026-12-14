@@ -76,7 +76,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             38.,
         );
         let state = self.input.slider_base(area, action, name, value, (lo, hi));
-        self.surface().paint_slider(r, state);
+        if self.input.needs_paint(area) {
+            self.surface().paint_slider(r, state);
+        }
     }
     pub fn number_box(&mut self, r: D2D_RECT_F, field: NumberBox<'_, A>) {
         let NumberBox {
@@ -95,6 +97,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         // A draft owns the focus treatment only on its actual focus node.
         // Once committed, keyboard focus uses the ordinary outer focus ring.
         let edit = edit.filter(|_| self.input.custom_focus(action));
+        if edit.is_none() && !self.input.needs_paint(r) {
+            return;
+        }
         let p = self.pal;
         fill_rounded_rect(
             self.rt,
