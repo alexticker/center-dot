@@ -1,6 +1,6 @@
 //! Async suggestions leave keyboard focus and the IME on the editor.
 use crate::{
-    Element, Input, NodeId, Ui,
+    Element, NodeId, WidgetContext, WindowRuntime,
     draw::*,
     element::Rect,
     input::{Behavior, ControlEvent, Navigation},
@@ -9,8 +9,8 @@ use crate::{
     uia::{Container, Kind},
 };
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::ListControls,
-    controls::extensions::SearchControls,
+    controls::buttons::ButtonsControls, controls::collections::list::ListControls,
+    controls::search::SearchControls,
 };
 use std::ops::Range;
 
@@ -190,10 +190,10 @@ fn placement(r: Rect, w: f32, h: f32, n: usize) -> Option<(Rect, usize)> {
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Popup {
     const NONMODAL: bool = true;
-    fn event(_: &mut Input<A, P>, _: NodeId, _: ControlEvent<A>) -> Navigation<A> {
+    fn event(_: &mut WindowRuntime<A, P>, _: NodeId, _: ControlEvent<A>) -> Navigation<A> {
         Navigation::Pass
     }
-    fn paint_layer(ui: &mut Ui<'_, A, P>, owner: NodeId) {
+    fn paint_layer(ui: &mut WidgetContext<'_, A, P>, owner: NodeId) {
         let state = ui.input.behavior_mut::<Self>(owner);
         let Some((panel, n)) = placement(state.anchor, ui.width, ui.height, state.labels.len())
         else {
@@ -244,50 +244,53 @@ pub fn auto_suggest_box<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     state: &'a AutoSuggestBox,
     choose: impl Fn(usize) -> A + 'a,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, r| {
-        let cursor = ui.input.cursor();
-        ui.search_box(r, id, clear, label, &state.query);
-        if state.status == SuggestionStatus::Closed
-            || state.query.composing()
-            || ui.input.cursor() == cursor
-        {
-            return;
-        }
-        let Some(anchor) = ui
-            .input
-            .visible_bounds(r, rect_f(0., 0., ui.width, ui.height))
-        else {
-            return;
-        };
-        let owner = ui.input.node_at(cursor).unwrap();
-        let start = state
-            .selected
-            .map_or(0, |i| (i + 1).saturating_sub(MAX_ROWS));
-        let len = state.rows.len().clamp(1, MAX_ROWS);
-        let actions = ui.input.record_actions((start..start + len).map(choose));
-        let popup = ui.input.bind_behavior::<Popup>(owner, None);
-        popup.anchor = anchor;
-        popup.actions = actions;
-        popup.status = state.status;
-        popup.selected = state.selected.map(|i| i - start);
-        if state.rows.is_empty() {
-            popup.labels.clear();
-            popup.labels.push(state.message.clone());
-        } else {
-            popup.labels.truncate(len);
-            popup.labels.resize_with(len, String::new);
-            popup
-                .labels
-                .clone_from_slice(&state.rows[start..start + len]);
-        }
-    })
-    .sized(240., 32.)
+    Element::control(
+        state,
+        |_, _| crate::layout::Size::new(240., crate::style::control_height()),
+        move |state, ui, r| {
+            let cursor = ui.input.cursor();
+            ui.search_box(r, id, clear, label, &state.query);
+            if state.status == SuggestionStatus::Closed
+                || state.query.composing()
+                || ui.input.cursor() == cursor
+            {
+                return;
+            }
+            let Some(anchor) = ui
+                .input
+                .visible_bounds(r, rect_f(0., 0., ui.width, ui.height))
+            else {
+                return;
+            };
+            let owner = ui.input.node_at(cursor).unwrap();
+            let start = state
+                .selected
+                .map_or(0, |i| (i + 1).saturating_sub(MAX_ROWS));
+            let len = state.rows.len().clamp(1, MAX_ROWS);
+            let actions = ui.input.record_actions((start..start + len).map(choose));
+            let popup = ui.input.bind_behavior::<Popup>(owner, None);
+            popup.anchor = anchor;
+            popup.actions = actions;
+            popup.status = state.status;
+            popup.selected = state.selected.map(|i| i - start);
+            if state.rows.is_empty() {
+                popup.labels.clear();
+                popup.labels.push(state.message.clone());
+            } else {
+                popup.labels.truncate(len);
+                popup.labels.resize_with(len, String::new);
+                popup
+                    .labels
+                    .clone_from_slice(&state.rows[start..start + len]);
+            }
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitives::Composition;
+    use crate::text::Composition;
     #[test]
     fn typing_during_preedit_does_not_issue_queries_or_commit_the_menu() {
         let mut s = AutoSuggestBox::default();

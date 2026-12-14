@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::FeedbackControls,
-    controls::extensions::ProgressControls,
+    controls::buttons::ButtonsControls, controls::feedback::FeedbackControls,
+    controls::feedback::progress::ProgressControls,
 };
 use crate::{
     feedback::{Badge, InfoBar, Progress, Severity},
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn badges_and_notices_are_read_only_but_dismiss_has_its_own_hit_and_focus() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut pal = crate::theme::standard(false, rgb(0x123456));
     pal.info_bg = rgb(0xaabbcc);
     pal.success_bg = rgb(0x228844);
@@ -70,7 +70,7 @@ fn badges_and_notices_are_read_only_but_dismiss_has_its_own_hit_and_focus() {
 
 #[test]
 fn reduced_motion_keeps_busy_progress_static_and_exposes_no_false_percent() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     input.motion.enabled = false;
     let pal = crate::theme::standard(false, rgb(0x306090));
     let frame = paint_with(&mut input, &pal, |ui| {
@@ -108,10 +108,10 @@ fn reduced_motion_keeps_busy_progress_static_and_exposes_no_false_percent() {
 
 #[test]
 fn tooltip_paint_follows_clipped_keyboard_target_and_escape_until_next_hover() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut tip = ToolTip::with_painter(crate::tooltip::painter());
     tip.set_locale("zh-CN");
-    let draw = |input: &mut Input<usize>, tip: &mut ToolTip<usize>, dy| {
+    let draw = |input: &mut WindowRuntime<usize>, tip: &mut ToolTip<usize>, dy| {
         paint(input, |ui| {
             ui.viewport(10., dy, rect_f(10., 100., 240., 140.), |ui| {
                 ui.button(rect_f(0., 0., 100., 32.), "Open", 1, false);

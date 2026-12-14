@@ -9,8 +9,8 @@ pub(crate) mod segments;
 pub use rows::{DETAIL, ROW, SettingsGroup};
 
 use crate::{
-    Input, Surface, ToggleLabels, Ui, draw::*, layout::Size, motion::Track as MotionTrack,
-    uia::Kind,
+    Surface, ToggleLabels, WidgetContext, WindowRuntime, draw::*, layout::Size,
+    motion::Track as MotionTrack, uia::Kind,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 pub const CARD_HEIGHT: f32 = 68.;
@@ -257,7 +257,7 @@ impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
     pub fn draw<P: Copy + PartialEq>(
         &self,
         surface: Surface<'_>,
-        input: &mut Input<A, P>,
+        input: &mut WindowRuntime<A, P>,
         bounds: (f32, f32, f32),
         labels: ToggleLabels<'_>,
     ) {
@@ -313,7 +313,7 @@ pub(crate) trait SettingsControls<A, P>: Sized {
         children: impl FnOnce(&mut Self, f32) -> f32,
     ) -> f32;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> SettingsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> SettingsControls<A, P> for WidgetContext<'_, A, P> {
     fn card_bounds(&self, y: f32) -> (f32, f32, f32) {
         (self.left, y, self.content_width())
     }

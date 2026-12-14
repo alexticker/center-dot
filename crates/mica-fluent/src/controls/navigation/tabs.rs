@@ -1,4 +1,4 @@
-use crate::{Ui, controls::flag, draw::*, uia::Kind};
+use crate::{WidgetContext, controls::flag, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
 /// For closable tabs and chips the secondary action owns a distinct UIA name.
@@ -27,7 +27,7 @@ pub(crate) trait TabsControls<A, P>: Sized {
     fn tab_strip(&mut self, r: Rect, tabs: &[Tab<'_, A>], selected: A);
     fn chip(&mut self, r: Rect, chip: Tab<'_, A>, selected: bool);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> TabsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> TabsControls<A, P> for WidgetContext<'_, A, P> {
     fn close_glyph(&mut self, r: Rect, id: A, label: &str, ink: Color) {
         let (hover, down) = self
             .input

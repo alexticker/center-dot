@@ -2,7 +2,7 @@
 //! restores focus after Escape, outside dismissal or menu invocation.
 use super::combo::{Anchor, command_menu};
 use crate::{
-    Input, Surface, Ui,
+    Surface, WidgetContext, WindowRuntime,
     draw::*,
     tokens::{BODY, CAPTION, CONTROL_RADIUS},
     uia::{Container, Kind},
@@ -22,6 +22,10 @@ pub struct CommandItem<'a, A> {
     pub icon: Option<&'a str>,
 }
 impl<'a, A> CommandItem<'a, A> {
+    pub(crate) fn width(&self) -> f32 {
+        let pad = if self.icon.is_some() { 40. } else { 24. };
+        (label_width(self.label, BODY, WEIGHT_NORMAL).ceil() + pad).max(64.)
+    }
     pub const fn new(label: &'a str, action: A) -> Self {
         Self {
             label,
@@ -172,6 +176,9 @@ fn split(r: Rect) -> [Rect; 2] {
 
 const BUTTON: f32 = 68.;
 const OVERFLOW: f32 = 44.;
+pub(crate) fn bar_width(count: usize, secondary: bool) -> f32 {
+    count as f32 * BUTTON + if secondary { OVERFLOW } else { 0. }
+}
 
 fn visible_commands(width: f32, count: usize, secondary: bool) -> usize {
     if !secondary && width >= count as f32 * BUTTON {
@@ -181,7 +188,7 @@ fn visible_commands(width: f32, count: usize, secondary: bool) -> usize {
 }
 
 pub(super) fn command_state<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
+    input: &mut WindowRuntime<A, P>,
     r: Rect,
     item: CommandItem<'_, A>,
     kind: Kind,
@@ -220,7 +227,7 @@ pub(crate) trait CommandsControls<A, P>: Sized {
         secondary: &[CommandItem<'_, A>],
     ) -> usize;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> CommandsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> CommandsControls<A, P> for WidgetContext<'_, A, P> {
     /// Use the current checked value and toggle it in the action handler.
     fn command_toggle(&mut self, r: Rect, item: CommandItem<'_, A>, checked: bool) {
         if r.right <= r.left || r.bottom <= r.top {
@@ -411,7 +418,7 @@ mod tests {
 
     #[test]
     fn commands_skip_disabled_items_and_arrows_move_focus_without_activation() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(true);
         for (n, role) in [Kind::ToggleButton(true), Kind::Button, Kind::Button]
             .into_iter()

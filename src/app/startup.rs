@@ -7,8 +7,8 @@ use super::{
     reveal,
 };
 use crate::{
-    desktop::{self, monitors},
-    ui::{HEIGHT, Input, View, WIDTH},
+    platform::{autostart, monitors, tray},
+    ui::{HEIGHT, SettingsState, WIDTH, WindowRuntime},
     update,
 };
 use center_dot::config::Config;
@@ -126,12 +126,12 @@ fn create_app() -> Result<App> {
             main,
             menu,
             dot,
-            user: Input::default(),
+            settings_runtime: WindowRuntime::default(),
             frames: motion::FrameQueue::new(main),
             ime: Default::default(),
-            popup: Input::default(),
+            menu_runtime: WindowRuntime::default(),
             slide: None,
-            view: View::new(cfg.show_at_launch),
+            view: SettingsState::new(&cfg, autostart::is_enabled()),
             updates: update::Updates::default(),
             screens: monitors(),
             palette: palette(cfg.theme),
@@ -140,7 +140,7 @@ fn create_app() -> Result<App> {
             canvas: D2dCanvas::for_window()?,
             caption_icon: None,
             task_icon: None,
-            taskbar: desktop::taskbar_message(),
+            taskbar: tray::taskbar_message(),
             dirty: false,
         };
         app.theme();
@@ -198,10 +198,10 @@ pub(crate) fn run() -> Result<()> {
         }
         if let Some(mut app) = APP.with_borrow_mut(Option::take) {
             app.save();
-            desktop::remove_tray(main);
+            tray::remove(main);
             let _ = UnregisterHotKey(Some(main), 1);
-            app.user.detach_window();
-            app.popup.detach_window();
+            app.settings_runtime.detach_window();
+            app.menu_runtime.detach_window();
             for h in [app.dot, app.menu, main] {
                 let _ = DestroyWindow(h);
             }

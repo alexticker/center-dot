@@ -1,5 +1,5 @@
 //! Theme, animation and notification controls.
-use super::{Action, Env, Gallery, View};
+use crate::{Action, Gallery, View};
 use mica_fluent::{
     SettingsCard, ToggleLabels,
     prelude::{IntoElement, column, settings_card},
@@ -12,7 +12,7 @@ const LABELS: ToggleLabels<'_> = ToggleLabels {
     off: "Off",
 };
 
-pub(super) struct Settings {
+pub(crate) struct Settings {
     theme: usize,
     animate: bool,
     pub enabled: bool,
@@ -35,13 +35,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    const TOP: f32 = 64.;
-
-    pub(super) fn show(&self, env: &Env) -> View<'_> {
-        self.cards().inset([env.left, Self::TOP, env.padding, 16.])
-    }
-
-    fn cards(&self) -> View<'_> {
+    pub(crate) fn show(&self) -> View<'_> {
         use Action::*;
         let choices = widget::segments(
             [
@@ -94,7 +88,7 @@ impl Settings {
             .into_element()
     }
 
-    pub(super) fn set_theme(&mut self, c: &mut Context<Gallery>, n: usize) {
+    pub(crate) fn set_theme(&mut self, c: &mut Context<Gallery>, n: usize) {
         self.theme = n;
         c.set_theme(match n {
             1 => Some(false),
@@ -103,7 +97,7 @@ impl Settings {
         });
     }
 
-    pub(super) fn toggle_animation(&mut self, c: &mut Context<Gallery>) {
+    pub(crate) fn toggle_animation(&mut self, c: &mut Context<Gallery>) {
         self.animate = !self.animate;
         c.animate = self.animate;
     }

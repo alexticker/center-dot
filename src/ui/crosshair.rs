@@ -1,38 +1,41 @@
 //! Appearance and geometry cards for the active marker.
-use super::{Action, ColorTarget, Env, Field, Node, View, fields::field_name, toggle_labels};
-use crate::config::{COLORS, Config, Shape as MarkerShape};
+use super::{
+    Action, ColorTarget, Element, Field, SettingsState, ViewContext, fields::field_name,
+    toggle_labels,
+};
+use center_dot::config::{COLORS, Config, Shape as MarkerShape};
 use mica_fluent::{
     DETAIL, ROW,
     draw::{fill_rounded_rect, rect_f},
-    layout::Track,
+    layout::{Align, Track},
     prelude::{IntoElement, button, column},
     widget,
 };
 
 const GROUP_GAP: f32 = 12.;
-pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
+pub(super) fn mark_page<'a>(env: &ViewContext, c: &Config, v: &'a SettingsState) -> Element<'a> {
     use Action::*;
     let t = |a, b| c.tr(a, b);
     let s = &c.style;
     let range = |icon, name, field| {
-        Node::overlay([
+        Element::overlay([
             widget::setting_title(icon, name),
             super::fields::slider(c, v, field),
         ])
     };
     let switch = |icon, name, id, checked: bool| {
-        Node::overlay([
+        Element::overlay([
             widget::setting_title(icon, name),
             widget::toggle(id, (name, checked), toggle_labels(c)).inset([0., 0., 16., 0.]),
         ])
     };
     let color = |value, target, name| {
-        Node::overlay([
+        Element::overlay([
             widget::setting_title("", t("颜色", "Color")),
             widget::color_button(name, value, Picker(target)),
         ])
     };
-    let style = Node::overlay([
+    let style = Element::overlay([
         widget::setting_title("\u{E9E9}", t("样式", "Style")),
         widget::segmented(
             84.,
@@ -47,9 +50,9 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
     ]);
     let main = t("主色", "Color");
     let mut appearance = vec![
-        Node::overlay([
+        Element::overlay([
             widget::setting_title("\u{E790}", main),
-            Node::row(
+            Element::row(
                 9.,
                 [
                     (
@@ -57,7 +60,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
                         widget::swatches(main, &COLORS, s.color, Color),
                     ),
                     (
-                        Track::fixed(70.),
+                        Track::content().min(70.),
                         button(t("自定义", "Custom"))
                             .name(format!(
                                 "{} #{:06X}",
@@ -66,7 +69,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
                             ))
                             .accent_if(!COLORS.contains(&s.color))
                             .on_click(Picker(ColorTarget::Main))
-                            .inset([0., 12., 0., 12.]),
+                            .align(Align::Stretch, Align::Center),
                     ),
                 ],
             )
@@ -75,7 +78,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
         range("\u{E793}", field_name(Field::Opacity, c), Field::Opacity),
     ];
     let (geometry, center) = if s.shape == MarkerShape::Cross {
-        let thickness = Node::canvas(|s, r| {
+        let thickness = Element::canvas(|s, r| {
             for (dy, h) in [(-6., 1.), (-2., 2.), (3., 3.)] {
                 fill_rounded_rect(
                     s.rt,
@@ -85,7 +88,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
                 );
             }
         });
-        let tee = Node::canvas(|s, r| {
+        let tee = Element::canvas(|s, r| {
             for (dx, dy, w, h) in [
                 (-8., -0.75, 6., 1.5),
                 (2., -0.75, 6., 1.5),
@@ -103,12 +106,12 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
             range("\u{E740}", field_name(Field::Arm, c), Field::Arm),
             ROW,
             [
-                Node::overlay([
+                Element::overlay([
                     range("", field_name(Field::Thickness, c), Field::Thickness),
                     thickness,
                 ]),
                 range("\u{E8AB}", field_name(Field::Gap, c), Field::Gap),
-                Node::overlay([switch("", t("T 形", "T shape"), ToggleT, s.cross.tee), tee]),
+                Element::overlay([switch("", t("T 形", "T shape"), ToggleT, s.cross.tee), tee]),
             ],
         );
         let mut rows = Vec::new();
@@ -141,7 +144,7 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
         (geometry, center)
     } else {
         appearance.push(range("\u{E740}", field_name(Field::Size, c), Field::Size));
-        (Node::empty(), Node::empty())
+        (Element::empty(), Element::empty())
     };
     let mut rows = Vec::new();
     if s.outline_enabled {
@@ -162,18 +165,18 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
         DETAIL,
         rows,
     );
-    let actions = Node::row(
+    let actions = Element::row(
         8.,
         [
-            (Track::flex(1.), Node::empty()),
+            (Track::flex(1.), Element::empty()),
             (
-                Track::fixed(130.),
+                Track::content().min(130.),
                 button(t("保存为预设", "Save preset"))
                     .accent()
                     .on_click(SavePreset),
             ),
             (
-                Track::fixed(110.),
+                Track::content().min(110.),
                 button(t("恢复默认", "Reset style")).on_click(Reset),
             ),
         ],
@@ -186,5 +189,5 @@ pub(super) fn mark_page<'a>(env: &Env, c: &Config, v: &'a View) -> Node<'a> {
         .child(outline.key(super::OUTLINE_GROUP))
         .child(actions)
         .into_element()
-        .inset([env.left, v.clip_top(env.height) + 4., env.padding, 12.])
+        .inset([env.left, 4., env.padding, 12.])
 }

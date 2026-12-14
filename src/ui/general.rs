@@ -1,9 +1,9 @@
-use super::{Action, Env, Node, View, toggle_labels};
-use crate::config::{Config, Shortcut, ThemeMode};
+use super::{Action, Element, SettingsState, ViewContext, toggle_labels};
+use center_dot::config::{Config, Shortcut, ThemeMode};
 use mica_fluent::{
     SettingsCard, ShortcutButtons, ToggleCard,
-    draw::{rect_f, text_size},
     prelude::{IntoElement, button, column, settings_card},
+    theme::ThemePalette,
     widget,
 };
 
@@ -15,7 +15,7 @@ pub enum ToggleSetting {
 }
 
 impl ToggleSetting {
-    pub fn card(self, c: &Config, v: &View) -> ToggleCard<'static, Action> {
+    pub fn card(self, c: &Config, v: &SettingsState) -> ToggleCard<'static, Action> {
         let t = |zh, en| c.tr(zh, en);
         let action = Action::Setting(self);
         match self {
@@ -39,16 +39,16 @@ impl ToggleSetting {
 
 const SHORTCUT_WIDTH: f32 = 320.;
 
-pub(super) fn general(env: &Env, c: &Config, v: &View) -> Node<'static> {
-    let rows = rows(c, v);
-    Node::overlay([
-        button(c.tr("退出应用", "Quit app"))
-            .on_click(Action::Exit)
-            .at(rect_f(env.right() - 105., 17., 105., 32.)),
-        rows.inset([env.left, 60., env.padding, 12.]),
-    ])
+pub(super) fn general(env: &ViewContext, c: &Config, v: &SettingsState) -> Element<'static> {
+    let quit = button(c.tr("退出应用", "Quit app")).on_click(Action::Exit);
+    column()
+        .child(super::title_action(quit))
+        .child(rows(c, v, &env.pal))
+        .into_element()
+        .inset([env.left, 0., env.padding, 12.])
 }
-fn rows(c: &Config, v: &View) -> Node<'static> {
+
+fn rows(c: &Config, v: &SettingsState, pal: &ThemePalette) -> Element<'static> {
     let t = |a, b| c.tr(a, b);
     let toggle = |setting: ToggleSetting| widget::toggle_row(setting.card(c, v), toggle_labels(c));
     let modes = [
@@ -111,13 +111,13 @@ fn rows(c: &Config, v: &View) -> Node<'static> {
             "快捷键已被占用或不受支持，请重新设置",
             "Shortcut unavailable. Choose another one.",
         );
-        rows.push(Node::canvas(move |s, r| s.label(message, r, 12., s.pal.accent)).sized(0., 20.));
+        rows.push(widget::caption(message, 12., pal.accent));
     }
     rows.extend([toggle(ToggleSetting::AutoCheck), update_card(c, v)]);
     column().gap(4.).children(rows).into_element()
 }
 
-fn update_card(c: &Config, v: &View) -> Node<'static> {
+fn update_card(c: &Config, v: &SettingsState) -> Element<'static> {
     use crate::update::{ARCH, Error, State, VERSION};
     let t = |a, b| c.tr(a, b);
     let status = match &v.update {
@@ -159,7 +159,6 @@ fn update_card(c: &Config, v: &View) -> Node<'static> {
         _ => (t("检查更新", "Check for updates"), Action::CheckUpdate),
     };
 
-    let width = (text_size(label, 14., f32::INFINITY).width.ceil() + 24.).max(96.);
     let button = if matches!(v.update, State::Checking | State::Downloading(_)) {
         button(label).disabled().on_click(action)
     } else {
@@ -167,7 +166,7 @@ fn update_card(c: &Config, v: &View) -> Node<'static> {
             .accent_if(action == Action::InstallUpdate)
             .on_click(action)
     };
-    widget::described_setting("\u{E946}", title, status, width, button)
+    widget::described_setting("\u{E946}", title, status, 96., button)
 }
 
 #[cfg(test)]
@@ -176,11 +175,12 @@ mod tests {
     #[test]
     fn shortcut_wrap_and_warning_share_the_scroll_extent() {
         let c = Config::default();
-        let mut v = View::new(false);
-        let normal = rows(&c, &v).height_for(544.);
-        let narrow = rows(&c, &v).height_for(464.);
+        let mut v = SettingsState::new(&c, false);
+        let pal = mica_fluent::theme::standard(false, mica_fluent::rgb(0x305cb0));
+        let normal = rows(&c, &v, &pal).height_for(544.);
+        let narrow = rows(&c, &v, &pal).height_for(464.);
         assert_eq!(narrow, normal + 40.);
         v.key_ok = false;
-        assert_eq!(rows(&c, &v).height_for(464.), narrow + 24.);
+        assert_eq!(rows(&c, &v, &pal).height_for(464.), narrow + 24.);
     }
 }

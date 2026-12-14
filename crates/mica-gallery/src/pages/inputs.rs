@@ -1,5 +1,5 @@
 //! Input examples and the profile-name prompt.
-use super::{Action, Env, Gallery, View};
+use crate::{Action, Gallery, View};
 use mica_fluent::{
     dialog::{Prompt, prompt_validated},
     draw::draw_fluent_card,
@@ -10,7 +10,7 @@ use mica_fluent::{
     window::Context,
 };
 
-pub(super) struct Inputs {
+pub(crate) struct Inputs {
     pub count: u32,
     volume: i32,
     pub sample: usize,
@@ -31,14 +31,7 @@ impl Default for Inputs {
 }
 
 impl Inputs {
-    const TOP: f32 = 64.;
-
-    pub(super) fn show(&self, env: &Env) -> View<'_> {
-        self.content()
-            .inset([env.left, Self::TOP, env.padding, 16.])
-    }
-
-    fn content(&self) -> View<'_> {
+    pub(crate) fn show(&self) -> View<'_> {
         use Action::*;
         let buttons = View::row(
             6.,
@@ -141,7 +134,7 @@ impl Inputs {
             )
         });
         View::overlay([
-            View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
+            View::visual(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
             column()
                 .gap(4.)
                 .children(rows)
@@ -151,26 +144,26 @@ impl Inputs {
         .sized(0., 178.)
     }
 
-    pub(super) fn begin_edit(&mut self) {
+    pub(crate) fn begin_edit(&mut self) {
         self.edit = Some(NumberEdit::new(self.volume));
     }
 
-    pub(super) fn finish(&mut self, save: bool) {
+    pub(crate) fn finish(&mut self, save: bool) {
         if let Some(edit) = self.edit.take() {
             self.volume = edit.finish(self.volume, (0, 100), save);
         }
     }
 
-    pub(super) fn set_volume(&mut self, value: i32) {
+    pub(crate) fn set_volume(&mut self, value: i32) {
         self.finish(false);
         self.volume = value.clamp(0, 100);
     }
 
-    pub(super) fn editing(&self) -> bool {
+    pub(crate) fn editing(&self) -> bool {
         self.edit.is_some()
     }
 
-    pub(super) fn compose(&mut self, event: &mica_fluent::primitives::text::Composition) -> bool {
+    pub(crate) fn compose(&mut self, event: &mica_fluent::text::Composition) -> bool {
         let Some(edit) = &mut self.edit else {
             return false;
         };
@@ -178,20 +171,20 @@ impl Inputs {
         true
     }
 
-    pub(super) fn place_caret(&mut self, x: f32, extend: bool) -> bool {
+    pub(crate) fn place_caret(&mut self, x: f32, extend: bool) -> bool {
         self.edit
             .as_mut()
             .is_some_and(|edit| edit.place_caret(x, extend))
     }
 
-    pub(super) fn type_character(&mut self, ch: char) {
+    pub(crate) fn type_character(&mut self, ch: char) {
         if let Some(e) = &mut self.edit {
             e.character(ch, (0, 100));
         }
     }
 
     /// Return None when no editor has focus, and pass Tab on to the window.
-    pub(super) fn edit_key(&mut self, code: u32, ctrl: bool, shift: bool) -> Option<bool> {
+    pub(crate) fn edit_key(&mut self, code: u32, ctrl: bool, shift: bool) -> Option<bool> {
         let result =
             self.edit
                 .as_mut()?
@@ -199,7 +192,7 @@ impl Inputs {
         Some(result.dispatch(|save| self.finish(save)))
     }
 
-    pub(super) fn rename(&self, c: &mut Context<Gallery>) {
+    pub(crate) fn rename(&self, c: &mut Context<Gallery>) {
         let name = self.profile.clone();
         let dark = c.palette.is_dark;
         c.modal(

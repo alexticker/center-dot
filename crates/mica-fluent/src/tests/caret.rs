@@ -1,16 +1,16 @@
-use crate::{controls::extensions::TextControls, draw::*, rgb};
+use crate::{controls::text::TextControls, draw::*, rgb};
 use windows::Win32::Foundation::RECT;
 #[test]
 fn directwrite_caret_and_click_map_are_independent_of_the_dirty_tile() {
     use crate::{
-        Input,
-        primitives::{Composition, TextEdit},
+        WindowRuntime,
+        text::{Composition, TextEdit},
     };
     let pal = crate::theme::standard(false, rgb(0x305cb0));
     let mut canvas = D2dCanvas::new().unwrap();
     let mut target = D2dCanvas::new().unwrap();
     assert!(target.ensure_size(320, 120));
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     input.focus = Some(1);
     let full = RECT {
         left: 0,
@@ -44,11 +44,15 @@ fn directwrite_caret_and_click_map_are_independent_of_the_dirty_tile() {
                     0.,
                     |_| false,
                     |_| {
-                        crate::Element::widget(move |ui, _| {
-                            ui.viewport(13., -8., rect_f(10., 6., 194., 60.), |ui| {
-                                ui.text_box(rect_f(20., 24., 128., 32.), 1, "Name", edit);
-                            });
-                        })
+                        crate::Element::control(
+                            (),
+                            |_, _| Default::default(),
+                            move |_, ui, _| {
+                                ui.viewport(13., -8., rect_f(10., 6., 194., 60.), |ui| {
+                                    ui.text_box(rect_f(20., 24., 128., 32.), 1, "Name", edit);
+                                });
+                            },
+                        )
                     },
                 );
             },

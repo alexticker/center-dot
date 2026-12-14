@@ -1,5 +1,7 @@
 //! History records a scroll position and the search that led to a sample.
-use super::{Action, Gallery, Page, shell};
+pub(super) mod catalog;
+pub(super) mod shell;
+use super::{Action, Gallery, Page};
 use mica_fluent::window::{Context, Event};
 
 pub(super) struct Visit {

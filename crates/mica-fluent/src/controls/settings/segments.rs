@@ -1,6 +1,6 @@
 //! Measured, equal-width segmented selectors.
 use crate::{
-    Ui,
+    WidgetContext,
     draw::*,
     tokens::{BODY, CONTROL_RADIUS},
     uia::Kind,
@@ -14,7 +14,7 @@ pub(crate) trait SegmentsControls<A, P>: Sized {
     fn segments_width(&self, items: &[(&str, A)]) -> f32;
     fn segments(&mut self, area: D2D_RECT_F, items: &[(&str, A)], active: A);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> SegmentsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> SegmentsControls<A, P> for WidgetContext<'_, A, P> {
     fn segmented(&mut self, y: f32, w: f32, items: &[(&str, A)], active: A) {
         if items.is_empty() {
             return;

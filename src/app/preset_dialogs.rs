@@ -59,8 +59,8 @@ pub(super) fn edit(owner: HWND, index: Option<usize>) {
             if index.is_none() {
                 app.view.page = Page::Presets;
                 app.view.scroll = 0.;
-                app.user.clear_focus();
-                app.user.mouse_leave();
+                app.settings_runtime.clear_focus();
+                app.settings_runtime.mouse_leave();
             }
             app.changed();
             Ok(())
@@ -94,8 +94,8 @@ pub(super) fn delete(owner: HWND, i: usize) {
                 && app.cfg.presets.get(i).is_some_and(|p| p.name == name)
             {
                 app.cfg.presets.remove(i);
-                app.user.clear_focus();
-                app.user.mouse_leave();
+                app.settings_runtime.clear_focus();
+                app.settings_runtime.mouse_leave();
                 app.changed();
             }
         });

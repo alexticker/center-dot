@@ -1,9 +1,9 @@
 //! Sidebar navigation, pages, scrolling, tabs and breadcrumbs.
-use crate::controls::extensions::ButtonsControls;
+use crate::controls::buttons::ButtonsControls;
 pub(crate) mod breadcrumb;
 pub(crate) mod selector;
 pub(crate) mod tabs;
-use crate::{Surface, Ui, draw::*, motion::Track, uia::Kind};
+use crate::{Surface, WidgetContext, draw::*, motion::Track, uia::Kind};
 pub use tabs::Tab;
 use windows::Win32::Graphics::{Direct2D::Common::*, DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING};
 
@@ -46,7 +46,9 @@ pub(crate) trait NavigationControls<A, P>: Sized {
     fn scroll_thumb(&mut self, bar: ScrollBar, dragging: bool);
     fn stepper(&mut self, y: f32, info: &str, actions: Option<[(A, &str); 2]>);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P>
+    for WidgetContext<'_, A, P>
+{
     fn navigation<'t>(&mut self, nav: &[NavItem<'t, A>], active: A) -> Option<&'t str> {
         let selected_index = nav.iter().position(|item| active == item.action)?;
         self.input
@@ -172,7 +174,11 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'
                         (ui.content_width() + 8.).max(0.),
                         bar.height,
                     );
-                    ui.viewport(0., -scroll, clip, body);
+                    ui.viewport(0., clip_top - scroll, clip, |ui| {
+                        let height = std::mem::replace(&mut ui.height, bar.height);
+                        body(ui);
+                        ui.height = height;
+                    });
                 } else {
                     body(ui);
                 }

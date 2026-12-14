@@ -1,4 +1,4 @@
-use crate::{Surface, Ui, draw::*, uia::Kind};
+use crate::{Surface, WidgetContext, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
 use std::{f32::consts::TAU, time::Instant};
@@ -50,7 +50,7 @@ pub(crate) trait ProgressControls<A, P>: Sized {
     fn progress_bar(&mut self, r: Rect, label: &str, id: A, progress: Progress);
     fn progress_ring(&mut self, r: Rect, label: &str, id: A, progress: Progress);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ProgressControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ProgressControls<A, P> for WidgetContext<'_, A, P> {
     // A scrolled-out animation retains its UIA role without requesting frames.
     fn visible_progress(
         &mut self,
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn busy_progress_only_animates_inside_the_viewport() -> windows_core::Result<()> {
         let canvas = D2dCanvas::new()?;
-        let mut input = crate::Input::<u8>::default();
+        let mut input = crate::WindowRuntime::<u8>::default();
         input.begin_pass(true);
         input.motion.enabled = true;
         let pal = crate::theme::current_palette(false);
@@ -222,32 +222,36 @@ mod tests {
             0.,
             |_| false,
             |_| {
-                crate::Element::widget(move |ui, _| {
-                    let busy = Progress::Busy(Instant::now());
-                    // scroll_body below a 50 DIP header, scrolled down 30 DIPs. The
-                    // height reported inside the callback excludes the pinned header.
-                    ui.input.push_viewport(0., 20., rect_f(0., 50., 200., 120.));
-                    for (x, y, visible) in [
-                        (20., 130., true),
-                        (10., 145., true),
-                        (10., 150., false),
-                        (0., 10., false),
-                        (-60., 50., false),
-                    ] {
-                        ui.input.motion.active = false;
-                        assert_eq!(
-                            ui.visible_progress(rect_f(x, y, 40., 10.), "Busy", 1, busy)
-                                .is_some(),
-                            visible
+                crate::Element::control(
+                    (),
+                    |_, _| Default::default(),
+                    move |_, ui, _| {
+                        let busy = Progress::Busy(Instant::now());
+                        // scroll_body below a 50 DIP header, scrolled down 30 DIPs. The
+                        // height reported inside the callback excludes the pinned header.
+                        ui.input.push_viewport(0., 20., rect_f(0., 50., 200., 120.));
+                        for (x, y, visible) in [
+                            (20., 130., true),
+                            (10., 145., true),
+                            (10., 150., false),
+                            (0., 10., false),
+                            (-60., 50., false),
+                        ] {
+                            ui.input.motion.active = false;
+                            assert_eq!(
+                                ui.visible_progress(rect_f(x, y, 40., 10.), "Busy", 1, busy)
+                                    .is_some(),
+                                visible
+                            );
+                            assert_eq!(ui.input.motion.active, visible);
+                        }
+                        ui.input.pop_viewport();
+                        assert!(
+                            ui.visible_progress(rect_f(20., 130., 40., 10.), "Busy", 1, busy)
+                                .is_none()
                         );
-                        assert_eq!(ui.input.motion.active, visible);
-                    }
-                    ui.input.pop_viewport();
-                    assert!(
-                        ui.visible_progress(rect_f(20., 130., 40., 10.), "Busy", 1, busy)
-                            .is_none()
-                    );
-                })
+                    },
+                )
             },
         );
 

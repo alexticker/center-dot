@@ -1,5 +1,5 @@
 //! Tray menu content. Native positioning and animation live in [crate::popup].
-use crate::{Ui, draw::*, popup::Popup, theme::rgba, uia::Kind};
+use crate::{WidgetContext, draw::*, popup::Popup, theme::rgba, uia::Kind};
 pub struct MenuItem<'a, A> {
     pub glyph: &'a str,
     pub label: &'a str,
@@ -10,7 +10,7 @@ pub struct MenuItem<'a, A> {
 pub(crate) trait MenuControls<A, P>: Sized {
     fn menu(&mut self, popup: Popup, items: &[MenuItem<'_, A>]);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> MenuControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> MenuControls<A, P> for WidgetContext<'_, A, P> {
     fn menu(&mut self, popup: Popup, items: &[MenuItem<'_, A>]) {
         let width = popup.width as f32;
         let tint = if self.pal.high_contrast {

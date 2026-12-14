@@ -1,11 +1,13 @@
 use super::*;
 use crate::PageExt;
 use crate::{Element, Icon, NavItem, navigation::Tab, rgb};
-use crate::{controls::extensions::SelectorControls, controls::extensions::TabsControls};
+use crate::{
+    controls::navigation::selector::SelectorControls, controls::navigation::tabs::TabsControls,
+};
 
 #[test]
 fn arrow_navigation_stays_in_its_group_even_when_commands_repeat() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut pal = crate::theme::standard(false, rgb(0x008080));
     pal.high_contrast = true;
     pal.text_primary = rgb(0xff00ff);
@@ -99,8 +101,8 @@ fn narrowing_a_chip_retires_only_the_remove_action_until_it_fits_again() {
 
 #[test]
 fn removing_a_closable_tab_preserves_focus_on_a_neighbor_and_retires_close() {
-    let mut input = Input::<usize>::default();
-    let render = |input: &mut Input<usize>, open: bool| {
+    let mut input = WindowRuntime::<usize>::default();
+    let render = |input: &mut WindowRuntime<usize>, open: bool| {
         paint(input, |ui| {
             let tabs = [
                 Tab {
@@ -147,7 +149,7 @@ fn removing_a_closable_tab_preserves_focus_on_a_neighbor_and_retires_close() {
 
 #[test]
 fn pinned_breadcrumb_and_scrolled_body_do_not_share_a_hit_or_tab_stop() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     paint(&mut input, |ui| {
         let env = ui.context(120.);
         let header = Element::overlay([crate::widget::breadcrumb(
@@ -157,10 +159,10 @@ fn pinned_breadcrumb_and_scrolled_body_do_not_share_a_hit_or_tab_stop() {
         .at(rect_f(20., 56., 100., 32.))])
         .sized(0., 100.);
         let body = Element::overlay([
-            crate::widget::list_row("Contents", 5, true).at(rect_f(0., 176., 500., 64.)),
-            Element::empty().at(rect_f(0., 1190., 100., 10.)),
+            crate::widget::list_row("Contents", 5, true).at(rect_f(0., 76., 500., 64.)),
+            Element::empty().at(rect_f(0., 1090., 100., 10.)),
             crate::widget::stepper("Page 2", Some([(6, "Previous"), (7, "Next")]))
-                .at(rect_f(0., 252., 800., ROW)),
+                .at(rect_f(0., 152., 800., ROW)),
         ]);
         body.page((), |_| false, &env, "Browse", Element::empty(), header)
             .present(ui, env.bounds());

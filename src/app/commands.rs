@@ -3,11 +3,14 @@ use super::{
     APP, App, DELETE_PRESET, EDIT_PRESET, PICK, STARTUP_ERROR, hide, notify, repaint, reveal,
 };
 use crate::{
-    autostart, presets,
+    platform::autostart,
     ui::{self, Action},
     update,
 };
-use center_dot::config::{self, Config};
+use center_dot::{
+    config::{self, Config},
+    mark::presets,
+};
 use mica_fluent::{color, number::NumberEdit};
 use windows::Win32::{
     Foundation::HWND,
@@ -31,8 +34,8 @@ impl App {
             Page(page) => {
                 self.view.page = page;
                 self.view.scroll = 0.;
-                self.user.clear_focus();
-                self.user.mouse_leave();
+                self.settings_runtime.clear_focus();
+                self.settings_runtime.mouse_leave();
             }
             Zoom => self.view.zoom = !self.view.zoom,
             Background => self.view.light = !self.view.light,
@@ -66,7 +69,7 @@ impl App {
             }
             Slide(_) => {}
             Number(f) => {
-                self.user.focus_action(a);
+                self.settings_runtime.focus_action(a);
                 self.view.number = Some((f, NumberEdit::new(f.get(&self.cfg))));
             }
             Reset => self.cfg.style = Default::default(),
@@ -137,11 +140,13 @@ impl App {
         if self.cfg != old {
             match a {
                 ToggleOutline if self.cfg.style.outline_enabled => {
-                    self.user.request_reveal(ui::OUTLINE_GROUP)
+                    self.settings_runtime.request_reveal(ui::OUTLINE_GROUP)
                 }
-                ToggleDot if self.cfg.style.cross.dot => self.user.request_reveal(ui::CENTER_GROUP),
+                ToggleDot if self.cfg.style.cross.dot => {
+                    self.settings_runtime.request_reveal(ui::CENTER_GROUP)
+                }
                 LinkColor if self.cfg.style.cross.dot_color.is_some() => {
-                    self.user.request_reveal(ui::CENTER_GROUP)
+                    self.settings_runtime.request_reveal(ui::CENTER_GROUP)
                 }
                 _ => {}
             }

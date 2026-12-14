@@ -1,6 +1,6 @@
 //! Fixed-pitch compact rows and groups. Use SettingsCard for adaptive content.
 use super::SettingsControls;
-use crate::{ToggleLabels, Ui, draw::*, settings::ToggleCard};
+use crate::{ToggleLabels, WidgetContext, draw::*, settings::ToggleCard};
 
 pub const ROW: f32 = 56.;
 pub const DETAIL: f32 = 46.;
@@ -32,7 +32,7 @@ pub(crate) trait RowsControls<A, P>: Sized {
     fn row_label(&self, y: f32, icon: &str, name: &str);
     fn toggle_row(&mut self, y: f32, row: ToggleCard<'_, A>, labels: ToggleLabels<'_>);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> RowsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> RowsControls<A, P> for WidgetContext<'_, A, P> {
     fn group(&self, group: SettingsGroup) {
         let height = group.bottom() - group.top;
         if !self

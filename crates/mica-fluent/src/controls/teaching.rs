@@ -1,7 +1,7 @@
 //! An anchored TeachingTip, sharing dismissal and focus restoration with flyouts.
-use crate::controls::extensions::ButtonsControls;
+use crate::controls::buttons::ButtonsControls;
 use crate::{
-    Element, Input, NodeId, Ui,
+    Element, NodeId, WidgetContext, WindowRuntime,
     draw::*,
     element::Rect,
     input::{Behavior, ControlEvent, Navigation},
@@ -32,7 +32,11 @@ struct Tip {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Tip {
-    fn event(input: &mut Input<A, P>, owner: NodeId, event: ControlEvent<A>) -> Navigation<A> {
+    fn event(
+        input: &mut WindowRuntime<A, P>,
+        owner: NodeId,
+        event: ControlEvent<A>,
+    ) -> Navigation<A> {
         match event {
             ControlEvent::Activate(_, _) if input.active_trigger() == Some(owner) => {
                 input.close_layer();
@@ -50,7 +54,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Tip {
         }
     }
 
-    fn paint_layer(ui: &mut Ui<'_, A, P>, owner: NodeId) {
+    fn paint_layer(ui: &mut WidgetContext<'_, A, P>, owner: NodeId) {
         let tip = std::mem::take(ui.input.behavior_mut::<Self>(owner));
         let width = (ui.width - 8.).clamp(0., 336.);
         let text_width = (width - 32.).max(0.);
@@ -132,32 +136,37 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Tip {
 pub fn teaching_tip<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     tip: TeachingTip<'a, A>,
 ) -> Element<'a, A, P> {
-    let label = tip.trigger.0;
-    let width = (label_width(label, 14., WEIGHT_NORMAL) + 24.).max(64.);
-    Element::widget(move |ui, r| {
-        let index = ui.input.cursor();
-        ui.button(r, label, tip.trigger.1, false);
-        let owner = ui.input.node_at(index).expect("teaching tip trigger");
-        let showing = ui.input.pending_trigger::<Tip>() == Some(owner);
-        let anchor = ui
-            .input
-            .visible_bounds(r, rect_f(0., 0., ui.width, ui.height));
-        let actions = ui
-            .input
-            .record_actions(std::iter::once(tip.close.1).chain(tip.action.map(|(_, a)| a)));
-        let state = ui.input.bind_behavior::<Tip>(owner, None);
-        if showing {
-            state.anchor = anchor;
-            state.actions = actions;
-            tip.title.clone_into(&mut state.title);
-            tip.message.clone_into(&mut state.message);
-            tip.close.0.clone_into(&mut state.close);
-            if let Some((caption, _)) = tip.action {
-                caption.clone_into(&mut state.action);
+    Element::control(
+        tip,
+        |tip, _| {
+            let width = (label_width(tip.trigger.0, 14., WEIGHT_NORMAL) + 24.).max(64.);
+            crate::layout::Size::new(width, crate::style::control_height())
+        },
+        move |tip, ui, r| {
+            let label = tip.trigger.0;
+            let index = ui.input.cursor();
+            ui.button(r, label, tip.trigger.1, false);
+            let owner = ui.input.node_at(index).expect("teaching tip trigger");
+            let showing = ui.input.pending_trigger::<Tip>() == Some(owner);
+            let anchor = ui
+                .input
+                .visible_bounds(r, rect_f(0., 0., ui.width, ui.height));
+            let actions = ui
+                .input
+                .record_actions(std::iter::once(tip.close.1).chain(tip.action.map(|(_, a)| a)));
+            let state = ui.input.bind_behavior::<Tip>(owner, None);
+            if showing {
+                state.anchor = anchor;
+                state.actions = actions;
+                tip.title.clone_into(&mut state.title);
+                tip.message.clone_into(&mut state.message);
+                tip.close.0.clone_into(&mut state.close);
+                if let Some((caption, _)) = tip.action {
+                    caption.clone_into(&mut state.action);
+                }
             }
-        }
-    })
-    .sized(width, 32.)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -165,7 +174,7 @@ mod tests {
     use super::*;
     #[test]
     fn escape_and_explicit_actions_restore_the_exact_trigger() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         input.register_keyed("first", Rect::default(), 1, || unreachable!());
         input.register_keyed("second", Rect::default(), 1, || unreachable!());

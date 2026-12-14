@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::CommandsControls,
-    controls::extensions::RowsControls, controls::extensions::SegmentsControls,
-    controls::extensions::SelectionControls, controls::extensions::SettingsControls,
+    controls::buttons::ButtonsControls, controls::commands::CommandsControls,
+    controls::selection::SelectionControls, controls::settings::SettingsControls,
+    controls::settings::rows::RowsControls, controls::settings::segments::SegmentsControls,
 };
 
 #[test]
@@ -160,11 +160,11 @@ fn mixed_checkbox_radio_group_and_rating_offer_different_selection_contracts() {
     let mut input = Window::default();
     let draw = |ui: &mut View<'_>| {
         let row = |y| rect_f(12., y, 160., 32.);
-        ui.checkbox_state(row(8.), "All", 1, None);
-        ui.checkbox_state(row(44.), "Music", 2, Some(false));
+        crate::widget::checkbox("All", 1, None).present(ui, row(8.));
+        crate::widget::checkbox("Music", 2, Some(false)).present(ui, row(44.));
         ui.selection_group(true, |ui| {
-            ui.radio(row(80.), "Quiet", 3, false);
-            ui.radio(row(116.), "Normal", 4, true);
+            crate::widget::radio("Quiet", 3, false).present(ui, row(80.));
+            crate::widget::radio("Normal", 4, true).present(ui, row(116.));
         });
         ui.rating(row(152.), "Quality", 2, &[5, 6, 7, 8, 9]);
     };
@@ -477,7 +477,7 @@ fn an_event_merges_changed_regions_and_can_refresh_unbound_content() {
 
 #[test]
 fn localized_settings_wrap_without_moving_focus_to_another_field() {
-    use crate::{Element, primitives::text::TextEdit};
+    use crate::{Element, text::TextEdit};
     let mut input = Window::default();
     let editor = TextEdit::new("测试");
     let form = |ui: &mut View<'_>, width| {

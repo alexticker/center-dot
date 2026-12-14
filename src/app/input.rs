@@ -48,13 +48,16 @@ impl App {
         let y = (l.0 >> 16) as i16 as f32 / scale;
         let scroll = (h == self.main).then(|| {
             let (width, height) = self.viewport();
-            (self.user.scrollbar(height, self.view.scroll), width)
+            (
+                self.settings_runtime.scrollbar(height, self.view.scroll),
+                width,
+            )
         });
         if h == self.main && msg == WM_LBUTTONDOWN {
             self.cancel_composition();
             if let Some((field, edit)) = &mut self.view.number
                 && self
-                    .user
+                    .settings_runtime
                     .at(x, y, Action::fixed)
                     .is_some_and(|hit| hit.action == Action::Number(*field))
                 && edit.place_caret(x, pressed(VK_SHIFT))
@@ -64,14 +67,14 @@ impl App {
                 return;
             }
         }
-        let event = self.input(h).mouse(h, msg, (x, y), scroll, Action::fixed);
+        let event = self.runtime(h).mouse(h, msg, (x, y), scroll, Action::fixed);
         if h == self.main && msg == WM_LBUTTONDOWN && !matches!(event, Pointer::Scroll(_)) {
             self.finish_number(true);
         }
         match event {
             Pointer::Scroll(offset) => self.scroll_to(offset),
             Pointer::Activate(a) => {
-                if !self.input(h).activate_control(a) {
+                if !self.runtime(h).activate_control(a) {
                     self.action(a);
                 }
             }
@@ -84,10 +87,7 @@ impl App {
         if self.ime.cancel(self.main)
             && let Some((field, draft)) = &mut self.view.number
         {
-            draft.composition(
-                &mica_fluent::primitives::text::Composition::Cancel,
-                field.bounds(),
-            );
+            draft.composition(&mica_fluent::text::Composition::Cancel, field.bounds());
             let field = *field;
             self.repaint_editor(field);
         }
@@ -137,8 +137,12 @@ impl App {
     pub(super) fn reveal_hit(&mut self, hit: ui::Hit) {
         if !hit.action.fixed() {
             let (_, height) = self.viewport();
-            let bar = self.user.scrollbar(height, self.view.scroll);
-            let offset = bar.reveal(self.view.scroll, height, self.user.reveal_nested(hit));
+            let bar = self.settings_runtime.scrollbar(height, self.view.scroll);
+            let offset = bar.reveal(
+                self.view.scroll,
+                height,
+                self.settings_runtime.reveal_nested(hit),
+            );
             if offset != self.view.scroll {
                 self.scroll_to(offset);
             }
@@ -169,17 +173,17 @@ impl App {
         }
         use mica_fluent::input::Navigation;
         let menu = h == self.menu;
-        let result = self.input(h).navigate(key, pressed(VK_SHIFT));
+        let result = self.runtime(h).navigate(key, pressed(VK_SHIFT));
         match result {
             Navigation::Handled => {}
             Navigation::Activate(a) => {
-                if !self.input(h).activate_control(a) {
+                if !self.runtime(h).activate_control(a) {
                     self.action(a)
                 }
             }
             Navigation::Select(a) => {
                 self.action(a);
-                if !menu && let Some(hit) = self.user.focused() {
+                if !menu && let Some(hit) = self.settings_runtime.focused() {
                     self.reveal_hit(hit)
                 }
             }
@@ -188,7 +192,7 @@ impl App {
                 return true;
             }
             Navigation::Focus(focus) => {
-                let target = self.input(h).focused();
+                let target = self.runtime(h).focused();
                 if !menu && let Some(hit) = target {
                     self.reveal_hit(hit);
                 }
@@ -198,7 +202,10 @@ impl App {
             }
             Navigation::Page(dir) if !menu => {
                 let (_, height) = self.viewport();
-                let step = self.user.scrollbar(height, self.view.scroll).page_step();
+                let step = self
+                    .settings_runtime
+                    .scrollbar(height, self.view.scroll)
+                    .page_step();
                 self.scroll_to(self.view.scroll + dir as f32 * step);
                 return true;
             }
@@ -215,7 +222,7 @@ impl App {
                 self.save();
             }
             Navigation::Pass if menu && matches!(key, 38 | 40) => {
-                self.input(h).advance(if key == 38 { -1 } else { 1 })
+                self.runtime(h).advance(if key == 38 { -1 } else { 1 })
             }
             _ => return false,
         }

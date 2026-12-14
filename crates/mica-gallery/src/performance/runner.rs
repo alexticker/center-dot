@@ -5,7 +5,7 @@ use super::super::{
     samples::{Command, SAMPLES},
 };
 use mica_fluent::{
-    Input,
+    WindowRuntime,
     draw::{D2dCanvas, DamageSet, rect_f},
     prelude::button,
     rgb,
@@ -164,7 +164,7 @@ impl Drop for Target {
 struct Fixture {
     canvas: D2dCanvas,
     target: Target,
-    input: Input<Action, Page>,
+    input: WindowRuntime<Action, Page>,
     gallery: Gallery,
     palette: ThemePalette,
     dpi: u32,
@@ -193,7 +193,7 @@ impl Fixture {
             bottom: size.1,
             ..Default::default()
         };
-        let input = Input::default();
+        let input = WindowRuntime::default();
         let pending = Rc::new(Cell::new(None::<DamageSet>));
         input.set_damage_waker({
             let pending = pending.clone();

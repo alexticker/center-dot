@@ -1,6 +1,6 @@
 //! Typed UI actions, navigation and transient settings state.
 use super::{Field, ToggleSetting};
-use crate::config::{Shape, ThemeMode};
+use center_dot::config::{Config, Shape, ThemeMode};
 use mica_fluent::number::NumberEdit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -49,8 +49,6 @@ pub enum Action {
     Open,
     Exit,
 }
-pub type Hit = mica_fluent::Hit<Action>;
-pub type Input = mica_fluent::Input<Action, Page>;
 
 impl Action {
     pub fn fixed(self) -> bool {
@@ -61,7 +59,7 @@ impl Action {
     }
 }
 
-pub struct View {
+pub struct SettingsState {
     pub scroll: f32,
     pub page: Page,
     pub visible: bool,
@@ -75,15 +73,15 @@ pub struct View {
     pub update: crate::update::State,
     pub overlay_ok: bool,
 }
-impl View {
-    pub fn new(visible: bool) -> Self {
+impl SettingsState {
+    pub fn new(config: &Config, launch: bool) -> Self {
         Self {
             scroll: 0.,
             page: Page::Mark,
-            visible,
+            visible: config.show_at_launch,
             zoom: true,
             light: false,
-            launch: crate::autostart::is_enabled(),
+            launch,
             recording: false,
             number: None,
             key_ok: true,

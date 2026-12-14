@@ -1,14 +1,14 @@
 //! A single-line query with keyboard editing and UI Automation Value support.
-use crate::controls::extensions::TextControls;
 use crate::controls::text::Field;
-use crate::{Ui, draw::*, uia::Kind};
+use crate::controls::text::TextControls;
+use crate::{WidgetContext, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
-pub use crate::primitives::SearchBox;
+pub use mica_core::text::SearchBox;
 pub(crate) trait SearchControls<A, P>: Sized {
     fn search_box(&mut self, area: Rect, id: A, clear: A, placeholder: &str, state: &SearchBox);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> SearchControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> SearchControls<A, P> for WidgetContext<'_, A, P> {
     /// The host applies edits, handles commit/cancel and owns the results list.
     fn search_box(&mut self, area: Rect, id: A, clear: A, placeholder: &str, state: &SearchBox) {
         let w = area.right - area.left;

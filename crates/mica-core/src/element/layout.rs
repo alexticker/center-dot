@@ -251,7 +251,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// A custom control with borrowed state or multiple input targets.
     /// Measurement may run more than once. Only presentation registers targets.
     /// Use [Self::retained] for a single target with replayable paint.
-    pub fn with_content<T: 'a>(
+    pub fn control<T: 'a>(
         child: T,
         measure: impl Fn(&T, Constraints) -> Size + 'a,
         present: impl FnOnce(T, &mut WidgetContext<'_, A, P>, Rect) + 'a,

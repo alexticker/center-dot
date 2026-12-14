@@ -5,7 +5,7 @@
 use super::ListViewport;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
-use crate::{Ui, draw::*, uia::Kind};
+use crate::{WidgetContext, draw::*, uia::Kind};
 use std::ops::Range;
 
 /// Recompute this lightweight value on resize. Use the same measurement for
@@ -140,7 +140,7 @@ pub(crate) trait GridControls<A, P>: Sized {
         image: impl FnOnce(&Self, Rect, Color),
     );
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> GridControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> GridControls<A, P> for WidgetContext<'_, A, P> {
     /// Build visible tiles only. A callback can compose arbitrary controls,
     /// or call [Self::grid_tile] for standard single-selection behavior.
     fn virtual_grid(
@@ -173,6 +173,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> GridControls<A, P> for Ui<'_, A, 
         let (over, down) = self
             .input
             .register(r, id, || (label.to_owned(), Kind::ListItem(selected)));
+        if !self.input.needs_paint(r) {
+            return;
+        }
         let p = self.pal;
         let ink = if selected && p.high_contrast {
             fill_rounded_rect(self.rt, r, 4., p.accent);

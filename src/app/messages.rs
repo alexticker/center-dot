@@ -5,8 +5,8 @@ use super::{
     startup::settings_bounds,
 };
 use crate::{
-    desktop::{self, monitors},
-    ui::{self, Action, Input, MENU},
+    platform::{monitors, tray},
+    ui::{self, Action, MENU, WindowRuntime},
     update,
 };
 use mica_fluent::uia;
@@ -48,10 +48,10 @@ impl App {
                 }
                 repaint(h);
             }
-            desktop::TRAY => match l.0 as u16 as u32 {
+            tray::MESSAGE => match l.0 as u16 as u32 {
                 NIN_SELECT | KEY_SELECT => self.action(Action::Open),
                 WM_CONTEXTMENU => {
-                    self.popup = Input::default();
+                    self.menu_runtime = WindowRuntime::default();
                     self.slide = MENU.show(
                         self.menu,
                         self.main,
@@ -63,12 +63,12 @@ impl App {
             },
             OPEN => self.action(Action::Open),
             WM_SIZE if h == self.main && w.0 != SIZE_MINIMIZED as usize => self.resize(),
-            WM_MOUSEWHEEL if h == self.main && self.user.top_layer().is_some() => {
+            WM_MOUSEWHEEL if h == self.main && self.settings_runtime.top_layer().is_some() => {
                 self.key(h, if (w.0 >> 16) as i16 > 0 { 38 } else { 40 });
             }
-            WM_MOUSEWHEEL if h == self.main && !self.user.captured() => {
+            WM_MOUSEWHEEL if h == self.main && !self.settings_runtime.captured() => {
                 let delta = (w.0 >> 16) as i16 as f32;
-                let rest = self.user.wheel_message(
+                let rest = self.settings_runtime.wheel_message(
                     h,
                     l,
                     self.draw_dpi(h),
@@ -124,20 +124,20 @@ impl App {
                 }
                 if h == self.main && self.view.number.is_some() {
                     self.finish_number(true);
-                    self.user.clear_focus();
+                    self.settings_runtime.clear_focus();
                     repaint(h);
                 }
-                self.input(h).dismiss_layers();
-                self.input(h).cancel_capture();
+                self.runtime(h).dismiss_layers();
+                self.runtime(h).cancel_capture();
                 return false;
             }
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => self.mouse(h, msg, l),
             WM_MOUSELEAVE => {
-                self.input(h).mouse_leave();
+                self.runtime(h).mouse_leave();
                 repaint(h);
             }
             WM_CAPTURECHANGED => {
-                self.input(h).cancel_capture();
+                self.runtime(h).cancel_capture();
                 repaint(h);
             }
             WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION

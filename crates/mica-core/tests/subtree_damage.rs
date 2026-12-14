@@ -293,7 +293,7 @@ fn a_reveal_during_layout_also_invalidates_the_unpainted_root_rows() {
         124.,
         false,
         |reveal, env| {
-            Element::with_content(
+            Element::control(
                 (),
                 |_, _| Default::default(),
                 move |(), ui, area| {

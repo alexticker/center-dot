@@ -325,7 +325,7 @@ fn text_pattern_reads_directwrite_lines_and_the_committed_selection() -> Result<
         120.,
         edit,
         |edit, _| {
-            Element::<u8>::with_content(
+            Element::<u8>::control(
                 (),
                 |_, _| Default::default(),
                 move |(), ui, area| {

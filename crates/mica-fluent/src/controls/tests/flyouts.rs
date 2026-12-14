@@ -1,5 +1,5 @@
 use super::*;
-use crate::{controls::extensions::ComboControls, controls::extensions::CommandsControls};
+use crate::{controls::combo::ComboControls, controls::commands::CommandsControls};
 
 #[test]
 fn combo_virtualizes_rows_and_preserves_the_uncommitted_value_until_enter() {

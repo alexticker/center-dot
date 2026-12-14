@@ -1,12 +1,12 @@
 //! Indexes are process-local. On disk use titles so adding a sample cannot
 //! silently change the user's favorites or history.
-use super::{
+use crate::{
     Page,
     samples::{Family, SAMPLES},
 };
 use std::{fs, path::PathBuf, sync::LazyLock};
 
-pub(super) const FAMILIES: [(Family, &str, &str); 5] = [
+pub(crate) const FAMILIES: [(Family, &str, &str); 5] = [
     (Family::Basic, "Basic input", "\u{E73A}"),
     (Family::Collections, "Collections", "\u{ECA5}"),
     (Family::Navigation, "Navigation", "\u{E8B5}"),
@@ -14,13 +14,13 @@ pub(super) const FAMILIES: [(Family, &str, &str); 5] = [
     (Family::Settings, "Settings controls", "\u{E9E9}"),
 ];
 
-pub(super) fn family_title(family: Family) -> &'static str {
+pub(crate) fn family_title(family: Family) -> &'static str {
     FAMILIES
         .iter()
         .find(|(f, ..)| *f == family)
         .map_or("Controls", |&(_, name, _)| name)
 }
-pub(super) fn title(page: Page) -> &'static str {
+pub(crate) fn title(page: Page) -> &'static str {
     match page {
         Page::Home => "Home",
         Page::All => "All controls",
@@ -36,7 +36,7 @@ pub(super) fn title(page: Page) -> &'static str {
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Shelf {
+pub(crate) enum Shelf {
     #[default]
     Featured,
     Recent,
@@ -93,7 +93,7 @@ static FEATURED: LazyLock<Vec<usize>> = LazyLock::new(|| {
 });
 
 #[derive(Default)]
-pub(super) struct Library {
+pub(crate) struct Library {
     pub favorites: Vec<usize>,
     pub recent: Vec<usize>,
     pub shelf: Shelf,

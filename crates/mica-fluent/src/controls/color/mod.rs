@@ -2,7 +2,7 @@
 pub(crate) mod model;
 pub mod picker;
 pub use crate::color_dialog::choose;
-use crate::{Ui, controls::flag, draw::*, motion::Track, rgb, uia::Kind};
+use crate::{WidgetContext, controls::flag, draw::*, motion::Track, rgb, uia::Kind};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING;
 pub(crate) trait ColorControls<A, P>: Sized {
     fn swatches(
@@ -15,7 +15,7 @@ pub(crate) trait ColorControls<A, P>: Sized {
     );
     fn color_button(&mut self, y: f32, label: &str, color: u32, action: A);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ColorControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ColorControls<A, P> for WidgetContext<'_, A, P> {
     fn swatches(
         &mut self,
         (right, y): (f32, f32),

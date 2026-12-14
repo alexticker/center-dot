@@ -1,30 +1,18 @@
-//! Preview geometry and the corresponding fixed area used by scrolling and UIA.
-use super::{Action, Env, LEFT, Node, PREVIEW_BASE_HEIGHT, Page, View};
-use crate::{config::Config, desktop::Screen};
+//! Live preview and its two corner commands.
+use super::{Action, Element, PREVIEW_BASE_HEIGHT, SettingsState, ViewContext};
+use crate::platform::Screen;
+use center_dot::{config::Config, mark::Bitmap};
 use mica_fluent::{
     ButtonContent, Surface,
     draw::{fill_rounded_rect, rect_f, stroke_rounded_rect},
+    element::Rect,
+    layout::{Align, Track},
     rgb,
     uia::Kind,
     widget,
 };
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-pub(super) fn mark_growth(height: f32) -> f32 {
-    ((height - PREVIEW_BASE_HEIGHT) * 0.4)
-        .round()
-        .clamp(0., 210.)
-}
 
-impl View {
-    pub(super) fn clip_top(&self, height: f32) -> f32 {
-        if self.page == Page::Mark {
-            192. + mark_growth(height)
-        } else {
-            0.
-        }
-    }
-}
-pub(super) fn nav_crosshair(surface: Surface<'_>, area: D2D_RECT_F) {
+pub(super) fn nav_crosshair(surface: Surface<'_>, area: Rect) {
     // The open ring needs a little more reach than the denser 16 DIP font icons.
     let cx = (area.left + area.right) / 2.;
     let cy = (area.top + area.bottom) / 2.;
@@ -65,31 +53,37 @@ pub(super) fn nav_crosshair(surface: Surface<'_>, area: D2D_RECT_F) {
     }
 }
 
-pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> Node<'a> {
+pub(super) fn preview<'a>(
+    env: &ViewContext,
+    c: &'a Config,
+    v: &SettingsState,
+    m: &'a Screen,
+) -> Element<'a> {
     let scale = env.scale;
-    let card_width = env.content_width();
-    let extra = mark_growth(env.height);
-    let cy = 124. + extra / 2.;
+    let growth = ((env.height - PREVIEW_BASE_HEIGHT) * 0.4)
+        .round()
+        .clamp(0., 210.);
+    let card_height = (124. + growth).max(2. * mica_fluent::style::control_height() + 32.);
     let (bg, fg, muted, grid) = if v.light {
         (rgb(0xfafafa), rgb(0x222530), rgb(0x606773), rgb(0xd4d7dd))
     } else {
         (rgb(0x1b2029), rgb(0xf9fafb), rgb(0xb2bdcd), rgb(0x383f4c))
     };
-    let area = rect_f(LEFT, 62., card_width, 124. + extra);
-    let (width, height) = crate::mark::Bitmap::dimensions(&c.style, m.width(), m.height());
+    let (width, height) = Bitmap::dimensions(&c.style, m.width(), m.height());
     let zoom = if v.zoom {
-        ((104. + extra) * scale / width.max(height) as f32)
+        ((card_height - 20.) * scale / width.max(height) as f32)
             .floor()
             .clamp(1., 8.)
     } else {
         1.
     };
-    let background = Node::canvas(move |s, area| {
+    let background = Element::canvas(move |s, area| {
         fill_rounded_rect(s.rt, area, 7., bg);
         stroke_rounded_rect(s.rt, area, 7., 1., s.pal.surface_border);
-        let cx = LEFT + card_width / 2.;
-        let columns = ((card_width / 2. - 12.) / 16.) as i32;
-        let rows = ((cy - 74.) / 16.) as i32;
+        let cx = (area.left + area.right) / 2.;
+        let cy = (area.top + area.bottom) / 2.;
+        let columns = ((cx - area.left - 12.) / 16.) as i32;
+        let rows = ((cy - area.top - 12.) / 16.) as i32;
         for ix in -columns..=columns {
             for iy in -rows..=rows {
                 if ix.abs() <= 3 && iy.abs() <= 3
@@ -110,41 +104,40 @@ pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> 
                 );
             }
         }
-        s.label(
-            c.tr("实时预览", "Live preview"),
-            rect_f(LEFT + 16., 73., 120., 26.),
-            12.,
-            muted,
-        );
         super::mark_bitmap(s, scale, &m.bitmap(c), cx, cy, zoom);
-        let res = format!("{} × {}", m.width(), m.height());
-        s.label(
-            &res,
-            rect_f(LEFT + 16., 151. + extra, 138., 26.),
-            12.,
-            muted,
-        );
     })
-    .invalidate_on(super::PREVIEW)
-    .at(area);
-    let zoom_text = format!("{zoom}×");
-    Node::overlay([
+    .invalidate_on(super::PREVIEW);
+    let change_background = widget::overlay_button(
+        Action::Background,
+        c.tr("浅色预览背景", "Light preview background"),
+        Kind::Toggle(v.light),
+        ButtonContent::Icon(if v.light { "\u{E708}" } else { "\u{E706}" }),
+        fg,
+    );
+    let change_zoom = widget::overlay_text(
+        Action::Zoom,
+        c.tr("放大预览", "Zoom preview"),
+        Kind::Toggle(v.zoom),
+        format!("{zoom}×"),
+        fg,
+    );
+    let commands = |edge, label, command| {
+        Element::row(12., [(Track::flex(1.), label), (Track::content(), command)])
+            .align(Align::Stretch, edge)
+            .inset([16., 13., 12., 10.])
+    };
+    Element::overlay([
         background,
-        widget::overlay_button(
-            Action::Background,
-            c.tr("浅色预览背景", "Light preview background"),
-            Kind::Toggle(v.light),
-            ButtonContent::Icon(if v.light { "\u{E708}" } else { "\u{E706}" }),
-            fg,
-        )
-        .at(rect_f(env.right() - 46., 75., 34., 30.)),
-        widget::overlay_text(
-            Action::Zoom,
-            c.tr("放大预览", "Zoom preview"),
-            Kind::Toggle(v.zoom),
-            zoom_text,
-            fg,
-        )
-        .at(rect_f(env.right() - 60., 146. + extra, 48., 30.)),
+        commands(
+            Align::Start,
+            widget::caption(c.tr("实时预览", "Live preview"), 12., muted),
+            change_background,
+        ),
+        commands(
+            Align::End,
+            widget::caption(format!("{} × {}", m.width(), m.height()), 12., muted),
+            change_zoom,
+        ),
     ])
+    .sized(0., card_height)
 }

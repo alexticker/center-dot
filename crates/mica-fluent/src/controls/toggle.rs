@@ -1,10 +1,10 @@
 //! Switches use the same bounds for drawing, keyboard input and automation.
 use crate::paint::FluentPaint;
 use crate::{
-    Element, Input, Surface,
+    Element, Surface, WindowRuntime,
     draw::*,
+    input::ToggleState,
     layout::Size,
-    primitives::ToggleState,
     tokens::{BODY, TOGGLE_HEIGHT, TOGGLE_LABEL_GAP, TOGGLE_WIDTH},
     uia::Kind,
 };
@@ -69,7 +69,7 @@ pub trait TogglePaint {
     fn paint_toggle_row(&self, area: D2D_RECT_F, name: &str, value: &str, state: ToggleState);
     fn toggle<A: Copy + PartialEq, P: Copy + PartialEq>(
         &self,
-        input: &mut Input<A, P>,
+        input: &mut WindowRuntime<A, P>,
         right: (f32, f32),
         action: A,
         checked: bool,
@@ -102,7 +102,7 @@ impl TogglePaint for Surface<'_> {
 
     fn toggle<A: Copy + PartialEq, P: Copy + PartialEq>(
         &self,
-        input: &mut Input<A, P>,
+        input: &mut WindowRuntime<A, P>,
         (right, cy): (f32, f32),
         action: A,
         checked: bool,
@@ -129,7 +129,6 @@ fn toggle_hit(right: f32, cy: f32) -> D2D_RECT_F {
 }
 
 pub(crate) enum SwitchTarget {
-    Fill,
     Compact,
     Command,
 }
@@ -142,29 +141,30 @@ pub(crate) fn switch<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     (name, checked): (&'a str, bool),
     labels: ToggleLabels<'a>,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, mut area| {
-        if !TRACK_SIZE.fits_in(area) {
-            return;
-        }
-        if !matches!(target, SwitchTarget::Fill) {
+    Element::control(
+        target,
+        |_, _| Size::new(crate::style::toggle_width(), crate::style::control_height()),
+        move |target, ui, mut area| {
+            if !TRACK_SIZE.fits_in(area) {
+                return;
+            }
             let hit = toggle_hit(area.right, (area.top + area.bottom) * 0.5);
             area.left = area.left.max(hit.left);
             area.top = area.top.max(hit.top);
             area.bottom = area.bottom.min(hit.bottom);
-        }
-        let state = ui.input.toggle_base(area, action, checked, || {
-            let kind = match target {
-                SwitchTarget::Command => Kind::ToggleButton(checked),
-                _ => Kind::Toggle(checked),
-            };
-            (name.into(), kind)
-        });
-        if ui.input.needs_paint(area) {
-            let label = if checked { labels.on } else { labels.off };
-            paint_switch(ui.surface(), area, label, state);
-        }
-    })
-    .measured(|_| Size::new(crate::style::toggle_width(), crate::style::control_height()))
+            let state = ui.input.toggle_base(area, action, checked, || {
+                let kind = match target {
+                    SwitchTarget::Command => Kind::ToggleButton(checked),
+                    SwitchTarget::Compact => Kind::Toggle(checked),
+                };
+                (name.into(), kind)
+            });
+            if ui.input.needs_paint(area) {
+                let label = if checked { labels.on } else { labels.off };
+                paint_switch(ui.surface(), area, label, state);
+            }
+        },
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -201,7 +201,7 @@ mod tests {
             assert_eq!(toggle.semantics(), ("Startup", Kind::Toggle(true)));
             let (right, y) = toggle.anchor((192., 60., 544.));
             assert_eq!((right, y), (720., cy));
-            let mut input = Input::<u8, u8>::default();
+            let mut input = WindowRuntime::<u8, u8>::default();
             input.register(toggle_hit(right, y), 1, || {
                 ("Startup".into(), Kind::Toggle(true))
             });

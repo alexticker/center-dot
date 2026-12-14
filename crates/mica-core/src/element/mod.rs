@@ -36,11 +36,6 @@ pub struct Element<'a, A, P = ()> {
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
-    /// Declare a leaf with access to input and paint resources during projection.
-    /// Use [Self::with_content] when its desired size depends on borrowed state.
-    pub fn widget(present: impl FnOnce(&mut WidgetContext<'_, A, P>, Rect) + 'a) -> Self {
-        Self::with_content((), |_, _| Size::default(), move |(), ui, r| present(ui, r))
-    }
     pub fn empty() -> Self {
         Self::overlay([])
     }
@@ -142,7 +137,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// A custom visual has no access to input registration. The renderer
     /// can skip it entirely when the invalid region misses its bounds.
     pub fn canvas(paint: impl FnOnce(Surface<'_>, Rect) + 'a) -> Self {
-        Self::with_content(
+        Self::control(
             (),
             |_, _| Default::default(),
             move |(), ui, r| {
@@ -189,7 +184,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         paint: impl FnOnce(Surface<'_>, Rect, f32, bool) + 'a,
     ) -> Self {
         let text = name.into();
-        Self::with_content(
+        Self::control(
             (),
             |_, _| Default::default(),
             move |(), ui, r| {

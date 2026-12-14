@@ -1,6 +1,6 @@
 //! List item with a thumbnail slot and optional secondary commands.
-use crate::controls::extensions::ButtonsControls;
-use crate::{Ui, draw::*, rgb, uia::Kind};
+use crate::controls::buttons::ButtonsControls;
+use crate::{WidgetContext, draw::*, rgb, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 pub struct ListItem<'a, A> {
     pub name: &'a str,
@@ -9,17 +9,20 @@ pub struct ListItem<'a, A> {
     pub selected_label: &'a str,
     pub selected: bool,
 }
+pub(crate) fn slot(card: D2D_RECT_F) -> D2D_RECT_F {
+    rect_f(card.left + 12., card.top + 8., 56., 48.)
+}
 pub(crate) trait ThumbnailControls<A, P>: Sized {
     fn list_item(&mut self, y: f32, item: ListItem<'_, A>) -> D2D_RECT_F;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ThumbnailControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ThumbnailControls<A, P> for WidgetContext<'_, A, P> {
     /// Draw a list row and return its thumbnail slot for the host to populate.
     fn list_item(&mut self, y: f32, item: ListItem<'_, A>) -> D2D_RECT_F {
         let right = self.right();
         let custom = item.actions.is_some();
         let card = rect_f(self.left, y, self.content_width(), 64.);
         draw_fluent_card(self.rt, card, 0., false, self.pal);
-        let tile = rect_f(self.left + 12., y + 8., 56., 48.);
+        let tile = slot(card);
         fill_rounded_rect(self.rt, tile, 5., rgb(0x202733));
         let available = if custom { right - 270. } else { right - 110. };
         let name_width = available - self.left - 82.;

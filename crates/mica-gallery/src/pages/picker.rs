@@ -1,5 +1,5 @@
 //! Color-picker state and host-owned hexadecimal input.
-use super::{Action, Env, Gallery, View};
+use crate::{Action, Gallery, View};
 use mica_fluent::{
     dialog::{Prompt, prompt_validated},
     picker::{Channel, ColorPicker, PickerActions, PickerColor, Spectrum},
@@ -11,7 +11,7 @@ const COLORS: [u32; 8] = [
     0xe74856, 0xff8c00, 0xfcc000, 0x10893e, 0x008575, 0x0067c0, 0x744da9, 0xc239b3,
 ];
 
-pub(super) struct Picker {
+pub(crate) struct Picker {
     pub color: PickerColor,
     pub hsv: bool,
     spectrum: Spectrum,
@@ -27,10 +27,7 @@ impl Default for Picker {
 }
 
 impl Picker {
-    pub(super) fn show(&mut self, env: &Env) -> View<'_> {
-        self.card().inset([env.left, 64., env.padding, 20.])
-    }
-    fn card(&mut self) -> View<'_> {
+    pub(crate) fn show(&mut self) -> View<'_> {
         widget::color_picker(ColorPicker {
             color: self.color,
             hsv: self.hsv,
@@ -47,11 +44,11 @@ impl Picker {
         })
     }
 
-    pub(super) fn swatch(&mut self, rgb: u32) {
+    pub(crate) fn swatch(&mut self, rgb: u32) {
         self.color = PickerColor::from_argb((self.color.argb() & 0xff000000) | rgb)
     }
 
-    pub(super) fn adjust_spectrum(&mut self, code: u32) {
+    pub(crate) fn adjust_spectrum(&mut self, code: u32) {
         let ch = if matches!(code, 37 | 39) {
             Channel::Saturation
         } else {
@@ -61,7 +58,7 @@ impl Picker {
         self.color.set_channel(ch, self.color.channel(ch) + delta);
     }
 
-    pub(super) fn edit_hex(&self, c: &mut Context<Gallery>) {
+    pub(crate) fn edit_hex(&self, c: &mut Context<Gallery>) {
         let mut color = self.color;
         let dark = c.palette.is_dark;
         c.modal(

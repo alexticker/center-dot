@@ -2,21 +2,15 @@
 //! Run with cargo run -p mica-gallery
 
 mod art;
-mod catalog;
 mod components;
-mod inputs;
+mod navigation;
 mod pages;
 mod performance;
-mod picker;
-mod routing;
 mod samples;
-mod settings;
-mod shell;
 
 use components::Components;
-use inputs::Inputs;
-use picker::Picker;
-use settings::Settings;
+use navigation::{catalog, shell};
+use pages::{inputs::Inputs, picker::Picker, settings::Settings};
 
 use mica_fluent::{
     PageExt,
@@ -105,7 +99,7 @@ fn test_context(width: f32) -> Env {
 struct Gallery {
     page: Page,
     expanded: Option<bool>,
-    history: Vec<routing::Visit>,
+    history: Vec<navigation::Visit>,
     search: SearchBox,
     results: Vec<usize>,
     cursor: Option<usize>,
@@ -196,7 +190,7 @@ impl Gallery {
                     code,
                     c.scroll,
                     c.height - shell::TOP,
-                    self.layout(c.width).content(c.width),
+                    self.components.viewport.get(),
                 ) else {
                     return false;
                 };
@@ -271,7 +265,7 @@ impl Application for Gallery {
         })
     }
 
-    fn editing(&self, input: &mica_fluent::Input<Action, Page>) -> bool {
+    fn editing(&self, input: &mica_fluent::WindowRuntime<Action, Page>) -> bool {
         input.focus == Some(Action::Search)
             || self.inputs.editing()
             || (matches!(self.page, Page::Details(_)) && self.demo.editing())
@@ -290,15 +284,15 @@ impl Application for Gallery {
             !self.history.is_empty(),
         );
         let bg = pages::background(&env);
-        let panel = rect_f(
-            layout.pane,
-            shell::TOP,
-            env.width - layout.pane + 10.,
-            env.height - shell::TOP + 10.,
-        );
         let chrome = View::overlay([
             top,
-            View::canvas(move |s, r| fill_rounded_rect(s.rt, r, 8., bg)).at(panel),
+            View::visual(move |s, mut r| {
+                // Keep only the upper-left corner rounded at the edge of the window.
+                r.right += 10.;
+                r.bottom += 10.;
+                fill_rounded_rect(s.rt, r, 8., bg)
+            })
+            .inset([layout.pane, shell::TOP, 0., 0.]),
         ]);
         let (left, pad, offset) = (env.left, env.padding, env.scroll);
         env.height -= shell::TOP;
@@ -308,14 +302,14 @@ impl Application for Gallery {
                 let heading = self.heading(&env);
                 let content = match p {
                     Page::Details(index) => self.demo.show(&env, index),
-                    Page::Basics => self.inputs.show(&env),
+                    Page::Basics => self.inputs.show(),
                     Page::More => self.components.show(&env, offset),
-                    Page::Picker => self.picker.show(&env),
+                    Page::Picker => self.picker.show(),
                     Page::Performance => self.performance.show(&env),
-                    Page::Settings => self.settings.show(&env),
+                    Page::Settings => self.settings.show(),
                     _ => unreachable!(),
                 };
-                View::overlay([heading, content])
+                View::stack(0., [heading, content]).inset([left, 0., pad, 20.])
             }
         };
         body.scrolling(self.page, Self::fixed, shell::TOP, offset, chrome)

@@ -61,7 +61,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         measure: impl Fn(&T, Constraints) -> Size + 'a,
         show: impl FnOnce(T, &mut Control<'_, '_, A, P>) + 'a,
     ) -> Self {
-        Self::with_content(state, measure, move |state, ui, bounds| {
+        Self::control(state, measure, move |state, ui, bounds| {
             show(state, &mut Control { ui, bounds })
         })
     }

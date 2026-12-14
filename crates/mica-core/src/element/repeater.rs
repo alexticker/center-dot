@@ -356,7 +356,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     ) -> Self {
         let key = key.into();
         let height = state.extent().min(320.) as f32;
-        Self::with_content(
+        Self::control(
             (),
             move |_, _| crate::layout::Size::new(200., height),
             move |(), ui, r| {

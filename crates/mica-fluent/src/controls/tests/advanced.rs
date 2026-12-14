@@ -1,6 +1,6 @@
 use super::*;
 use crate::PageExt;
-use crate::controls::extensions::ButtonsControls;
+use crate::controls::buttons::ButtonsControls;
 use crate::{AutoSuggestBox, Element, ItemsRepeater, Key, SuggestionKey, TeachingTip};
 
 #[test]
@@ -100,9 +100,9 @@ fn teaching_tip_repositions_and_closes_when_scrolling_hides_its_anchor() {
 
 #[test]
 fn repeater_stable_keys_keep_focus_but_recycling_never_redirects_a_press() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut model = ItemsRepeater::new(1_000_000, 36.);
-    let render = |input: &mut Input<usize>, model: &mut ItemsRepeater, first: usize| {
+    let render = |input: &mut WindowRuntime<usize>, model: &mut ItemsRepeater, first: usize| {
         paint(input, |ui| {
             Element::items_repeater(
                 Key("list", 0),

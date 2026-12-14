@@ -1,10 +1,10 @@
-//! NumberBox and slider presentation. Editing state lives in [crate::primitives].
+//! NumberBox and slider presentation. Editing state lives in [crate::text].
 pub use crate::input::fraction;
-use crate::{Ui, draw::*, tokens::SLIDER_THUMB_INSET, uia::Kind};
-use crate::{controls::extensions::TextControls, paint::FluentPaint};
+use crate::{WidgetContext, draw::*, tokens::SLIDER_THUMB_INSET, uia::Kind};
+use crate::{controls::text::TextControls, paint::FluentPaint};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
-pub use crate::primitives::{EditResult, NumberEdit};
+pub use mica_core::text::{EditResult, NumberEdit};
 /// The editor may cover a larger range than the slider.
 pub struct NumberBox<'a, A> {
     pub name: &'a str,
@@ -13,6 +13,25 @@ pub struct NumberBox<'a, A> {
     pub bounds: (i32, i32),
     pub unit: &'a str,
     pub edit: Option<&'a NumberEdit>,
+}
+impl<A> NumberBox<'_, A> {
+    fn suffix_width(&self) -> f32 {
+        if self.unit.is_empty() {
+            10.
+        } else {
+            (label_width(self.unit, 13., WEIGHT_NORMAL).ceil() + 8.).max(26.)
+        }
+    }
+    pub(crate) fn desired_size(&self) -> crate::layout::Size {
+        let width = [self.bounds.0, self.bounds.1]
+            .into_iter()
+            .map(|n| label_width(&n.to_string(), 14., WEIGHT_NORMAL).ceil())
+            .fold(0., f32::max);
+        crate::layout::Size::new(
+            (width + 8. + self.suffix_width()).max(72.),
+            crate::style::control_height(),
+        )
+    }
 }
 pub struct Slider<'a, A> {
     pub name: &'a str,
@@ -48,7 +67,7 @@ pub(crate) trait NumberControls<A, P>: Sized {
     fn slider(&mut self, r: D2D_RECT_F, slider: Slider<'_, A>);
     fn number_box(&mut self, r: D2D_RECT_F, field: NumberBox<'_, A>);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for WidgetContext<'_, A, P> {
     /// Keep the numeric editor available when the row is too narrow to fit
     /// both controls after the label column.
     fn slider_number(
@@ -98,6 +117,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for Ui<'_, A
         control.paint(|surface, _| surface.paint_slider(r, state));
     }
     fn number_box(&mut self, r: D2D_RECT_F, field: NumberBox<'_, A>) {
+        let suffix = field.suffix_width().min((r.right - r.left).max(0.));
         let NumberBox {
             name,
             action,
@@ -141,7 +161,6 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for Ui<'_, A
             },
         );
 
-        let suffix = if unit.is_empty() { 10. } else { 26. };
         let available = (r.right - suffix - r.left - 3.).max(0.);
         if let Some(e) = edit {
             self.edit_line(
@@ -169,7 +188,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NumberControls<A, P> for Ui<'_, A
         }
         self.label(
             unit,
-            rect_f(r.right - 24., r.top, 22., 32.),
+            rect_f(
+                r.right - suffix + 2.,
+                r.top,
+                (suffix - 4.).max(0.),
+                r.bottom - r.top,
+            ),
             13.,
             p.text_secondary,
         );

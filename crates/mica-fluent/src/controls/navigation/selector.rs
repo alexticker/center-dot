@@ -1,6 +1,6 @@
 //! Two single-select navigation patterns with left and right arrow navigation.
 use crate::{
-    Ui,
+    WidgetContext,
     draw::*,
     uia::{Container, Kind},
 };
@@ -8,6 +8,16 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
 const GAP: f32 = 20.;
 
+fn selector_width(title: &str) -> f32 {
+    label_width(title, 16., WEIGHT_SEMIBOLD).ceil() + 2.
+}
+pub(crate) fn desired_width<A>(items: &[(&str, A)]) -> f32 {
+    items
+        .iter()
+        .map(|(title, _)| selector_width(title))
+        .sum::<f32>()
+        + GAP * items.len().saturating_sub(1) as f32
+}
 fn item_widths(available: f32, labels: &[f32]) -> (f32, f32) {
     let gaps = labels.len().saturating_sub(1) as f32;
     let gap = GAP.min(available * 0.2 / gaps.max(1.));
@@ -19,7 +29,7 @@ pub(crate) trait SelectorControls<A, P>: Sized {
     fn selector_bar(&mut self, r: Rect, name: &str, items: &[(&str, A)], active: A);
     fn icon_selector(&mut self, area: Rect, name: &str, items: &[(&str, &str, A)], active: A);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectorControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectorControls<A, P> for WidgetContext<'_, A, P> {
     /// A left-aligned SelectorBar with a measured label and underline per item.
     /// Supply a unique action per item. Arrow keys switch the active tab.
     fn selector_bar(&mut self, r: Rect, name: &str, items: &[(&str, A)], active: A) {
@@ -28,7 +38,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectorControls<A, P> for Ui<'_,
         }
         let labels: Vec<_> = items
             .iter()
-            .map(|(title, _)| measure_text(self.dw, title, 16., WEIGHT_SEMIBOLD).0.ceil() + 2.)
+            .map(|(title, _)| selector_width(title))
             .collect();
         let (gap, ratio) = item_widths(r.right - r.left, &labels);
         let height = r.bottom - r.top;

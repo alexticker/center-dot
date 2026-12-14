@@ -12,13 +12,13 @@
 //! assert!(name.undo());
 //! assert_eq!(name.text(), "A");
 //! ```
-pub use crate::primitives::{Composition, TextEdit, text::TextInputClient};
 use crate::{
-    Ui,
+    WidgetContext,
     draw::*,
     tokens::{BODY, CONTROL_RADIUS},
     uia::Kind,
 };
+pub use mica_core::text::{Composition, TextEdit, edit::TextInputClient};
 
 use windows::Win32::Graphics::{
     Direct2D::{Common::D2D_RECT_F as Rect, D2D1_DRAW_TEXT_OPTIONS_NONE},
@@ -54,7 +54,7 @@ pub(crate) trait TextControls<A, P>: Sized {
         right: bool,
     );
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> TextControls<A, P> for WidgetContext<'_, A, P> {
     /// Plain text with ValuePattern and TextPattern support. Keep the editor in
     /// application state and route focused input to its key and IME methods.
     fn text_box(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit) {
@@ -288,7 +288,7 @@ mod tests {
     fn native_hit_offsets_never_split_a_surrogate_pair() {
         let text = "a中😀z";
         let bytes: Vec<_> = (0..=6)
-            .map(|at| crate::primitives::text::utf8_offset(text, at))
+            .map(|at| mica_core::text::edit::utf8_offset(text, at))
             .collect();
         assert_eq!(bytes, [0, 1, 4, 4, 8, 9, 9]);
     }

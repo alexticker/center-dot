@@ -34,7 +34,6 @@ pub(super) struct Sample {
     pub icon: &'static str,
     pub kind: Example,
     heading: &'static str,
-    body: f32,
     code: &'static str,
 }
 
@@ -66,7 +65,6 @@ pub(super) enum Command {
     Copy,
 }
 
-const TOP: f32 = 136.;
 const PERCENT: (i32, i32) = (0, 100);
 
 pub(super) struct Demo {
@@ -140,13 +138,6 @@ impl Demo {
         }
     }
 
-    fn body_height(&self, sample: &Sample) -> f32 {
-        if sample.kind == Example::SettingsExpander && self.expanded {
-            sample.body + 2. * (mica_fluent::ROW + 1.)
-        } else {
-            sample.body
-        }
-    }
     #[cfg(test)]
     fn height(&mut self, index: usize, width: f32) -> f32 {
         self.show(&crate::test_context(width), index)
@@ -166,47 +157,57 @@ impl Demo {
             _ => None,
         };
         let sample = &SAMPLES[index];
-        let x = env.left;
-        let w = env.content_width();
-        let bottom = TOP + self.body_height(sample);
-        let height = bottom - TOP + source::height(sample.code, self.opened);
-        let source = source::show(env, bottom, sample.code, self.opened, self.copied);
-        View::overlay([
-            widget::caption(sample.description, 14., env.pal.text_primary)
-                .passive(
-                    Action::Demo(Command::Description),
-                    sample.description,
-                    Kind::Label,
-                )
-                .at(rect_f(x, 64., w, 24.)),
-            View::canvas(move |s, r| {
-                draw_text(
-                    s.rt,
-                    s.dw,
-                    sample.heading,
-                    r,
-                    14.,
-                    WEIGHT_SEMIBOLD,
-                    s.pal.text_primary,
-                    ALIGN_LEFT,
-                )
-            })
-            .at(rect_f(x, 100., w, 24.)),
-            View::canvas(move |s, r| {
-                fill_rounded_rect(s.rt, r, 8., s.pal.window_bg);
-                stroke_rounded_rect(
-                    s.rt,
-                    rect_f(x + 0.5, TOP + 0.5, w - 1., height - 1.),
-                    7.5,
-                    1.,
-                    s.pal.surface_border,
-                );
-            })
-            .at(rect_f(x, TOP, w, height)),
-            self.preview(env, sample.kind),
-            source,
-        ])
-        .inset([0., 0., 0., 24.])
+        let source = source::show(sample.code, self.opened, self.copied);
+        let example = View::stack(
+            0.,
+            [
+                self.preview(env, sample.kind).inset([24., 0., 0., 0.]),
+                source,
+            ],
+        );
+        View::stack(
+            12.,
+            [
+                widget::caption(sample.description, 14., env.pal.text_primary)
+                    .passive(
+                        Action::Demo(Command::Description),
+                        sample.description,
+                        Kind::Label,
+                    )
+                    .sized(0., 24.),
+                View::visual(move |s, r| {
+                    draw_text(
+                        s.rt,
+                        s.dw,
+                        sample.heading,
+                        r,
+                        14.,
+                        WEIGHT_SEMIBOLD,
+                        s.pal.text_primary,
+                        ALIGN_LEFT,
+                    )
+                })
+                .sized(0., 24.),
+                View::overlay([
+                    View::visual(move |s, r| {
+                        fill_rounded_rect(s.rt, r, 8., s.pal.window_bg);
+                        stroke_rounded_rect(
+                            s.rt,
+                            rect_f(
+                                r.left + 0.5,
+                                r.top + 0.5,
+                                r.right - r.left - 1.,
+                                r.bottom - r.top - 1.,
+                            ),
+                            7.5,
+                            1.,
+                            s.pal.surface_border,
+                        );
+                    }),
+                    example,
+                ]),
+            ],
+        )
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -536,7 +537,7 @@ mod tests {
 
     #[test]
     fn inline_composition_is_transient_and_uses_the_focused_editor() {
-        use mica_fluent::primitives::Composition::{Cancel, Commit, Update};
+        use mica_fluent::text::Composition::{Cancel, Commit, Update};
         let mut demo = Demo::default();
         demo.select_page(page(Example::SearchBox));
         demo.event(Event::Activate(Act(Query)));

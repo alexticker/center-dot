@@ -324,3 +324,95 @@ fn natural_size_follows_visible_text_and_text_scale() {
         });
     }
 }
+
+#[test]
+fn static_and_bound_actions_share_visuals_and_accessible_names() {
+    use mica_fluent::feedback::Progress;
+    let mut fixed: TestApp<u8> = TestApp::new(240., 192., |_| {
+        column()
+            .gap(4.)
+            .child(button("Save").accent().name("Save draft").on_click(1))
+            .child(button("Delete").disabled().name("Delete draft").on_click(2))
+            .child(radio_button("Private").selected(true).on_select(3))
+            .child(widget::progress_bar("Upload", 4, Progress::Percent(255)))
+            .child(widget::progress_ring("Sync", 5, Progress::Percent(34)))
+            .child(list_row("Archive").selected(true).on_select(6))
+            .into_element()
+    });
+    let mut bound: TestApp<u8> = TestApp::new(240., 192., |_| {
+        column()
+            .gap(4.)
+            .child(
+                button(bind("save", || "Save".to_owned()))
+                    .accent()
+                    .name("Save draft")
+                    .on_click(1),
+            )
+            .child(
+                button(bind("delete", || "Delete".to_owned()))
+                    .disabled()
+                    .name("Delete draft")
+                    .on_click(2),
+            )
+            .child(
+                radio_button("Private")
+                    .selected(bind("private", || true))
+                    .on_select(3),
+            )
+            .child(widget::progress_value("upload", 4, "Upload", false, || 201))
+            .child(widget::progress_value("sync", 5, "Sync", true, || 34))
+            .child(
+                list_row("Archive")
+                    .selected(bind("archive", || true))
+                    .on_select(6),
+            )
+            .into_element()
+    });
+    let original = fixed.snapshot(|id| id.to_string());
+    original.assert_matches(&bound.snapshot(|id| id.to_string()));
+    assert_eq!(original.nodes[0].name(), "Save draft");
+    assert_eq!(original.nodes[1].name(), "Delete draft");
+    assert_eq!(original.nodes[1].kind(), &Kind::DisabledButton);
+    assert_eq!(original.nodes[2].kind(), &Kind::Choice(true));
+    assert_eq!(original.nodes[3].kind(), &Kind::Progress(0, 100, 100));
+    assert_eq!(original.nodes[5].kind(), &Kind::ListItem(true));
+    for app in [&mut fixed, &mut bound] {
+        assert_eq!(app.click(10., 48.), None);
+        assert_eq!(app.click(10., 80.), Some(3));
+    }
+}
+
+#[test]
+fn radio_binding_updates_without_rebuilding_adjacent_static_controls() {
+    let mut app = TestApp::with_model(
+        240.,
+        144.,
+        None,
+        |model, env| {
+            let selected = model
+                .get_or_insert_with(|| env.runtime.signal(false))
+                .clone();
+            column::<u8, ()>()
+                .child(button("Before").on_click(1u8))
+                .child(
+                    radio_button("Private")
+                        .selected(bind("private", move || selected.get()))
+                        .on_select(2),
+                )
+                .child(widget::hyperlink("More", 3))
+                .into_element()
+        },
+        |_, _| false,
+    );
+    let old = app.snapshot(|id| id.to_string());
+    app.model.as_ref().unwrap().set(true);
+    assert!(app.refresh());
+    let stats = app.stats();
+    assert_eq!(stats.path, mica_fluent::FramePath::Replay);
+    assert_eq!((stats.projected, stats.built, stats.measured), (1, 0, 0));
+    let updated = app.snapshot(|id| id.to_string());
+    assert_eq!(updated.changes_since(&old).properties, ["2"]);
+    assert_eq!(updated.nodes[1].kind(), &Kind::Choice(true));
+    app.redraw();
+    updated.assert_matches(&app.snapshot(|id| id.to_string()));
+}

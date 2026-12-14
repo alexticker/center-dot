@@ -45,7 +45,7 @@ fn a_caret_press_stays_in_its_editor_even_with_shared_actions() {
         80.,
         vec![],
         |_, _| {
-            Element::with_content(
+            Element::control(
                 (),
                 |_, _| Default::default(),
                 |(), ui, _| {
@@ -155,7 +155,7 @@ fn revealing_an_offscreen_automation_target_preserves_its_activation_identity() 
         120.,
         (),
         |_, env| {
-            Element::with_content(
+            Element::control(
                 (),
                 |_, _| Default::default(),
                 move |(), ui, _| {
@@ -195,7 +195,7 @@ fn automation_reveals_only_the_requested_viewport_when_clipped_rows_coincide() {
         200.,
         [ScrollOffset::default(), ScrollOffset::default()],
         |offsets, _| {
-            Element::with_content(
+            Element::control(
                 (),
                 |_, _| Default::default(),
                 |(), ui, _| {

@@ -1,6 +1,6 @@
 //! Binding between editable pixels or percentages and persisted settings.
-use super::{Action, Node, View};
-use crate::config::{Config, MAX_OFFSET};
+use super::{Action, Element, SettingsState};
+use center_dot::config::{Config, MAX_OFFSET};
 use mica_fluent::{number::NumberBox, widget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +81,7 @@ pub(super) fn field_name(f: Field, c: &Config) -> &'static str {
     c.tr(zh, en)
 }
 
-pub(super) fn slider<'a>(c: &Config, v: &'a View, field: Field) -> Node<'a> {
+pub(super) fn slider<'a>(c: &Config, v: &'a SettingsState, field: Field) -> Element<'a> {
     widget::slider_number(
         Action::Slide(field),
         field.slider_bounds(),

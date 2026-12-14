@@ -1,36 +1,24 @@
-use super::{Action, Env, Field, Node, PREVIEW_BASE_HEIGHT, View, fields::field_name};
-use crate::{
-    config::Config,
-    desktop::{Screen, selected},
+use super::{
+    Action, Element, Field, PREVIEW_BASE_HEIGHT, SettingsState, ViewContext, fields::field_name,
 };
+use crate::platform::{Screen, selected};
+use center_dot::config::Config;
 use mica_fluent::{
-    Key, ROW,
+    Key,
     draw::{fill_rect, fill_rounded_rect, rect_f, stroke_rounded_rect},
-    layout::{Grid, GridCell, Track},
-    prelude::{button, settings_card},
+    layout::{Align, Track},
+    prelude::{IntoElement, button, column, settings_card},
     rgb, widget,
 };
 const TOP: f32 = 70.;
 const PREVIEW_HEIGHT: f32 = 154.;
-const ACTION_ROW: usize = 8;
-
-// The preview grows with the window. The two offsets stay together, with
-// larger gaps between sections. The bottom row shares space with the warning.
-fn grid(height: f32) -> Grid<2, 9> {
-    let preview = PREVIEW_HEIGHT + (height - PREVIEW_BASE_HEIGHT).clamp(0., 320.);
-    Grid::new(
-        [Track::flex(1.), Track::fixed(106.)],
-        [ROW, 9., preview, 17., ROW, 3., ROW, 13., 32.].map(Track::fixed),
-    )
-    .gap(16., 0.)
-}
 
 pub(super) fn display<'a>(
-    env: &Env,
+    env: &ViewContext,
     c: &'a Config,
-    v: &'a View,
+    v: &'a SettingsState,
     screens: &'a [Screen],
-) -> Node<'a> {
+) -> Element<'a> {
     let t = move |a, b| c.tr(a, b);
     let current = selected(screens, c);
     let i = screens
@@ -55,7 +43,8 @@ pub(super) fn display<'a>(
     let on_screen = (-current.width() / 2..(current.width() + 1) / 2).contains(&c.x)
         && (-current.height() / 2..(current.height() + 1) / 2).contains(&c.y);
 
-    let preview = Node::canvas(move |s, base| {
+    let preview_height = PREVIEW_HEIGHT + (env.height - PREVIEW_BASE_HEIGHT).clamp(0., 320.);
+    let preview = Element::canvas(move |s, base| {
         let extra = base.bottom - base.top - PREVIEW_HEIGHT;
         fill_rounded_rect(s.rt, base, 6., rgb(0x1b2029));
         let cx = (base.left + base.right) / 2.;
@@ -78,15 +67,16 @@ pub(super) fn display<'a>(
             fill_rounded_rect(s.rt, dot, 4., rgb(c.style.color));
             stroke_rounded_rect(s.rt, dot, 4., 1., rgb(0xeef0f3));
         }
-    });
-    let full = |i| GridCell::new(i, 0).span(1, 2);
+    })
+    .sized(0., preview_height)
+    .invalidate_on(super::PREVIEW);
     let row = |icon, name, content| {
-        Node::overlay([
+        Element::overlay([
             settings_card(name)
                 .icon(icon)
                 .compact()
                 .width(0.)
-                .content(Node::empty()),
+                .content(Element::empty()),
             content,
         ])
     };
@@ -98,7 +88,7 @@ pub(super) fn display<'a>(
         )
     };
     let notice = if on_screen {
-        Node::empty()
+        Element::empty()
     } else {
         widget::caption(
             t(
@@ -109,51 +99,38 @@ pub(super) fn display<'a>(
             env.pal.text_secondary,
         )
     };
-    Node::grid(
-        grid(env.height),
+    let footer = Element::row(
+        16.,
         [
             (
-                full(0),
-                row(
-                    "\u{E7F4}",
-                    t("目标显示器", "Target display"),
-                    widget::stepper(info, actions),
-                ),
-            ),
-            (full(2), preview.invalidate_on(super::PREVIEW)),
-            (full(4), offset("\u{E8AB}", Field::X)),
-            (full(6), offset("\u{E8CB}", Field::Y)),
-            (
-                GridCell::new(ACTION_ROW, 0),
-                notice.invalidate_on(super::PREVIEW),
+                Track::flex(1.),
+                notice
+                    .align(Align::Stretch, Align::Center)
+                    .invalidate_on(super::PREVIEW),
             ),
             (
-                GridCell::new(ACTION_ROW, 1),
+                Track::content().min(106.),
                 button(t("重新居中", "Recenter"))
                     .accent()
                     .on_click(Action::Center)
                     .key(Key("display.recenter", u64::from(c.english))),
             ),
         ],
-    )
-    .inset([env.left, TOP, env.padding, 12.])
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::LEFT;
-    use mica_fluent::layout::Constraints;
-
-    #[test]
-    fn scroll_extent_tracks_the_final_row_as_the_preview_grows() {
-        for (height, bottom) in [(340., 478.), (540., 478.), (612., 550.), (960., 798.)] {
-            let grid = grid(height);
-            let layout = grid.arrange(grid.measure(Constraints::for_width(464.)).at(LEFT, TOP));
-            let status = layout.cell(ACTION_ROW, 0);
-            let button = layout.cell(ACTION_ROW, 1);
-            assert_eq!(button.left - status.right, 16.);
-            assert_eq!(button.right, 680. - 24.);
-            assert_eq!(button.bottom + 12., bottom);
-        }
-    }
+    );
+    column()
+        .child(row(
+            "\u{E7F4}",
+            t("目标显示器", "Target display"),
+            widget::stepper(info, actions),
+        ))
+        .child(preview.inset([0., 9., 0., 17.]))
+        .child(
+            column()
+                .gap(3.)
+                .child(offset("\u{E8AB}", Field::X))
+                .child(offset("\u{E8CB}", Field::Y)),
+        )
+        .child(footer.inset([0., 13., 0., 0.]))
+        .into_element()
+        .inset([env.left, TOP, env.padding, 12.])
 }

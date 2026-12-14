@@ -1,6 +1,8 @@
 use super::*;
 use crate::picker::{Channel, ColorPicker, PickerActions, PickerColor, Spectrum};
-use crate::{controls::extensions::ColorPickerControls, controls::extensions::PickerControls};
+use crate::{
+    controls::color::picker::ColorPickerControls, controls::color::picker::PickerControls,
+};
 use Channel::*;
 
 #[derive(Debug, PartialEq, Copy, Clone)]
@@ -14,9 +16,9 @@ enum Action {
 
 #[test]
 fn rgb_hsv_switch_replaces_only_the_model_channels_and_keeps_alpha_focus() {
-    let mut input = Input::<Action>::default();
+    let mut input = WindowRuntime::<Action>::default();
     let mut spectrum = Spectrum::default();
-    let mut draw = |input: &mut Input<Action>, color: PickerColor, hsv| {
+    let mut draw = |input: &mut WindowRuntime<Action>, color: PickerColor, hsv| {
         paint(input, |ui| {
             ui.color_picker(
                 0.,
@@ -84,7 +86,7 @@ fn rgb_hsv_switch_replaces_only_the_model_channels_and_keeps_alpha_focus() {
 
 #[test]
 fn dragging_beyond_the_translated_spectrum_clamps_without_losing_alpha_or_hue() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut color = PickerColor::from_argb(0x440000ff);
     let mut spectrum = Spectrum::default();
     paint(&mut input, |ui| {
@@ -109,7 +111,7 @@ fn dragging_beyond_the_translated_spectrum_clamps_without_losing_alpha_or_hue() 
 
 #[test]
 fn alpha_preview_preserves_checkerboard_and_rgb_channels_do_not_leak() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let mut color = PickerColor::from_argb(0x00112233);
     for (ch, value, expected) in [
         (Red, 0xaa, 0xaa2233),

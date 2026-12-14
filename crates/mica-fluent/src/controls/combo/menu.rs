@@ -1,6 +1,6 @@
 //! Command menus use the same layer, dismissal and capture behavior as ComboBox.
 //! Their children invoke actions without exposing a selection pattern.
-use super::{ComboInput, Input, Kind, NodeId, Options, Rect, Ui};
+use super::{ComboInput, Kind, NodeId, Options, Rect, WidgetContext, WindowRuntime};
 use crate::{
     CommandItem,
     commands::{command_state, subtle},
@@ -59,11 +59,14 @@ impl Menu {
     }
 }
 
-fn menu<A: Copy + PartialEq, P: Copy + PartialEq>(input: &Input<A, P>, owner: NodeId) -> &Menu {
+fn menu<A: Copy + PartialEq, P: Copy + PartialEq>(
+    input: &WindowRuntime<A, P>,
+    owner: NodeId,
+) -> &Menu {
     input.options(owner).menu.as_ref().expect("command flyout")
 }
 pub(in crate::controls) fn command_menu<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
+    input: &mut WindowRuntime<A, P>,
     r: Rect,
     trigger: CommandItem<'_, A>,
     items: &[CommandItem<'_, A>],
@@ -114,7 +117,7 @@ pub(in crate::controls) fn command_menu<A: Copy + PartialEq, P: Copy + PartialEq
     Some(state)
 }
 fn menu_item<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
+    input: &mut WindowRuntime<A, P>,
     owner: NodeId,
     parent: usize,
     area: Rect,
@@ -184,7 +187,7 @@ fn place(
 pub(crate) trait ComboMenuControls<A, P>: Sized {
     fn command_flyout(&mut self, owner: NodeId, parent: usize, anchor: Rect);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboMenuControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboMenuControls<A, P> for WidgetContext<'_, A, P> {
     fn command_flyout(&mut self, owner: NodeId, parent: usize, mut anchor: Rect) {
         let e = self.input.options(owner);
         let details = menu(self.input, owner);
@@ -297,7 +300,7 @@ mod tests {
         CommandItem::new("Share", 5).enabled(false),
         CommandItem::new("Print", 6),
     ];
-    fn frame(input: &mut Input<u8>, items: &[CommandItem<'_, u8>]) {
+    fn frame(input: &mut WindowRuntime<u8>, items: &[CommandItem<'_, u8>]) {
         input.begin_pass(true);
         input.push_viewport(20., -120., rect_f(0., 0., 400., 300.));
         input.register(rect_f(20., 140., 120., 32.), 1, || {
@@ -339,7 +342,7 @@ mod tests {
 
     #[test]
     fn split_keyboard_separates_primary_activation_from_command_navigation() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         frame(&mut input, &ITEMS);
         input.focus_action(1);
         assert_eq!(input.navigate(13, false), Navigation::Activate(1));
@@ -369,7 +372,7 @@ mod tests {
 
     #[test]
     fn menu_ignores_disabled_rows_and_padding_after_scrolling_but_dismisses_outside() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         frame(&mut input, &ITEMS);
         assert!(input.activate_control(2));
         frame(&mut input, &ITEMS);
@@ -400,7 +403,7 @@ mod tests {
 
     #[test]
     fn empty_or_disabled_actions_cannot_keep_a_menu_open() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         frame(&mut input, &ITEMS);
         assert!(input.activate_control(2));
         for items in [&ITEMS[..1], &ITEMS[..0]] {

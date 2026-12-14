@@ -1,16 +1,23 @@
 //! Window caption and adaptive navigation pane.
-use super::{
+use crate::{
     Action, Env, Page, View,
     catalog::{self, FAMILIES},
     samples::SAMPLES,
 };
-use mica_fluent::{draw::*, rgb, search::SearchBox, uia::Kind, widget};
+use mica_fluent::{
+    draw::*,
+    layout::{Align, Track},
+    rgb,
+    search::SearchBox,
+    uia::Kind,
+    widget,
+};
 
-pub(super) const TOP: f32 = 48.;
+pub(crate) const TOP: f32 = 48.;
 const PANE: f32 = 238.;
 
 #[derive(Clone, Copy)]
-pub(super) struct Layout {
+pub(crate) struct Layout {
     pub pane: f32,
     pub pad: f32,
 }
@@ -33,25 +40,23 @@ impl Layout {
     }
 }
 
-pub(super) fn search_bounds(width: f32) -> (f32, f32) {
+pub(crate) fn search_bounds(width: f32) -> (f32, f32) {
     let w = (width - 448.).clamp(210., 352.);
     (((width - w) * 0.5).max(235.), w)
 }
 
-pub(super) fn icon_button<'a>(
-    at: (f32, f32),
+pub(crate) fn icon_button<'a>(
     icon: &'static str,
     label: &'static str,
     action: Action,
     kind: Kind,
 ) -> View<'a> {
-    let area = rect_f(at.0, at.1, 36., 32.);
     if kind == Kind::DisabledButton {
-        return View::canvas(move |s, r| {
+        return View::visual(move |s, r| {
             draw_fluent_icon(s.rt, s.dw, icon, r, 16., s.pal.text_disabled);
         })
         .passive(action, label, kind)
-        .at(area);
+        .sized(36., 32.);
     }
     let active = kind == Kind::ToggleButton(true);
     View::interactive(action, label, kind, move |s, r, over, down| {
@@ -67,17 +72,10 @@ pub(super) fn icon_button<'a>(
         };
         draw_fluent_icon(s.rt, s.dw, icon, r, 16., fg);
     })
-    .at(area)
+    .sized(36., 32.)
 }
 
-fn row<'a>(
-    page: Page,
-    icon: &'static str,
-    selected: bool,
-    pane: f32,
-    y: f32,
-    pitch: f32,
-) -> View<'a> {
+fn row<'a>(page: Page, icon: &'static str, selected: bool, pitch: f32) -> View<'a> {
     let title = catalog::title(page);
     let item = View::interactive(
         Action::Page(page),
@@ -105,24 +103,44 @@ fn row<'a>(
             } else {
                 p.text_primary
             };
-            draw_fluent_icon(s.rt, s.dw, icon, rect_f(14., y, 24., pitch), 16., ink);
-            if pane > 60. {
-                s.label(title, rect_f(49., y, pane - 55., pitch), 14., ink);
+            draw_fluent_icon(
+                s.rt,
+                s.dw,
+                icon,
+                rect_f(area.left + 9., area.top, 24., area.bottom - area.top),
+                16.,
+                ink,
+            );
+            if area.right - area.left > 50. {
+                s.label(
+                    title,
+                    rect_f(
+                        area.left + 44.,
+                        area.top,
+                        area.right - area.left - 45.,
+                        area.bottom - area.top,
+                    ),
+                    14.,
+                    ink,
+                );
             }
         },
-    )
-    .at(rect_f(5., y + 2., pane - 10., pitch - 4.));
-    if selected {
-        let mark = widget::navigation_indicator().at(rect_f(6., y + pitch / 2. - 8., 3., 16.));
+    );
+    let link = if selected {
+        let mark = widget::navigation_indicator()
+            .sized(3., 16.)
+            .align(Align::Start, Align::Center)
+            .inset([1., 0., 0., 0.]);
         View::overlay([item, mark])
     } else {
         item
-    }
+    };
+    link.inset([5., 2., 5., 2.]).sized(0., pitch)
 }
 
-fn section<'a>(pane: f32, y: f32, title: &'static str) -> View<'a> {
-    View::canvas(move |s, r| {
-        if pane > 60. {
+fn section<'a>(title: &'static str) -> View<'a> {
+    View::visual(move |s, r| {
+        if r.right - r.left > 35. {
             draw_text(
                 s.rt,
                 s.dw,
@@ -134,13 +152,18 @@ fn section<'a>(pane: f32, y: f32, title: &'static str) -> View<'a> {
                 ALIGN_LEFT,
             );
         } else {
-            fill_rect(s.rt, rect_f(12., y + 16., 28., 1.), s.pal.control_border);
+            fill_rect(
+                s.rt,
+                rect_f(r.left - 5., r.top + 13., 28., 1.),
+                s.pal.control_border,
+            );
         }
     })
-    .at(rect_f(17., y + 3., pane - 25., 31.))
+    .inset([17., 3., 8., 0.])
+    .sized(0., 34.)
 }
 
-pub(super) fn chrome<'a>(
+pub(crate) fn chrome<'a>(
     env: &Env,
     layout: Layout,
     page: Page,
@@ -148,7 +171,6 @@ pub(super) fn chrome<'a>(
     can_back: bool,
 ) -> View<'a> {
     let back = icon_button(
-        (4., 8.),
         "\u{E72B}",
         "Back",
         Action::Back,
@@ -159,13 +181,12 @@ pub(super) fn chrome<'a>(
         },
     );
     let menu = icon_button(
-        (44., 8.),
         "\u{E700}",
         "Navigation pane",
         Action::Pane,
         Kind::Toggle(layout.expanded()),
     );
-    let logo = View::canvas(|s, r| {
+    let logo = View::visual(|s, r| {
         let p = s.pal;
         let (bg, fg) = if p.high_contrast {
             (p.accent, p.accent_text)
@@ -175,9 +196,8 @@ pub(super) fn chrome<'a>(
         fill_rounded_rect(s.rt, r, 4., bg);
         draw_fluent_icon(s.rt, s.dw, "\u{E943}", r, 13., fg);
     })
-    .at(rect_f(96., 15., 18., 18.));
-    let title =
-        widget::caption("Mica Gallery", 12., env.pal.text_primary).at(rect_f(126., 0., 108., TOP));
+    .inset([16., 15., 12., 15.]);
+    let title = widget::caption("Mica Gallery", 12., env.pal.text_primary);
     let (x, w) = search_bounds(env.width);
     let search = widget::search_box(
         Action::Search,
@@ -185,69 +205,69 @@ pub(super) fn chrome<'a>(
         "Search controls and samples…",
         search,
     )
-    .at(rect_f(x, 8., w, 32.));
-    let pane = layout.pane;
+    .inset([0., 8., 0., 8.]);
+    let caption = View::row(
+        0.,
+        [
+            (Track::fixed(40.), back.inset([4., 8., 0., 8.])),
+            (Track::fixed(40.), menu.inset([4., 8., 0., 8.])),
+            (Track::fixed(46.), logo),
+            (Track::fixed(x - 126.), title),
+            (Track::fixed(w), search),
+        ],
+    );
     let pitch = ((env.height - TOP - 164.) / 10.).clamp(30., 40.);
     let selected = if let Page::Details(i) = page {
         Page::Group(SAMPLES[i].family)
     } else {
         page
     };
-    let mut y = TOP + 3.;
-    let mut links = Vec::new();
-    let link = |y: &mut f32, page, icon| {
-        let item = row(page, icon, page == selected, pane, *y, pitch);
-        *y += pitch;
-        item
-    };
-    links.push(link(&mut y, Page::Home, "\u{E80F}"));
-    links.push(link(&mut y, Page::All, "\u{E71D}"));
-    links.push(section(pane, y, "Control categories"));
-    y += 34.;
-    for (family, _, glyph) in FAMILIES {
-        links.push(link(&mut y, Page::Group(family), glyph));
-    }
-    links.push(section(pane, y, "Examples"));
-    y += 34.;
-    for (page, glyph) in [
-        (Page::Basics, "\u{E8A5}"),
-        (Page::Picker, "\u{E790}"),
-        (Page::More, "\u{E74C}"),
-    ] {
-        links.push(link(&mut y, page, glyph));
-    }
-    links.push(
-        View::canvas(|s, r| fill_rect(s.rt, r, s.pal.control_border)).at(rect_f(
-            12.,
-            env.height - 91.,
-            pane - 24.,
-            1.,
-        )),
-    );
-    links.push(row(
-        Page::Performance,
-        "\u{E9D9}",
-        page == Page::Performance,
-        pane,
-        env.height - 86.,
-        40.,
-    ));
-    links.push(row(
-        Page::Settings,
-        "\u{E713}",
-        page == Page::Settings,
-        pane,
-        env.height - 46.,
-        40.,
-    ));
-    View::overlay([
-        back,
-        menu,
-        logo,
-        title,
-        search,
-        View::overlay(links).selection_group(true),
-    ])
+    let link = |page, icon| row(page, icon, page == selected, pitch);
+    let mut links = vec![
+        link(Page::Home, "\u{E80F}"),
+        link(Page::All, "\u{E71D}"),
+        section("Control categories"),
+    ];
+    links.extend(FAMILIES.map(|(family, _, glyph)| link(Page::Group(family), glyph)));
+    links.extend([
+        section("Examples"),
+        link(Page::Basics, "\u{E8A5}"),
+        link(Page::Picker, "\u{E790}"),
+        link(Page::More, "\u{E74C}"),
+    ]);
+    let separator =
+        View::visual(|s, r| fill_rect(s.rt, r, s.pal.control_border)).inset([12., 0., 12., 4.]);
+    let sidebar = View::column(
+        0.,
+        [
+            (
+                Track::flex(1.),
+                View::stack(0., links).inset([0., 3., 0., 0.]),
+            ),
+            (Track::fixed(5.), separator),
+            (
+                Track::fixed(40.),
+                row(
+                    Page::Performance,
+                    "\u{E9D9}",
+                    page == Page::Performance,
+                    40.,
+                ),
+            ),
+            (
+                Track::fixed(40.),
+                row(Page::Settings, "\u{E713}", page == Page::Settings, 40.),
+            ),
+        ],
+    )
+    .selection_group(true)
+    .inset([0., 0., 0., 6.])
+    .sized(layout.pane, 0.)
+    .align(Align::Start, Align::Stretch);
+    View::column(
+        0.,
+        [(Track::fixed(TOP), caption), (Track::flex(1.), sidebar)],
+    )
 }
 #[cfg(test)]
 mod tests {

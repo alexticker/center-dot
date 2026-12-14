@@ -1,13 +1,12 @@
-use super::{Constraints, rect_f};
-use super::{Element, Rect, Ui};
+use crate::{Element, WidgetContext, draw::rect_f, element::Rect, layout::Constraints};
 use crate::{
     SettingsCard, ShortcutButtons, ToggleCard, ToggleLabels, layout::Size, number::NumberBox,
 };
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::ColorControls,
-    controls::extensions::NavigationControls, controls::extensions::NumberControls,
-    controls::extensions::RowsControls, controls::extensions::SegmentsControls,
-    controls::extensions::SettingsControls,
+    controls::buttons::ButtonsControls, controls::color::ColorControls,
+    controls::navigation::NavigationControls, controls::number::NumberControls,
+    controls::settings::SettingsControls, controls::settings::rows::RowsControls,
+    controls::settings::segments::SegmentsControls,
 };
 use std::rc::Rc;
 
@@ -33,36 +32,41 @@ pub fn described_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
     icon: &'a str,
     title: impl Into<String>,
     description: impl Into<String>,
-    width: f32,
+    minimum_width: f32,
     content: Element<'a, A, P>,
 ) -> Element<'a, A, P> {
     let header = Header::Generated(icon, Rc::new((title.into(), description.into())));
-    make_card(header, width, false, content)
+    make_card(header, minimum_width, true, content)
 }
 
 pub fn section_title<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     title: &'a str,
 ) -> Element<'a, A, P> {
-    card_content(move |ui, r| {
-        ui.label(
-            title,
-            rect_f(ui.left, r.top, 240., 34.),
-            14.,
-            ui.pal.text_secondary,
-        )
-    })
-    .sized(240., 34.)
+    Element::control(
+        title,
+        |title, _| {
+            Size::new(
+                crate::draw::label_width(title, 14., crate::draw::WEIGHT_NORMAL),
+                crate::style::control_height() + 2.,
+            )
+        },
+        |title, ui, r| ui.label(title, r, 14., ui.pal.text_secondary),
+    )
 }
 /// Locally resolve the layout of controls with full-row chrome.
-pub(super) fn card_content<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    render: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a,
+fn card_content<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    render: impl FnOnce(&mut WidgetContext<'_, A, P>, Rect) + 'a,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, r| in_card(ui, r, render))
+    Element::control(
+        render,
+        |_, _| Size::new(0., crate::ROW),
+        |render, ui, r| in_card(ui, r, render),
+    )
 }
 pub(super) fn in_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    ui: &mut Ui<'_, A, P>,
+    ui: &mut WidgetContext<'_, A, P>,
     r: Rect,
-    render: impl FnOnce(&mut Ui<'_, A, P>, Rect),
+    render: impl FnOnce(&mut WidgetContext<'_, A, P>, Rect),
 ) {
     let old = (ui.left, ui.padding);
     (ui.left, ui.padding) = (r.left, ui.width - r.right);
@@ -164,7 +168,7 @@ pub fn toggle_row<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     row: ToggleCard<'a, A>,
     labels: ToggleLabels<'a>,
 ) -> Element<'a, A, P> {
-    Element::with_content(
+    Element::control(
         row,
         |row, c| Size::new(0., row.height_for(c.max_size().width)),
         move |row, ui, r| in_card(ui, r, |ui, r| ui.toggle_row(r.top, row, labels)),
@@ -221,41 +225,54 @@ pub fn shortcut<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     let recording = buttons.recording;
     let items = [buttons.record, buttons.clear, buttons.reset]
         .map(|(a, b, c)| (a, b.to_owned(), c.to_owned()));
-    Element::widget(move |ui, r| {
-        let [record, clear, reset] = items
-            .each_ref()
-            .map(|(a, b, c)| (*a, b.as_str(), c.as_str()));
-        ui.shortcut_buttons_in(
-            r,
-            ShortcutButtons {
-                recording,
-                record,
-                clear,
-                reset,
-            },
-        )
-    })
-    .sized(320., 32.)
+    Element::control(
+        items,
+        |items, _| {
+            let width = items
+                .iter()
+                .zip([80., 58., 80.])
+                .map(|((_, text, _), min)| {
+                    (crate::draw::label_width(text, 14., crate::draw::WEIGHT_NORMAL).ceil() + 24.)
+                        .max(min)
+                })
+                .sum::<f32>();
+            Size::new(width + 16., crate::style::control_height())
+        },
+        move |items, ui, r| {
+            let [record, clear, reset] = items
+                .each_ref()
+                .map(|(a, b, c)| (*a, b.as_str(), c.as_str()));
+            ui.shortcut_buttons_in(
+                r,
+                ShortcutButtons {
+                    recording,
+                    record,
+                    clear,
+                    reset,
+                },
+            )
+        },
+    )
 }
 pub fn stepper<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     info: impl Into<String>,
     actions: Option<[(A, &'a str); 2]>,
 ) -> Element<'a, A, P> {
     let info = info.into();
-    card_content(move |ui, r| ui.stepper(r.top, &info, actions)).sized(0., 56.)
+    card_content(move |ui, r| ui.stepper(r.top, &info, actions))
 }
 pub fn slider_number<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     id: A,
     bounds: (i32, i32),
     field: NumberBox<'a, A>,
 ) -> Element<'a, A, P> {
-    card_content(move |ui, r| ui.slider_number(r.top, id, bounds, field)).sized(0., 56.)
+    card_content(move |ui, r| ui.slider_number(r.top, id, bounds, field))
 }
 pub fn setting_title<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     icon: &'a str,
     name: &'a str,
 ) -> Element<'a, A, P> {
-    card_content(move |ui, r| ui.row_label(r.top, icon, name)).sized(0., 56.)
+    card_content(move |ui, r| ui.row_label(r.top, icon, name))
 }
 /// Compact settings with one full-height header and evenly spaced detail
 /// rows. The children determine both the separators and the height.
@@ -294,14 +311,13 @@ pub fn segmented<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     active: A,
 ) -> Element<'a, A, P> {
     card_content(move |ui, r| ui.segmented(r.top, width, items.as_ref(), active))
-        .sized(0., crate::ROW)
 }
 pub fn color_button<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     name: &'a str,
     color: u32,
     id: A,
 ) -> Element<'a, A, P> {
-    card_content(move |ui, r| ui.color_button(r.top, name, color, id)).sized(0., 56.)
+    card_content(move |ui, r| ui.color_button(r.top, name, color, id))
 }
 pub fn swatches<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     label: &'a str,
@@ -309,6 +325,9 @@ pub fn swatches<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     selected: u32,
     action: fn(u32) -> A,
 ) -> Element<'a, A, P> {
-    Element::widget(move |ui, r| ui.swatches((r.right, r.top), label, colors, selected, action))
-        .sized(37. * colors.len() as f32, crate::ROW)
+    Element::control(
+        colors,
+        |colors, _| Size::new(37. * colors.len() as f32, crate::ROW),
+        move |colors, ui, r| ui.swatches((r.right, r.top), label, colors, selected, action),
+    )
 }

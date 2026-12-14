@@ -5,14 +5,14 @@ use crate::{
     rgb,
 };
 use crate::{
-    controls::extensions::GridControls, controls::extensions::ListControls,
-    controls::extensions::NavigationControls,
+    controls::collections::grid::GridControls, controls::collections::list::ListControls,
+    controls::navigation::NavigationControls,
 };
 
 #[test]
 fn virtual_list_clips_overscan_and_cancels_a_press_when_the_row_retires() {
-    let mut input = Input::<usize>::default();
-    let render = |input: &mut Input<usize>, scroll| {
+    let mut input = WindowRuntime::<usize>::default();
+    let render = |input: &mut WindowRuntime<usize>, scroll| {
         let mut pal = crate::theme::standard(false, rgb(0x006699));
         pal.high_contrast = true;
         paint_with(input, &pal, |ui| {
@@ -63,7 +63,7 @@ fn virtual_list_clips_overscan_and_cancels_a_press_when_the_row_retires() {
 
 #[test]
 fn grid_jump_to_partial_last_row_materializes_only_real_tiles() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let grid = GridViewport::new((10., 0., 320.), 1000, (100., 80.), (10., 10.));
     let (last, scroll) = grid.navigate(0, 35, 0., 170.).unwrap();
     assert_eq!(last, 999);
@@ -79,7 +79,13 @@ fn grid_jump_to_partial_last_row_materializes_only_real_tiles() {
             });
         });
     });
-    assert_eq!(painted, (993..1000).collect::<Vec<_>>());
+    // Overscan participates in keyboard navigation and UIA, while only visible
+    // images invoke the host's paint callback.
+    let materialized: Vec<_> = (0..input.cursor())
+        .map(|index| input.get(index).unwrap().action)
+        .collect();
+    assert_eq!(materialized, (993..1000).collect::<Vec<_>>());
+    assert_eq!(painted, (996..1000).collect::<Vec<_>>());
     assert_eq!(frame.pixel(30, 140), 0x009955);
     assert_eq!(click(&mut input, 30., 140.), Pointer::Activate(last));
     assert_eq!(click(&mut input, 145., 140.), Pointer::Idle);
@@ -91,8 +97,8 @@ fn grid_jump_to_partial_last_row_materializes_only_real_tiles() {
 
 #[test]
 fn tree_disclosure_owns_its_hit_and_keeps_its_identity_after_collapse() {
-    let mut input = Input::<usize>::default();
-    let draw = |input: &mut Input<usize>, open: bool| {
+    let mut input = WindowRuntime::<usize>::default();
+    let draw = |input: &mut WindowRuntime<usize>, open: bool| {
         paint(input, |ui| {
             let rows = [
                 (
@@ -153,7 +159,7 @@ fn tree_disclosure_owns_its_hit_and_keeps_its_identity_after_collapse() {
 
 #[test]
 fn tree_skips_empty_rows_before_tab_navigation_and_automation() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     paint(&mut input, |ui| {
         // One level of indentation and the disclosure reserve the full 48 DIPs.
         for (id, width, height) in [(1, 48., 36.), (2, 100., 0.), (3, 100., 36.)] {
@@ -173,7 +179,7 @@ fn tree_skips_empty_rows_before_tab_navigation_and_automation() {
 
 #[test]
 fn thumbnail_rows_keep_commands_separate_from_selection() {
-    let mut input = Input::<usize>::default();
+    let mut input = WindowRuntime::<usize>::default();
     let frame = paint(&mut input, |ui| {
         for (y, name, selected, id) in [(0., "Built in", false, 1), (70., "Custom", true, 2)] {
             crate::widget::list_item(

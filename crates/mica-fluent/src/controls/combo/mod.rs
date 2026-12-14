@@ -1,9 +1,11 @@
 //! Single-selection and command flyouts share the window's modal input path.
 //! A command list never selects a value on a closed trigger's arrow key.
 pub(crate) mod menu;
-use super::extensions::{ButtonsControls, ComboMenuControls, ListControls};
+use super::{
+    buttons::ButtonsControls, collections::list::ListControls, combo::menu::ComboMenuControls,
+};
 use crate::{
-    Input, NodeId, Ui,
+    NodeId, WidgetContext, WindowRuntime,
     draw::*,
     input::{Behavior, ControlEvent, Navigation},
     rgb,
@@ -26,7 +28,11 @@ struct Options {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Options {
-    fn event(input: &mut Input<A, P>, owner: NodeId, event: ControlEvent<A>) -> Navigation<A> {
+    fn event(
+        input: &mut WindowRuntime<A, P>,
+        owner: NodeId,
+        event: ControlEvent<A>,
+    ) -> Navigation<A> {
         let open = input.active_trigger() == Some(owner);
         match event {
             ControlEvent::Key(code) => input.combo_key(owner, open, code),
@@ -62,7 +68,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Behavior<A, P> for Options {
             }
         }
     }
-    fn paint_layer(ui: &mut Ui<'_, A, P>, owner: NodeId) {
+    fn paint_layer(ui: &mut WidgetContext<'_, A, P>, owner: NodeId) {
         ui.combo_flyout(owner);
     }
 }
@@ -83,7 +89,7 @@ trait ComboInput<A> {
     fn open_combo(&mut self, trigger: NodeId) -> bool;
     fn combo_key(&mut self, id: NodeId, open: bool, code: u32) -> Navigation<A>;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboInput<A> for Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboInput<A> for WindowRuntime<A, P> {
     fn options(&self, owner: NodeId) -> &Options {
         self.tree().state(owner).expect("registered flyout")
     }
@@ -240,7 +246,7 @@ pub(crate) trait ComboControls<A, P>: Sized {
     fn combo_box(&mut self, r: Rect, name: &str, id: A, items: &[(&str, A)], selected: A);
     fn combo_flyout(&mut self, owner: NodeId);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ComboControls<A, P> for WidgetContext<'_, A, P> {
     /// A window-hosted ComboBox. Give each option a distinct stable action.
     /// The host delivers Event::Activate(option) only after selection.
     fn combo_box(&mut self, r: Rect, name: &str, id: A, items: &[(&str, A)], selected: A) {
@@ -370,7 +376,7 @@ mod tests {
     }
     #[test]
     fn commit_and_cancel_restore_trigger_focus() {
-        let mut input = Input::<u8, ()>::default();
+        let mut input = WindowRuntime::<u8, ()>::default();
         input.register_combo(
             rect_f(0., 0., 120., 32.),
             "Style",
@@ -391,7 +397,7 @@ mod tests {
         assert!(input.active_trigger().is_none());
     }
 
-    fn project(input: &mut Input<u8>, keys: &[&'static str]) {
+    fn project(input: &mut WindowRuntime<u8>, keys: &[&'static str]) {
         input.begin_pass(true);
         for (i, &key) in keys.iter().enumerate() {
             input.keyed(key, |input| {
@@ -414,7 +420,7 @@ mod tests {
     #[test]
     fn shared_command_tracks_pointer_origin_across_reorder() {
         use crate::{Pointer, input::Phase};
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         project(&mut input, &["a", "b"]);
         let second = input.node_at(1).unwrap();
         input.pointer(Phase::Down, (180., 12.), None, |_| false);
@@ -442,7 +448,7 @@ mod tests {
     #[test]
     fn keyboard_uses_focused_trigger_even_when_another_is_hovered() {
         use crate::input::{Navigation, Phase};
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         project(&mut input, &["a", "b", "button"]);
         let second = input.node_at(1).unwrap();
         input.pointer(Phase::Move, (10., 12.), None, |_| false);
@@ -461,7 +467,7 @@ mod tests {
     }
     #[test]
     fn a_programmatic_trigger_can_collapse_its_own_flyout() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         project(&mut input, &["a"]);
         assert!(input.activate_control(1));
         assert!(input.activate_control(1));
@@ -470,7 +476,7 @@ mod tests {
     #[test]
     fn alt_arrows_open_and_close_without_stealing_system_shortcuts() {
         use crate::input::Navigation;
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         project(&mut input, &["button", "b"]);
         input.advance(1);
         assert!(!input.alt_key(40));
@@ -495,7 +501,7 @@ mod tests {
     #[test]
     fn committed_option_is_not_rerouted_to_a_same_command_trigger() {
         use crate::input::{Navigation, Phase};
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.register_combo(
             rect_f(0., 0., 120., 32.),
             "Size",
@@ -529,7 +535,7 @@ mod tests {
     #[test]
     fn closed_combo_navigates_from_selected_even_when_trigger_matches_an_option() {
         use crate::input::Navigation;
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.register_combo(
             Default::default(),
             "Size",
@@ -542,7 +548,7 @@ mod tests {
     }
     #[test]
     fn a_removed_or_replaced_combo_cannot_keep_a_modal_layer() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         project(&mut input, &["a", "b"]);
         assert!(input.activate_control(1));
         project(&mut input, &["b"]);
@@ -579,8 +585,8 @@ mod tests {
     #[test]
     fn dialog_above_a_flyout_isolates_wheel_and_alt_until_closed() {
         use crate::layers::Policy;
-        let mut input = Input::<u8>::default();
-        let draw = |input: &mut Input<u8>| {
+        let mut input = WindowRuntime::<u8>::default();
+        let draw = |input: &mut WindowRuntime<u8>| {
             input.begin_pass(true);
             input.register_combo(Default::default(), "Size", 1, &[("S", 2), ("L", 3)], 0);
             let trigger = input.node_at(0).unwrap();
@@ -613,7 +619,7 @@ mod tests {
     #[test]
     fn closing_a_nested_combo_leaves_the_dialog_modal() {
         use crate::layers::Policy;
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         input.register(Default::default(), 1, || unreachable!());
         let dialog = input.node_at(0).unwrap();

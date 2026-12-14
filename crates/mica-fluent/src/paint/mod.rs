@@ -9,7 +9,7 @@ pub use crate::controls::toggle::TogglePaint;
 use crate::{
     Surface,
     draw::{draw_fluent_button, draw_fluent_slider, draw_fluent_toggle_animated},
-    primitives::{ButtonState, SliderState, ToggleState},
+    input::{ButtonState, SliderState, ToggleState},
     tokens::SLIDER_GEOMETRY,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
@@ -45,7 +45,7 @@ impl FluentPaint for Surface<'_> {
             self.pal,
         );
     }
-    /// Use the complete interaction rectangle supplied to [crate::Input::slider_base].
+    /// Use the complete interaction rectangle supplied to [crate::WindowRuntime::slider_base].
     fn paint_slider_area(&self, area: Rect, state: SliderState) {
         self.paint_slider(SLIDER_GEOMETRY.track(area), state);
     }

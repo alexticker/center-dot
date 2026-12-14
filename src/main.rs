@@ -1,14 +1,10 @@
 #![windows_subsystem = "windows"]
 
 mod app;
-mod autostart;
-mod desktop;
-mod icon;
-mod presets;
+mod platform;
 mod ui;
 mod update;
 
-use center_dot::{config, mark};
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
 use windows_core::{HSTRING, w};
 

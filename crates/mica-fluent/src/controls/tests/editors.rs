@@ -1,12 +1,12 @@
 use super::*;
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::NumberControls,
-    controls::extensions::SearchControls, controls::extensions::TextControls,
+    controls::buttons::ButtonsControls, controls::number::NumberControls,
+    controls::search::SearchControls, controls::text::TextControls,
 };
 use crate::{
     number::{NumberBox, NumberEdit},
-    primitives::Composition,
     search::SearchBox,
+    text::Composition,
 };
 
 #[test]

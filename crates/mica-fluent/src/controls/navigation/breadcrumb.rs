@@ -1,6 +1,6 @@
 //! Measure overflow before placing the most specific ancestors.
-use crate::controls::extensions::ButtonsControls;
-use crate::{Ui, draw::*, uia::Kind};
+use crate::controls::buttons::ButtonsControls;
+use crate::{WidgetContext, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 // Reserve room for the current location and a single overflow action.
 fn breadcrumb_start(widths: &[f32], available: f32) -> usize {
@@ -23,7 +23,9 @@ fn breadcrumb_start(widths: &[f32], available: f32) -> usize {
 pub(crate) trait BreadcrumbControls<A, P>: Sized {
     fn breadcrumb(&mut self, r: Rect, items: &[(&str, A)], overflow: (&str, A)) -> usize;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> BreadcrumbControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> BreadcrumbControls<A, P>
+    for WidgetContext<'_, A, P>
+{
     /// Last entry is the current location. Overflow activates the caller's
     /// menu or navigation command. The return value counts hidden ancestors.
     fn breadcrumb(&mut self, r: Rect, items: &[(&str, A)], overflow: (&str, A)) -> usize {

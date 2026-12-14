@@ -1,8 +1,8 @@
 //! Logical viewport metrics, paint passes and theme-dependent window resources.
 use super::{App, accessibility, repaint};
 use crate::{
-    icon,
-    ui::{self, Field, Input, MENU},
+    platform::icon,
+    ui::{self, Field, MENU, WindowRuntime},
 };
 use center_dot::config;
 use mica_fluent::{
@@ -42,8 +42,8 @@ fn client(hwnd: HWND) -> RECT {
     r
 }
 
-pub(crate) fn invalidate_field(input: &Input, field: Field) -> bool {
-    input.invalidate_keys([field.key(), ui::PREVIEW])
+pub(crate) fn invalidate_field(runtime: &WindowRuntime, field: Field) -> bool {
+    runtime.invalidate_keys([field.key(), ui::PREVIEW])
 }
 
 impl App {
@@ -65,18 +65,18 @@ impl App {
     }
 
     pub(super) fn resize(&mut self) {
-        self.user.mouse_leave();
+        self.settings_runtime.mouse_leave();
         repaint(self.main);
     }
 
     pub(super) fn repaint_status(&self) {
         let (_, height) = self.viewport();
-        self.user
+        self.settings_runtime
             .invalidate(rect_f(0., height - 72., ui::LEFT, 72.));
     }
 
     pub(super) fn repaint_editor(&self, field: Field) {
-        if !self.user.invalidate_keys([field.key()]) {
+        if !self.settings_runtime.invalidate_keys([field.key()]) {
             repaint(self.main);
         }
     }
@@ -89,29 +89,32 @@ impl App {
             return;
         }
         self.apply_config();
-        if !invalidate_field(&self.user, field) {
+        if !invalidate_field(&self.settings_runtime, field) {
             repaint(self.main);
         }
     }
 
     pub(super) fn scroll_to(&mut self, offset: f32) {
         let (width, height) = self.viewport();
-        let bar = self.user.scrollbar(height, self.view.scroll);
+        let bar = self.settings_runtime.scrollbar(height, self.view.scroll);
         let next = offset.clamp(0., bar.limit);
         if next == self.view.scroll {
             return;
         }
         self.view.scroll = next;
-        if !self.user.scrolling() {
-            if self.user.hover.is_some_and(|action| action.fixed())
-                && let Some(node) = self.user.hovered_node()
+        if !self.settings_runtime.scrolling() {
+            if self
+                .settings_runtime
+                .hover
+                .is_some_and(|action| action.fixed())
+                && let Some(node) = self.settings_runtime.hovered_node()
             {
-                self.user.invalidate_node(node);
+                self.settings_runtime.invalidate_node(node);
             }
-            self.user.mouse_leave();
+            self.settings_runtime.mouse_leave();
         }
-        let top = self.user.clip_top;
-        self.user.invalidate(rect_f(
+        let top = self.settings_runtime.clip_top;
+        self.settings_runtime.invalidate(rect_f(
             ui::LEFT - 4.,
             top,
             width - ui::LEFT + 4.,
@@ -126,10 +129,10 @@ impl App {
         }
         let is_menu = h == self.menu;
         let dpi = self.draw_dpi(h);
-        let input = if is_menu {
-            &mut self.popup
+        let runtime = if is_menu {
+            &mut self.menu_runtime
         } else {
-            &mut self.user
+            &mut self.settings_runtime
         };
         let p = &self.palette;
         self.canvas
@@ -144,10 +147,10 @@ impl App {
             },
             dirty,
             |rt, dw, _, width, height, regions| {
-                input.begin_paint_regions(h, dpi, regions);
+                runtime.begin_paint_regions(h, dpi, regions);
                 let frame = Frame::new(
                     Surface { rt, dw, pal: p },
-                    input,
+                    runtime,
                     width,
                     height,
                     dpi as f32 / 96.,
@@ -159,7 +162,7 @@ impl App {
                     frame.show(self.view.scroll, ui::Action::fixed, |env| {
                         ui::settings(env, &self.cfg, &self.view, &self.screens)
                     });
-                    self.view.scroll = input.scroll_position();
+                    self.view.scroll = runtime.scroll_position();
                 }
             },
         );
@@ -169,16 +172,16 @@ impl App {
             }
             return;
         }
-        accessibility::publish(h, dpi, input, &self.cfg);
+        accessibility::publish(h, dpi, runtime, &self.cfg);
         if !is_menu {
-            self.canvas.record_work(input.frame_stats());
-            input.schedule_frame(&self.frames);
-            self.ime.set_caret(h, input.text_caret());
+            self.canvas.record_work(runtime.frame_stats());
+            runtime.schedule_frame(&self.frames);
+            self.ime.set_caret(h, runtime.text_caret());
         }
     }
 
     pub(super) fn theme(&mut self) {
-        self.user.motion.enabled = motion::enabled();
+        self.settings_runtime.motion.enabled = motion::enabled();
         self.palette = palette(self.cfg.theme);
         self.backdrop = apply_win11_backdrop(self.main, self.palette.is_dark, false);
         apply_win11_backdrop(self.menu, self.palette.is_dark, true);

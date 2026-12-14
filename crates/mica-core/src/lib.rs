@@ -11,7 +11,6 @@ pub mod input;
 pub mod layers;
 pub mod layout;
 mod platform;
-pub mod primitives;
 pub mod reactive;
 pub mod rendering;
 pub mod runtime;
@@ -21,7 +20,7 @@ pub mod text;
 
 pub use builders::IntoElement;
 pub use element::{Element, ItemsRepeater, builders};
-pub use input::{Hit, Pointer, WindowRuntime as Input};
+pub use input::{Hit, Pointer};
 pub use platform::{color_dialog, dialog, ime, popup, uia, window};
 pub use rendering::damage;
 pub(crate) use runtime::diagnostics;

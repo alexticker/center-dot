@@ -207,7 +207,7 @@ mod tests {
     }
 
     fn trigger<const FLOAT: bool>(command: u8) -> Element<'static, u8> {
-        Element::with_content(
+        Element::control(
             (),
             |_, _| Default::default(),
             move |(), ui, area| {

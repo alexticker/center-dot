@@ -1,6 +1,6 @@
 //! In-place source disclosure with accessible text and a Unicode clipboard action.
-use super::{Action::Demo, Command, Env, Kind, View};
-use mica_fluent::{draw::*, prelude::button};
+use super::{Action::Demo, Command, Kind, View};
+use mica_fluent::{draw::*, layout::Align, prelude::button};
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE},
     Graphics::{
@@ -23,31 +23,14 @@ const HEADER: f32 = 48.;
 const LINE: f32 = 19.;
 const TOOLS: f32 = 52.;
 
-pub(super) fn height(code: &str, open: bool) -> f32 {
-    if open {
-        HEADER + TOOLS + LINE * code.lines().count() as f32 + 16.
-    } else {
-        HEADER
-    }
-}
-
-pub(super) fn show<'a>(
-    env: &Env,
-    top: f32,
-    code: &'static str,
-    open: bool,
-    copied: Option<bool>,
-) -> View<'a> {
-    let x = env.left;
-    let width = env.content_width();
-    let right = env.right();
-    let header = rect_f(x + 1., top, width - 2., HEADER - 1.);
+pub(super) fn show<'a>(code: &'static str, open: bool, copied: Option<bool>) -> View<'a> {
     let caption = "Source code";
     let disclosure = View::interactive(
         Demo(Command::Source),
         caption,
         Kind::Expander(open),
         move |s, r, over, down| {
+            let (x, top, right, width) = (r.left - 1., r.top, r.right + 1., r.right - r.left + 2.);
             let p = s.pal;
             let highlighted = p.high_contrast && (down || over > 0.5);
             let bg = if highlighted {
@@ -65,12 +48,9 @@ pub(super) fn show<'a>(
             if open {
                 fill_rect(s.rt, r, bg);
             } else {
-                fill_rounded_rect(
-                    s.rt,
-                    rect_f(x + 1., top - 8., width - 2., HEADER + 7.),
-                    7.,
-                    bg,
-                );
+                let mut rounded = r;
+                rounded.top -= 7.;
+                fill_rounded_rect(s.rt, rounded, 7., bg);
             }
             fill_rect(s.rt, rect_f(x + 1., top, width - 2., 1.), p.surface_border);
             draw_text(
@@ -93,67 +73,71 @@ pub(super) fn show<'a>(
             );
         },
     )
-    .at(header);
+    // Clip away the upper curves where the disclosure meets the sample.
+    .scope(|header, ui, r| ui.viewport(0., 0., r, |ui| header.present(ui, r)))
+    .sized(0., HEADER - 1.)
+    .inset([1., 0., 1., 1.]);
     if !open {
-        // The source disclosure and example share an outer 8 DIP corner.
-        return disclosure.viewport(0., 0., header);
+        return disclosure;
     }
-    let y = top + HEADER;
     let label = match copied {
         Some(true) => "Copied",
         Some(false) => "Retry copy",
         None => "Copy",
     };
-    let bounds = rect_f(
-        x + 16.,
-        y + TOOLS,
-        width - 32.,
-        LINE * code.lines().count() as f32,
-    );
-    View::overlay([
-        disclosure,
-        View::canvas(move |s, _| {
-            fill_rect(
-                s.rt,
-                rect_f(x + 1., y - 1., width - 2., 1.),
-                s.pal.surface_border,
-            );
-            draw_text(
-                s.rt,
-                s.dw,
-                "Rust",
-                rect_f(x + 16., y, 80., TOOLS),
-                14.,
-                WEIGHT_SEMIBOLD,
-                s.pal.text_primary,
-                ALIGN_LEFT,
-            );
-            fill_rounded_rect(s.rt, rect_f(x + 16., y + 38., 29., 3.), 1.5, s.pal.accent);
-        })
-        .at(rect_f(x + 1., y - 1., width - 2., TOOLS + 1.)),
-        button(label)
-            .name(format!("{label} Rust source code"))
-            .on_click(Demo(Command::Copy))
-            .at(rect_f(right - 100., y + 10., 84., 32.)),
-        View::canvas(move |s, r| {
-            if monospace(&s, code, r).is_err() {
-                for (i, line) in code.lines().enumerate() {
+    View::stack(
+        0.,
+        [
+            disclosure,
+            View::overlay([
+                View::visual(move |s, r| {
+                    let (x, y, width) = (r.left, r.top, r.right - r.left);
+                    fill_rect(
+                        s.rt,
+                        rect_f(x + 1., y - 1., width - 2., 1.),
+                        s.pal.surface_border,
+                    );
                     draw_text(
                         s.rt,
                         s.dw,
-                        line,
-                        rect_f(r.left, r.top + i as f32 * LINE, width - 32., LINE),
-                        13.,
-                        WEIGHT_NORMAL,
+                        "Rust",
+                        rect_f(x + 16., y, 80., TOOLS),
+                        14.,
+                        WEIGHT_SEMIBOLD,
                         s.pal.text_primary,
                         ALIGN_LEFT,
                     );
+                    fill_rounded_rect(s.rt, rect_f(x + 16., y + 38., 29., 3.), 1.5, s.pal.accent);
+                }),
+                button(label)
+                    .name(format!("{label} Rust source code"))
+                    .on_click(Demo(Command::Copy))
+                    .sized(84., 32.)
+                    .align(Align::End, Align::Center)
+                    .inset([0., 0., 16., 0.]),
+            ])
+            .sized(0., TOOLS),
+            View::visual(move |s, r| {
+                if monospace(&s, code, r).is_err() {
+                    for (i, line) in code.lines().enumerate() {
+                        draw_text(
+                            s.rt,
+                            s.dw,
+                            line,
+                            rect_f(r.left, r.top + i as f32 * LINE, r.right - r.left, LINE),
+                            13.,
+                            WEIGHT_NORMAL,
+                            s.pal.text_primary,
+                            ALIGN_LEFT,
+                        );
+                    }
                 }
-            }
-        })
-        .passive(Demo(Command::Code), code, Kind::Label)
-        .at(bounds),
-    ])
+            })
+            .passive(Demo(Command::Code), code, Kind::Label)
+            .sized(0., LINE * code.lines().count() as f32)
+            .inset([16., 0., 16., 16.]),
+        ],
+    )
 }
 
 fn monospace(

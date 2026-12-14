@@ -1,11 +1,11 @@
 //! Selection, feedback and collection demos.
-use super::{Collection, Command, Components, ITEM_COUNT, LIST_TOP, NOTICES, PITCH, grid_view};
+use super::{Collection, Command, Components, GAP, ITEM_COUNT, NOTICES, PITCH, TILE};
 use crate::{Action::Extra, Env, View};
 use mica_fluent::{
     collections::TreeItem,
-    draw::{draw_fluent_card, draw_fluent_icon, rect_f},
+    draw::{draw_fluent_card, draw_fluent_icon},
     feedback::{Badge, InfoBar, Progress},
-    layout::Track,
+    layout::{Align, Grid, GridCell, Track},
     navigation::Tab,
     prelude::{IntoElement, button, checkbox, column, text},
     widget,
@@ -15,7 +15,7 @@ const TITLES: [&str; 3] = ["Workspace", "Documents", "Photos"];
 
 fn card<'a>(body: View<'a>, height: f32) -> View<'a> {
     View::overlay([
-        View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
+        View::visual(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
         body,
     ])
     .sized(0., height)
@@ -31,11 +31,13 @@ impl Components {
             .child(self.collections(env))
             .child(self.tree(env).inset([0., 16., 0., 0.]))
             .into_element();
-        View::overlay([
-            panels.at(rect_f(env.left, 64., env.content_width(), LIST_TOP - 64.)),
-            self.items(env, scroll),
-        ])
-        .inset([0., 0., 0., 16.])
+        // Keyboard navigation uses exactly the slot assigned after the panels
+        // above have measured, even when the workspace tree is collapsed.
+        let items = self.items(scroll).scope(|items, ui, r| {
+            self.viewport.set((r.top, r.right - r.left));
+            items.present(ui, r);
+        });
+        View::stack(super::COLLECTION_GAP, [panels, items])
     }
 
     fn selection(&self) -> View<'_> {
@@ -190,24 +192,17 @@ impl Components {
     }
 
     fn tree(&self, env: &Env) -> View<'_> {
-        let x = env.left;
-        let w = env.content_width();
         let count = if self.expanded { TITLES.len() } else { 1 };
         let rows = TITLES
             .iter()
             .take(count)
             .enumerate()
-            .map(move |(i, title)| {
-                (
-                    rect_f(x + 8., 587. + i as f32 * 36., w - 16., 34.),
-                    TreeItem {
-                        name: title,
-                        depth: usize::from(i > 0),
-                        id: Extra(Command::Folder(i)),
-                        selected: self.folder == i,
-                        expand: (i == 0).then_some((Extra(Command::OpenFolder), self.expanded)),
-                    },
-                )
+            .map(move |(i, title)| TreeItem {
+                name: title,
+                depth: usize::from(i > 0),
+                id: Extra(Command::Folder(i)),
+                selected: self.folder == i,
+                expand: (i == 0).then_some((Extra(Command::OpenFolder), self.expanded)),
             });
         let grid_link = widget::hyperlink(
             if self.collection == Collection::Grid {
@@ -216,8 +211,7 @@ impl Components {
                 "Show grid"
             },
             Extra(Command::OpenGrid),
-        )
-        .at(rect_f(x + 206., 708., 100., 32.));
+        );
         let list_link = widget::hyperlink(
             if self.collection == Collection::List {
                 "Hide virtual list"
@@ -225,41 +219,62 @@ impl Components {
                 "Show virtual list"
             },
             Extra(Command::OpenList),
-        )
-        .at(rect_f(x + 8., 708., 144., 32.));
+        );
         // The open collection's link precedes its first item in tab order.
-        let links = if self.collection == Collection::List {
-            [grid_link, list_link]
-        } else {
-            [list_link, grid_link]
-        };
-        card(
-            View::overlay([
-                widget::tree_view("workspace", "Workspace folders", rows),
-                View::overlay(links),
+        let mut links = [
+            (GridCell::new(0, 0), list_link),
+            (GridCell::new(0, 2), grid_link),
+            (
+                GridCell::new(0, 1),
                 widget::info_badge(
                     "Items",
                     Extra(Command::Count),
                     Badge::Count(ITEM_COUNT as u32),
                 )
-                .at(rect_f(x + 167., 714., 20., 20.)),
+                .sized(20., 20.)
+                .align(Align::Center, Align::Center),
+            ),
+            (
+                GridCell::new(0, 3),
                 widget::caption(
                     format!("Selected item {}", self.selected + 1),
                     14.,
                     env.pal.text_secondary,
                 )
-                .at(rect_f(env.right() - 160., 708., 152., 32.)),
-            ]),
-            174.,
+                .sized(152., 32.)
+                .align(Align::End, Align::Center),
+            ),
+        ];
+        if self.collection == Collection::List {
+            links.swap(0, 1);
+        }
+        let grid = Grid::new(
+            [
+                Track::fixed(144.),
+                Track::fixed(48.),
+                Track::fixed(100.),
+                Track::flex(1.),
+            ],
+            [Track::fixed(32.)],
+        );
+        let controls = View::stack(
+            12.,
+            [
+                widget::tree("workspace", "Workspace folders", rows),
+                View::grid(grid, links),
+            ],
         )
+        .inset([8., 10., 8., 10.]);
+        View::overlay([
+            View::visual(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
+            controls,
+        ])
     }
 
-    fn items(&self, env: &Env, scroll: f32) -> View<'_> {
-        let x = env.left;
-        let w = env.content_width();
+    fn items(&self, scroll: f32) -> View<'_> {
         let selected = self.selected;
         match self.collection {
-            Collection::Grid => widget::virtual_grid(grid_view(x, w), scroll, move |index| {
+            Collection::Grid => widget::virtual_grid(ITEM_COUNT, TILE, GAP, scroll, move |index| {
                 widget::grid_tile(
                     format!("Item {:04}", index + 1),
                     Extra(Command::Tile(index)),
@@ -276,8 +291,7 @@ impl Components {
                     Extra(Command::Row(index)),
                     selected == index,
                 )
-            })
-            .at(rect_f(x, LIST_TOP, w, ITEM_COUNT as f32 * PITCH)),
+            }),
             Collection::Closed => View::empty(),
         }
     }

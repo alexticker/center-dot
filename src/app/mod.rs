@@ -12,8 +12,8 @@ pub(crate) use render::invalidate_field;
 pub(super) use startup::run;
 
 use crate::{
-    desktop::{self, Screen, selected},
-    ui::{Input, View},
+    platform::{Screen, overlay, selected, tray},
+    ui::{SettingsState, WindowRuntime},
     update,
 };
 use center_dot::config::Config;
@@ -45,12 +45,12 @@ struct App {
     main: HWND,
     menu: HWND,
     dot: HWND,
-    user: Input,
+    settings_runtime: WindowRuntime,
     frames: mica_fluent::motion::FrameQueue,
     ime: mica_fluent::ime::Ime,
-    popup: Input,
+    menu_runtime: WindowRuntime,
     slide: Option<popup::Slide>,
-    view: View,
+    view: SettingsState,
     updates: update::Updates,
     cfg: Config,
     screens: Vec<Screen>,
@@ -97,16 +97,16 @@ pub(super) fn notify(target: HWND, msg: u32, value: usize) {
 }
 
 impl App {
-    fn input(&mut self, h: HWND) -> &mut Input {
+    fn runtime(&mut self, h: HWND) -> &mut WindowRuntime {
         if h == self.menu {
-            &mut self.popup
+            &mut self.menu_runtime
         } else {
-            &mut self.user
+            &mut self.settings_runtime
         }
     }
 
     fn tray(&self, add: bool) {
-        let ok = desktop::tray(self.main, self.view.visible, &self.cfg, add).is_ok();
+        let ok = tray::update(self.main, self.view.visible, &self.cfg, add).is_ok();
         unsafe {
             if ok {
                 let _ = KillTimer(Some(self.main), SHELL_TIMER);
@@ -117,7 +117,7 @@ impl App {
     }
 
     fn overlay(&mut self) {
-        let ok = desktop::overlay(
+        let ok = overlay::update(
             self.dot,
             selected(&self.screens, &self.cfg),
             &self.cfg,

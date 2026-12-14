@@ -1,5 +1,5 @@
 //! Built-in crosshairs shared by the preset page and command handler.
-use center_dot::config::{Config, Cross, Preset, Shape, Style};
+use crate::config::{Config, Cross, Preset, Shape, Style};
 
 pub const COUNT: usize = 4;
 

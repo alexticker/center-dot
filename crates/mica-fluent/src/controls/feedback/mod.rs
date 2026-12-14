@@ -7,7 +7,14 @@
 
 pub(crate) mod progress;
 pub mod tooltip;
-use crate::{Ui, controls::flag, draw::*, theme::ThemePalette, uia::Kind};
+use crate::{
+    WidgetContext,
+    controls::flag,
+    draw::*,
+    layout::{Constraints, Size},
+    theme::ThemePalette,
+    uia::Kind,
+};
 pub use progress::Progress;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
@@ -41,6 +48,48 @@ pub struct InfoBar<'a, A> {
     pub dismiss: Option<(A, &'a str)>,
 }
 
+impl<A> InfoBar<'_, A> {
+    fn trailing(&self) -> f32 {
+        if self.dismiss.is_some() { 48. } else { 16. }
+    }
+    fn content_size(&self, width: f32) -> (Size, Size) {
+        let measure = |text: &str, weight| {
+            if text.is_empty() {
+                Size::default()
+            } else {
+                text_size_with_weight(text, 14., weight, width.max(1.))
+            }
+        };
+        (
+            measure(self.title, WEIGHT_SEMIBOLD),
+            measure(self.message, WEIGHT_NORMAL),
+        )
+    }
+    pub(crate) fn desired_size(&self, limits: Constraints) -> Size {
+        let chrome = 46. + self.trailing();
+        let available = limits.max_size().width;
+        let width = if available.is_finite() {
+            available
+        } else {
+            label_width(self.title, 14., WEIGHT_SEMIBOLD).max(label_width(
+                self.message,
+                14.,
+                WEIGHT_NORMAL,
+            )) + chrome
+        };
+        let (title, message) = self.content_size(width - chrome);
+        let gap = if self.title.is_empty() || self.message.is_empty() {
+            0.
+        } else {
+            4.
+        };
+        Size::new(
+            width,
+            (title.height + gap + message.height + 20.).max(if gap == 0. { 48. } else { 68. }),
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Badge<'a> {
     Dot,
@@ -65,7 +114,7 @@ pub(crate) trait FeedbackControls<A, P>: Sized {
     fn info_badge(&mut self, center: (f32, f32), name: &str, id: A, badge: Badge<'_>);
     fn info_bar(&mut self, area: Rect, bar: InfoBar<'_, A>);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> FeedbackControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> FeedbackControls<A, P> for WidgetContext<'_, A, P> {
     /// Place a badge at the given center. The accessible name supplies context, e.g. "Unread".
     fn info_badge(&mut self, center: (f32, f32), name: &str, id: A, badge: Badge<'_>) {
         let (w, h) = badge.size();
@@ -77,6 +126,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> FeedbackControls<A, P> for Ui<'_,
             };
             (text, Kind::Label)
         });
+        if !self.input.needs_paint(r) {
+            return;
+        }
         fill_rounded_rect(self.rt, r, h * 0.5, self.pal.accent);
         match badge {
             Badge::Dot => {}
@@ -100,20 +152,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> FeedbackControls<A, P> for Ui<'_,
             ink,
         );
         let left = area.left + 46.;
-        let right = area.right - if bar.dismiss.is_some() { 48. } else { 16. };
+        let right = (area.right - bar.trailing()).max(area.left);
         let width = (right - left).max(0.);
         let stacked = h >= 64. && !bar.message.is_empty() && !bar.title.is_empty();
-        let title = if stacked {
-            self.label(
-                bar.message,
-                rect_f(left, area.top + 34., width, h - 42.),
-                14.,
-                self.pal.text_primary,
-            );
-            rect_f(left, area.top + 10., width, 22.)
-        } else {
-            rect_f(left, area.top, width, h)
-        };
         let message = || {
             if bar.title.is_empty() {
                 bar.message.to_owned()
@@ -128,27 +169,41 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> FeedbackControls<A, P> for Ui<'_,
             bar.id,
             || (message(), Kind::Label),
         );
-        let single;
-        let heading = if stacked || bar.message.is_empty() {
-            bar.title
-        } else {
-            single = message();
-            &single
+        let draw = |text: &str, top: f32, height: f32, weight| {
+            if width > 0. && height > 0. {
+                draw_wrapped_text(
+                    self.rt,
+                    self.dw,
+                    text,
+                    rect_f(left, top, width, height),
+                    14.,
+                    weight,
+                    self.pal.text_primary,
+                );
+            }
         };
-        draw_text(
-            self.rt,
-            self.dw,
-            heading,
-            title,
-            14.,
-            if stacked || bar.message.is_empty() {
+        if stacked {
+            let (title, _) = bar.content_size(width);
+            let title_h = title.height.min((h - 24.).max(0.));
+            draw(bar.title, area.top + 10., title_h, WEIGHT_SEMIBOLD);
+            draw(
+                bar.message,
+                area.top + 14. + title_h,
+                h - title_h - 24.,
+                WEIGHT_NORMAL,
+            );
+        } else {
+            let text = message();
+            let weight = if bar.message.is_empty() {
                 WEIGHT_SEMIBOLD
             } else {
                 WEIGHT_NORMAL
-            },
-            self.pal.text_primary,
-            ALIGN_LEFT,
-        );
+            };
+            let height = text_size_with_weight(&text, 14., weight, width.max(1.))
+                .height
+                .min(h);
+            draw(&text, area.top + (h - height) * 0.5, height, weight);
+        }
         if let Some((id, name)) = bar.dismiss {
             let close = rect_f(area.right - 43., area.top + 5., 38., 38.);
             let (over, down) = self

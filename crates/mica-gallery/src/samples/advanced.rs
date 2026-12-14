@@ -2,12 +2,12 @@
 use super::{
     Action::{self, Demo as Act},
     Command::*,
-    Demo, Env, Example, Kind, SAMPLES, TOP, View,
+    Demo, Env, Example, Kind, SAMPLES, View,
 };
 use crate::Gallery;
 use mica_fluent::{
     AutoSuggestBox, ItemsRepeater, Key, SuggestionKey, SuggestionStatus, TeachingTip,
-    draw::rect_f,
+    layout::{Align, Track},
     prelude::{IntoElement, button, checkbox, column, row},
     text::TextEdit,
     widget,
@@ -83,9 +83,6 @@ impl Advanced {
     }
 
     pub(super) fn preview(&mut self, env: &Env, kind: Example) -> View<'_> {
-        let x = env.left + 24.;
-        let y = TOP + 24.;
-        let w = (env.content_width() - 48.).max(0.);
         let ink = env.pal.text_secondary;
         match kind {
             Example::TextBox => {
@@ -94,16 +91,32 @@ impl Advanced {
                     "{rows} lines · {} characters",
                     self.notes.text().chars().count()
                 );
-                View::overlay([
-                    widget::text_box(Act(Field), "Notes", &self.notes).at(rect_f(x, y, w, 112.)),
-                    checkbox("Read only")
-                        .checked(self.notes.is_read_only())
-                        .on_change(Act(Toggle))
-                        .at(rect_f(x, y + 124., 118., 32.)),
-                    widget::caption(count.clone(), 12., ink)
-                        .passive(Act(Result), count, Kind::Label)
-                        .at(rect_f(x + 134., y + 124., w - 134., 32.)),
-                ])
+                View::stack(
+                    12.,
+                    [
+                        widget::text_box(Act(Field), "Notes", &self.notes).sized(0., 112.),
+                        View::row(
+                            16.,
+                            [
+                                (
+                                    Track::fixed(118.),
+                                    checkbox("Read only")
+                                        .checked(self.notes.is_read_only())
+                                        .on_change(Act(Toggle)),
+                                ),
+                                (
+                                    Track::flex(1.),
+                                    widget::caption(count.clone(), 12., ink).passive(
+                                        Act(Result),
+                                        count,
+                                        Kind::Label,
+                                    ),
+                                ),
+                            ],
+                        )
+                        .sized(0., 32.),
+                    ],
+                )
             }
             Example::AutoSuggestBox => {
                 self.suggest.poll();
@@ -112,23 +125,28 @@ impl Advanced {
                 } else {
                     self.suggest.query.text()
                 };
-                View::overlay([
-                    widget::auto_suggest_box(
-                        Act(Query),
-                        Act(ClearQuery),
-                        "Find a control",
-                        &self.suggest,
-                        |i| Act(Match(i)),
-                    )
-                    .at(rect_f(x, y, w.min(344.), 32.)),
-                    widget::caption(value.to_owned(), 14., ink)
-                        .passive(Act(Result), value, Kind::Label)
-                        .at(rect_f(x, y + 44., w, 28.)),
-                    checkbox("Simulate a failed search")
-                        .checked(self.fail_next)
-                        .on_change(Act(Toggle))
-                        .at(rect_f(x, y + 84., 240., 32.)),
-                ])
+                View::stack(
+                    12.,
+                    [
+                        widget::auto_suggest_box(
+                            Act(Query),
+                            Act(ClearQuery),
+                            "Find a control",
+                            &self.suggest,
+                            |i| Act(Match(i)),
+                        )
+                        .sized(344., 32.)
+                        .align(Align::Start, Align::Stretch),
+                        widget::caption(value.to_owned(), 14., ink)
+                            .passive(Act(Result), value, Kind::Label)
+                            .sized(0., 28.),
+                        checkbox("Simulate a failed search")
+                            .checked(self.fail_next)
+                            .on_change(Act(Toggle))
+                            .sized(240., 32.)
+                            .align(Align::Start, Align::Stretch),
+                    ],
+                )
             }
             Example::ItemsRepeater => {
                 let start = self.first;
@@ -142,28 +160,31 @@ impl Advanced {
                     .child(button("Last").on_click(Act(Expand)))
                     .child(button(mode).on_click(Act(Toggle)))
                     .into_element();
-                View::overlay([
-                    menu.at(rect_f(x, y, w, 32.)),
-                    View::items_repeater(
-                        INBOX,
-                        "Messages",
-                        &mut self.rows,
-                        move |i| (start + i) as u64,
-                        move |i| {
-                            let id = start + i;
-                            let title = if id < START {
-                                format!("New message {}", START - id)
-                            } else {
-                                format!("Message {}", id - START + 1)
-                            };
-                            let height = if id.is_multiple_of(3) { 52. } else { 36. };
-                            widget::list_row(title, Act(Choice(id)), id == selected)
-                                .sized(180., height)
-                                .inset([0., 0., 6., 2.])
-                        },
-                    )
-                    .at(rect_f(x, y + 48., w, 204.)),
-                ])
+                View::stack(
+                    16.,
+                    [
+                        menu.sized(0., 32.),
+                        View::items_repeater(
+                            INBOX,
+                            "Messages",
+                            &mut self.rows,
+                            move |i| (start + i) as u64,
+                            move |i| {
+                                let id = start + i;
+                                let title = if id < START {
+                                    format!("New message {}", START - id)
+                                } else {
+                                    format!("Message {}", id - START + 1)
+                                };
+                                let height = if id.is_multiple_of(3) { 52. } else { 36. };
+                                widget::list_row(title, Act(Choice(id)), id == selected)
+                                    .sized(180., height)
+                                    .inset([0., 0., 6., 2.])
+                            },
+                        )
+                        .sized(0., 204.),
+                    ],
+                )
             }
             Example::TeachingTip => {
                 let pitch = if self.compact { 22. } else { 32. };
@@ -185,17 +206,28 @@ impl Advanced {
                 let examples = ["Documents", "Pictures"]
                     .map(|label| widget::caption(label, 14., ink).sized(122., pitch));
                 let status = if self.compact { "Compact" } else { "Standard" };
-                View::overlay([
-                    widget::teaching_tip(tip).at(rect_f(x, y + 16., 116., 32.)),
-                    column()
-                        .children(examples)
-                        .into_element()
-                        .passive(Act(Result), status, Kind::Label)
-                        .at(rect_f(x + 144., y, w - 144., 64.)),
-                ])
+                View::row(
+                    28.,
+                    [
+                        (
+                            Track::fixed(116.),
+                            widget::teaching_tip(tip).inset([0., 16., 0., 16.]),
+                        ),
+                        (
+                            Track::flex(1.),
+                            column().children(examples).into_element().passive(
+                                Act(Result),
+                                status,
+                                Kind::Label,
+                            ),
+                        ),
+                    ],
+                )
+                .sized(0., 64.)
             }
             _ => unreachable!(),
         }
+        .inset([0., 24., 24., 24.])
     }
 
     fn choose(&mut self, i: usize) {

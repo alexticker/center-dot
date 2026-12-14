@@ -1,4 +1,4 @@
-//! Descriptions, layout metrics and complete, copyable Rust view functions.
+//! Descriptions and complete, copyable Rust view functions.
 use super::{Family, Sample};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,7 @@ macro_rules! sample {
     (@signature $arg:literal) => {
         concat!("fn example(", $arg, ")\n    -> Element<'_, u8> {")
     };
-    ($kind:ident,$family:ident,$icon:literal,$description:literal,$heading:literal,$body:literal,$source:literal $(, $param:literal)? $(,)?) => {
+    ($kind:ident,$family:ident,$icon:literal,$description:literal,$heading:literal,$source:literal $(, $param:literal)? $(,)?) => {
         Sample {
             title: stringify!($kind),
             family: Family::$family,
@@ -50,7 +50,6 @@ macro_rules! sample {
             icon: $icon,
             description: $description,
             heading: $heading,
-            body: $body,
             code: concat!(
                 "use mica_fluent::prelude::*;\n\n",
                 sample!(@signature $($param)?),
@@ -69,7 +68,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8A7}",
         "Runs a command when pressed.",
         "Primary and secondary buttons",
-        96.,
         r#"    row()
         .gap(8.)
         .child(button("Add").accent().on_click(1))
@@ -82,7 +80,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E73A}",
         "Selects one or more independent options.",
         "A parent check box with a mixed state",
-        144.,
         r#"    let all = state.clone();
     let mixed = bind("all", move || {
         let [a, b] = all.get();
@@ -108,7 +105,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{ECCA}",
         "Selects one option from a visible group.",
         "Choose a delivery method",
-        144.,
         r#"    let names = ["Email", "Text message", "Push"];
     let rows = names.into_iter().enumerate();
     column()
@@ -124,7 +120,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E9F3}",
         "Turns a setting on or off immediately.",
         "A switch with a state label",
-        96.,
         r#"    toggle_switch()
         .name("Notifications")
         .checked(true)
@@ -136,7 +131,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E70D}",
         "Picks a value from a drop-down list.",
         "Select a text size",
-        96.,
         r#"    let sizes = [
         ("Small", 1), ("Medium", 2), ("Large", 3),
     ];
@@ -148,7 +142,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E9E9}",
         "Adjusts a value within a range.",
         "Set a volume from 0 to 100",
-        96.,
         r#"    slider()
         .name("Volume")
         .range(0, 100)
@@ -161,7 +154,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{F7E4}",
         "Accepts a number within a given range.",
         "Edit a percentage and press Enter to apply",
-        96.,
         r#"    use mica_fluent::number::NumberBox;
     widget::number_box(NumberBox {
         action: 1,
@@ -178,7 +170,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E734}",
         "Captures a rating on a scale.",
         "Rate an item with up to five stars",
-        96.,
         r#"    widget::rating("Rating", 3, [1, 2, 3, 4, 5])"#,
     ),
     sample!(
@@ -187,7 +178,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E71B}",
         "Displays an action as a text link.",
         "A link that reveals additional information",
-        96.,
         r#"    widget::hyperlink("Show details", 1)"#,
     ),
     sample!(
@@ -196,7 +186,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E790}",
         "Picks saturation and brightness for a hue.",
         "Drag in the spectrum or use the arrow keys",
-        200.,
         r#"    use mica_fluent::picker::PickerColor;
     let color = PickerColor::from_argb(0xff0067c0);
     widget::color_spectrum(1, "Color", color, cache)"#,
@@ -208,7 +197,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8FD}",
         "Shows selectable items in a vertical list.",
         "Select a folder in a list",
-        152.,
         r#"    let names = ["Documents", "Music", "Pictures"];
     let rows = names.into_iter().enumerate();
     column()
@@ -224,7 +212,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E80A}",
         "Arranges selectable items in a grid.",
         "Select an item in an icon grid",
-        224.,
         r#"    use mica_fluent::draw::draw_fluent_icon;
     use mica_fluent::layout::Size;
     let names = ["Documents", "Music", "Pictures"];
@@ -244,15 +231,14 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8B7}",
         "Groups nested items under expandable rows.",
         "Expand a folder to see its contents",
-        152.,
         r#"    use mica_fluent::collections::TreeItem;
-    widget::tree_item(TreeItem {
+    widget::tree("root", "Folders", [TreeItem {
         name: "Library",
         id: 1,
         depth: 0,
         selected: true,
         expand: Some((2, true)),
-    })"#,
+    }])"#,
     ),
     sample!(
         TabView,
@@ -260,7 +246,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8E5}",
         "Switches between related views.",
         "A tab strip with a shared content area",
-        128.,
         r#"    use mica_fluent::navigation::Tab;
     let tabs = [
         Tab { title: "Overview", id: 1, close: None },
@@ -274,7 +259,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E7C1}",
         "Shows a path through a hierarchy.",
         "Go to an ancestor, then restore the full path",
-        96.,
         r#"    let path = [("Home", 1), ("Photos", 2),
                 ("Trips", 3)];
     widget::breadcrumb(path, ("More", 4))"#,
@@ -285,7 +269,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8EC}",
         "Represents a removable tag or filter.",
         "Select or remove a filter",
-        96.,
         r#"    use mica_fluent::navigation::Tab;
     widget::chip(Tab {
         title: "Favorites",
@@ -299,7 +282,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E946}",
         "Shows an inline status message.",
         "Change the severity or dismiss the message",
-        164.,
         r#"    use mica_fluent::feedback::{InfoBar, Severity};
     widget::info_bar(InfoBar {
         id: 1,
@@ -315,7 +297,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E715}",
         "Highlights a count or notification.",
         "Track unread messages",
-        96.,
         r#"    use mica_fluent::feedback::Badge;
     widget::info_badge("Unread", 1, Badge::Count(3))"#,
     ),
@@ -325,7 +306,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E9F5}",
         "Shows task progress along a track.",
         "Determinate and indeterminate progress",
-        128.,
         r#"    use mica_fluent::feedback::Progress;
     let value = Progress::Percent(45);
     widget::progress_bar("Transfer", 1, value)"#,
@@ -336,7 +316,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E895}",
         "Shows task progress in a circle.",
         "Determinate and indeterminate progress",
-        144.,
         r#"    use mica_fluent::feedback::Progress;
     let value = Progress::Percent(45);
     widget::progress_ring("Transfer", 1, value)"#,
@@ -347,7 +326,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E713}",
         "Pairs a setting with its control.",
         "A setting with an icon and a description",
-        116.,
         r#"    settings_card("Alerts")
         .icon("\u{EA8F}")
         .description("Show desktop notifications")
@@ -364,7 +342,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8B5}",
         "Shows related settings on demand.",
         "Group notification settings in an expander",
-        116.,
         r#"    use mica_fluent::{SettingsCard, ToggleLabels};
     let card = SettingsCard::new("\u{EA8F}", "Alerts");
     let row = SettingsCard::new("", "Sound")
@@ -379,7 +356,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8EF}",
         "Picks a single option from a compact row.",
         "Choose a calendar view",
-        96.,
         r#"    let views = [("Day", 1), ("Week", 2), ("Month", 3)];
     widget::segments(views, 2)"#,
     ),
@@ -389,7 +365,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E721}",
         "Filters a list as you type.",
         "Search folders by name",
-        196.,
         r#"    widget::search_box(1, 2, "Find a folder", state)"#,
         "state: &mica_fluent::search::SearchBox",
     ),
@@ -399,7 +374,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E718}",
         "Keeps a button pressed until toggled off.",
         "Pin and unpin an item",
-        128.,
         r#"    use mica_fluent::CommandItem;
     let pinned = false;
     let disabled = false;
@@ -418,7 +392,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8CB}",
         "Opens a menu of related commands.",
         "Choose a sort order",
-        96.,
         r#"    use mica_fluent::CommandItem as Item;
     let sort = Item::new("Sort by", 1).icon("\u{E8CB}");
     widget::drop_down_button(sort, [
@@ -434,7 +407,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E790}",
         "Pairs a primary action with a menu.",
         "Choose a color, then apply it",
-        96.,
         r#"    use mica_fluent::CommandItem as Item;
     let choices = [
         Item::new("Accent", 3),
@@ -453,7 +425,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E712}",
         "Moves extra actions into an overflow menu.",
         "A file toolbar that adapts to the available width",
-        112.,
         r#"    use mica_fluent::CommandItem as Item;
     let actions = [
         Item::new("New", 1).icon("\u{E710}"),
@@ -473,7 +444,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8FD}",
         "Reuses visible rows of different heights in a long list or grid.",
         "Scroll a million items or use Home and End",
-        300.,
         r#"    Element::items_repeater(
         "messages", "Messages", state,
         |i| i as u64,
@@ -490,7 +460,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E721}",
         "Offers suggestions as you type and cancels stale requests.",
         "Search for a control, then use arrows and Enter",
-        168.,
         r#"    widget::auto_suggest_box(
         1, 2, "Find a control", state,
         |index| 3 + index as u8,
@@ -503,7 +472,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E70F}",
         "Edits multiple lines of text with selection, undo and IME input.",
         "Write a note and press Enter to insert a new line",
-        208.,
         r#"    widget::text_box(1, "Notes", editor)
         .sized(320., 112.)"#,
         "editor: &mica_fluent::text::TextEdit",
@@ -514,7 +482,6 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E946}",
         "Explains a feature in a pop-up anchored to its control.",
         "Show a tip, try its action or press Esc",
-        112.,
         r#"    widget::teaching_tip(mica_fluent::TeachingTip {
         trigger: ("Show tip", 1),
         title: "Compact view",

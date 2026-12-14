@@ -1,6 +1,6 @@
 //! Stable UI Automation identifiers and actions for the settings and tray windows.
 use super::{App, repaint};
-use crate::ui::{Action, Input};
+use crate::ui::{Action, WindowRuntime};
 use center_dot::config::Config;
 use mica_fluent::uia::Request;
 use windows::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::SetFocus};
@@ -18,17 +18,19 @@ fn key(a: Action, c: &Config) -> String {
     }
 }
 
-pub(super) fn publish(h: HWND, dpi: u32, input: &Input, c: &Config) {
-    input.publish(h, dpi, |a| key(a, c), Action::fixed);
+pub(super) fn publish(h: HWND, dpi: u32, runtime: &WindowRuntime, c: &Config) {
+    runtime.publish(h, dpi, |a| key(a, c), Action::fixed);
 }
 
 impl App {
     pub(super) fn access(&mut self, h: HWND) {
-        let previous_focus = self.input(h).focused_node();
+        let previous_focus = self.runtime(h).focused_node();
         let request = if h == self.main {
-            self.user.take_focusing_request(h, |a| key(a, &self.cfg))
+            self.settings_runtime
+                .take_focusing_request(h, |a| key(a, &self.cfg))
         } else {
-            self.popup.take_focusing_request(h, |a| key(a, &self.cfg))
+            self.menu_runtime
+                .take_focusing_request(h, |a| key(a, &self.cfg))
         };
         let Some((hit, request)) = request else {
             return;
@@ -47,14 +49,14 @@ impl App {
         }
         match request {
             Request::Activate => {
-                if !self.input(h).activate_control(a) {
+                if !self.runtime(h).activate_control(a) {
                     self.action(a);
                 }
             }
             Request::Set(value) => {
                 if let Action::Slide(f) | Action::Number(f) = a {
                     self.set_field(f, value);
-                    if previous_focus == self.input(h).focused_node() {
+                    if previous_focus == self.runtime(h).focused_node() {
                         return;
                     }
                 }
@@ -79,7 +81,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::key;
-    use crate::ui::{Action, ToggleSetting, View};
+    use crate::ui::{Action, SettingsState, ToggleSetting};
     use center_dot::config::Config;
     use mica_fluent::uia::Kind;
 
@@ -91,8 +93,7 @@ mod tests {
             auto_check_updates: true,
             ..Default::default()
         };
-        let mut v = View::new(false);
-        v.launch = true;
+        let v = SettingsState::new(&c, true);
         for (setting, id, title, enabled) in [
             (ToggleSetting::Launch, "Launch", "开机自动启动", true),
             (

@@ -4,7 +4,7 @@ use mica_fluent::{
     collections::{GridViewport, ListViewport},
     feedback::Severity,
 };
-use std::time::Instant;
+use std::{cell::Cell, time::Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Command {
@@ -50,6 +50,7 @@ pub(super) struct Components {
     rating: usize,
     expanded: bool,
     collection: Collection,
+    pub(super) viewport: Cell<(f32, f32)>,
     folder: usize,
     selected: usize,
 }
@@ -66,6 +67,7 @@ impl Default for Components {
             rating: 3,
             expanded: true,
             collection: Collection::Closed,
+            viewport: Cell::default(),
             folder: 0,
             selected: 0,
         }
@@ -95,16 +97,10 @@ const NOTICES: [(&str, Severity, &str); 4] = [
     ),
 ];
 const ITEM_COUNT: usize = 1000;
-const LIST_TOP: f32 = 768.;
+const TILE: (f32, f32) = (112., 88.);
+const GAP: (f32, f32) = (8., 8.);
 const PITCH: f32 = 36.;
-
-fn list_view() -> ListViewport {
-    ListViewport::new(LIST_TOP, ITEM_COUNT, PITCH)
-}
-
-fn grid_view(left: f32, width: f32) -> GridViewport {
-    GridViewport::new((left, LIST_TOP, width), ITEM_COUNT, (112., 88.), (8., 8.))
-}
+const COLLECTION_GAP: f32 = 16.;
 
 impl Components {
     #[cfg(test)]
@@ -167,13 +163,13 @@ impl Command {
         key: u32,
         scroll: f32,
         height: f32,
-        width: f32,
+        (top, width): (f32, f32),
     ) -> Option<(Command, f32)> {
         match self {
-            Command::Tile(i) => grid_view(0., width)
+            Command::Tile(i) => GridViewport::new((0., top, width), ITEM_COUNT, TILE, GAP)
                 .navigate(i, key, scroll, height)
                 .map(|(n, y)| (Command::Tile(n), y)),
-            Command::Row(i) => list_view()
+            Command::Row(i) => ListViewport::new(top, ITEM_COUNT, PITCH)
                 .navigate(i, key, scroll, height)
                 .map(|(n, y)| (Command::Row(n), y)),
             Command::Rate(n) => {
@@ -217,22 +213,31 @@ mod tests {
     fn collection_keys_and_virtual_list_jump() {
         let mut state = Components::default();
         let collapsed = state.height(480.);
+        let top = collapsed + COLLECTION_GAP;
         state.handle(Command::OpenList);
-        let (target, offset) = Command::Row(0).move_focus(35, 0., 300., 480.).unwrap();
+        let (target, offset) = Command::Row(0)
+            .move_focus(35, 0., 300., (top, 480.))
+            .unwrap();
         assert_eq!(target, Command::Row(ITEM_COUNT - 1));
         assert!(offset > collapsed);
         assert!(offset + 300. <= state.height(480.));
         state.handle(target);
         assert_eq!(state.selected, ITEM_COUNT - 1);
-        let (first, offset) = target.move_focus(36, offset, 300., 480.).unwrap();
+        let (first, offset) = target.move_focus(36, offset, 300., (top, 480.)).unwrap();
         assert_eq!(first, Command::Row(0));
-        assert_eq!(offset, LIST_TOP);
+        assert_eq!(offset, top);
         assert_eq!(
-            Command::Tab(2).move_focus(39, 0., 500., 480.).unwrap().0,
+            Command::Tab(2)
+                .move_focus(39, 0., 500., (top, 480.))
+                .unwrap()
+                .0,
             Command::Tab(0)
         );
         assert_eq!(
-            Command::Rate(5).move_focus(39, 0., 500., 480.).unwrap().0,
+            Command::Rate(5)
+                .move_focus(39, 0., 500., (top, 480.))
+                .unwrap()
+                .0,
             Command::Rate(5)
         );
     }
@@ -240,16 +245,22 @@ mod tests {
     fn grid_and_list_share_selection_and_recompute_height() {
         let mut state = Components::default();
         let closed = state.height(480.);
+        let top = closed + COLLECTION_GAP;
         state.handle(Command::OpenGrid);
         let grid_height = state.height(480.);
-        assert!(grid_height < list_view().bottom());
+        assert!(grid_height < ListViewport::new(top, ITEM_COUNT, PITCH).bottom());
         assert!(grid_height > state.height(780.));
-        let (target, offset) = Command::Tile(0).move_focus(35, 0., 400., 480.).unwrap();
+        let (target, offset) = Command::Tile(0)
+            .move_focus(35, 0., 400., (top, 480.))
+            .unwrap();
         assert_eq!(target, Command::Tile(ITEM_COUNT - 1));
         assert!(offset + 400. <= grid_height);
         state.handle(target);
         state.handle(Command::OpenList);
-        assert_eq!(state.height(480.), list_view().bottom() + 16.);
+        assert_eq!(
+            state.height(480.),
+            ListViewport::new(top, ITEM_COUNT, PITCH).bottom()
+        );
         assert_eq!(state.selected, ITEM_COUNT - 1);
         state.handle(Command::OpenList);
         assert_eq!(state.height(480.), closed);

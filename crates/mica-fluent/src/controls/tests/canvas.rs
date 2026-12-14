@@ -1,5 +1,5 @@
 //! Paint real controls into an in-memory 32-bit DIB without creating an HWND.
-use crate::{Input, Ui, draw::D2dCanvas, rgb, theme::ThemePalette};
+use crate::{WidgetContext, WindowRuntime, draw::D2dCanvas, rgb, theme::ThemePalette};
 use windows::Win32::{Foundation::RECT, Graphics::Gdi::GetPixel};
 
 const SIZE: (i32, i32) = (800, 640);
@@ -16,16 +16,16 @@ impl Frame {
 }
 
 pub(crate) fn paint<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
-    draw: impl FnOnce(&mut Ui<'_, A, P>),
+    input: &mut WindowRuntime<A, P>,
+    draw: impl FnOnce(&mut WidgetContext<'_, A, P>),
 ) -> Frame {
     paint_with(input, &crate::theme::standard(false, rgb(0x005fb8)), draw)
 }
 
 pub(crate) fn paint_with<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
+    input: &mut WindowRuntime<A, P>,
     pal: &ThemePalette,
-    draw: impl FnOnce(&mut Ui<'_, A, P>),
+    draw: impl FnOnce(&mut WidgetContext<'_, A, P>),
 ) -> Frame {
     let mut canvas = D2dCanvas::new().unwrap();
     let mut target = D2dCanvas::new().unwrap();
@@ -47,7 +47,9 @@ pub(crate) fn paint_with<A: Copy + PartialEq, P: Copy + PartialEq>(
             crate::Frame::new(crate::Surface { rt, dw, pal }, input, width, height, 1.).show(
                 0.,
                 |_| false,
-                |_| crate::Element::widget(move |ui, _| draw(ui)),
+                |_| {
+                    crate::Element::control((), |_, _| Default::default(), move |_, ui, _| draw(ui))
+                },
             );
         }
     ));

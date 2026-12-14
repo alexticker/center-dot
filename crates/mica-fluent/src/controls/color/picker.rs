@@ -1,9 +1,9 @@
 //! HSV spectrum and channel controls. The host supplies localized labels and
 //! stable IDs, and may edit the same color through numeric or hex values.
-use crate::{Ui, draw::*, input::Drag, rgb, uia::Kind};
+use crate::{WidgetContext, draw::*, input::Drag, rgb, uia::Kind};
 use crate::{
-    controls::extensions::ButtonsControls, controls::extensions::ColorControls,
-    controls::extensions::NumberControls, controls::extensions::SegmentsControls,
+    controls::buttons::ButtonsControls, controls::color::ColorControls,
+    controls::number::NumberControls, controls::settings::segments::SegmentsControls,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
@@ -47,7 +47,7 @@ pub(crate) trait PickerControls<A, P>: Sized {
     );
     fn color_preview(&self, r: D2D_RECT_F, color: PickerColor);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> PickerControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> PickerControls<A, P> for WidgetContext<'_, A, P> {
     /// Combine with sliders for keyboard and assistive access to all HSV channels.
     fn color_spectrum(
         &mut self,
@@ -198,7 +198,9 @@ impl<A> ColorPicker<'_, A> {
 pub(crate) trait ColorPickerControls<A, P>: Sized {
     fn color_picker(&mut self, top: f32, picker: ColorPicker<'_, A>) -> f32;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ColorPickerControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ColorPickerControls<A, P>
+    for WidgetContext<'_, A, P>
+{
     /// A complete picker card. Allow 320 DIPs plus room for the swatch row.
     /// The host decides whether to open a native dialog for the hex command.
     fn color_picker(&mut self, top: f32, picker: ColorPicker<'_, A>) -> f32 {

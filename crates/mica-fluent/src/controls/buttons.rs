@@ -1,10 +1,11 @@
 //! Buttons, hyperlinks and shortcut actions.
 use crate::paint::FluentPaint;
 use crate::{
-    Surface, Ui, controls::flag, draw::*, primitives::ButtonState, tokens::BODY, uia::Kind,
+    Surface, WidgetContext, controls::flag, draw::*, input::ButtonState, tokens::BODY, uia::Kind,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
+#[derive(Clone, Copy)]
 pub enum ButtonContent<'a> {
     Icon(&'a str),
     Text(&'a str),
@@ -39,7 +40,7 @@ pub(crate) trait ButtonsControls<A, P>: Sized {
         fg: D2D1_COLOR_F,
     );
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ButtonsControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ButtonsControls<A, P> for WidgetContext<'_, A, P> {
     fn button(&mut self, r: D2D_RECT_F, label: &str, action: A, accent: bool) {
         self.named_button(r, label, action, accent, || {
             (label.to_owned(), Kind::Button)

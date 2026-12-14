@@ -48,7 +48,7 @@ impl Drop for Surface {
 }
 
 struct SettingsFixture {
-    view: View,
+    view: SettingsState,
     config: Config,
     screens: [Screen; 1],
     pal: ThemePalette,
@@ -59,26 +59,13 @@ struct SettingsFixture {
 
 impl SettingsFixture {
     fn new(page: Page, (width, height): (i32, i32), dpi: u32) -> Self {
-        // Construct all state locally. View::new would query the startup registry.
-        let mut view = View {
-            page,
-            scroll: 0.,
-            visible: true,
-            zoom: true,
-            light: false,
-            launch: false,
-            recording: false,
-            number: None,
-            key_ok: true,
-            saved: true,
-            update: Default::default(),
-            overlay_ok: true,
-        };
         let config = Config {
             english: true,
             monitor: "Mock".into(),
             ..Default::default()
         };
+        let mut view = SettingsState::new(&config, false);
+        view.page = page;
         let screens = [Screen {
             name: config.monitor.clone(),
             rect: RECT {
@@ -105,23 +92,23 @@ impl SettingsFixture {
             dpi,
         }
     }
-    fn draw(&self, canvas: &mut D2dCanvas, input: &mut Input, accessible: bool) {
+    fn draw(&self, canvas: &mut D2dCanvas, runtime: &mut WindowRuntime, accessible: bool) {
         let dirty = RECT {
             right: self.pixels.0,
             bottom: self.pixels.1,
             ..Default::default()
         };
-        self.draw_region(canvas, input, accessible, dirty);
+        self.draw_region(canvas, runtime, accessible, dirty);
     }
     fn draw_region(
         &self,
         canvas: &mut D2dCanvas,
-        input: &mut Input,
+        runtime: &mut WindowRuntime,
         accessible: bool,
         dirty: RECT,
     ) {
         let scale = self.dpi as f32 / 96.;
-        input.begin_offscreen(accessible, self.dpi, dirty);
+        runtime.begin_offscreen(accessible, self.dpi, dirty);
         assert!(canvas.render_region(
             self.surface.dc,
             self.pixels,
@@ -135,7 +122,7 @@ impl SettingsFixture {
                         dw,
                         pal: &self.pal,
                     },
-                    input,
+                    runtime,
                     width,
                     height,
                     scale,
@@ -155,6 +142,160 @@ impl SettingsFixture {
         assert_eq!(copied, size);
         pixels
     }
+}
+
+fn target(runtime: &WindowRuntime, action: Action) -> Hit {
+    (0..)
+        .map_while(|i| runtime.get(i))
+        .find(|hit| hit.action == action)
+        .unwrap_or_else(|| panic!("missing {action:?}"))
+}
+
+#[test]
+fn trailing_commands_measure_their_content_and_track_the_page_edge() -> windows_core::Result<()> {
+    let mut canvas = D2dCanvas::new()?;
+    let mut runtime = WindowRuntime::default();
+    runtime.motion.enabled = false;
+    for (page, action) in [
+        (Page::General, Action::Exit),
+        (Page::Presets, Action::SavePreset),
+        (Page::Mark, Action::Show),
+    ] {
+        let mut previous_width = 0.;
+        for (size, dpi, text_scale) in [
+            ((MIN_WIDTH, MIN_HEIGHT), 96, 1.),
+            ((WIDTH, HEIGHT), 144, 1.5),
+            ((960, 840), 120, 2.),
+        ] {
+            let mut fixture = SettingsFixture::new(page, size, dpi);
+            fixture.pal.text_scale = text_scale;
+            fixture.draw(&mut canvas, &mut runtime, true);
+            let area = target(&runtime, action).area;
+            assert_eq!(area.right, size.0 as f32 - 24.);
+            assert!(area.right - area.left > previous_width);
+            previous_width = area.right - area.left;
+            let center = (area.top + area.bottom) / 2.;
+            assert_eq!(
+                runtime
+                    .at(area.right - 6., center, Action::fixed)
+                    .unwrap()
+                    .action,
+                action
+            );
+            if page != Page::Mark {
+                assert_eq!(runtime.clip_top, 0.);
+                continue;
+            }
+
+            let background = target(&runtime, Action::Background).area;
+            let zoom = target(&runtime, Action::Zoom).area;
+            assert_eq!(background.right, area.right - 12.);
+            assert_eq!(zoom.right, background.right);
+            assert!(area.bottom < background.top && background.bottom < zoom.top);
+            assert_eq!(zoom.bottom + 16., runtime.clip_top);
+            assert!(
+                target(&runtime, Action::Picker(ColorTarget::Main)).area.top > runtime.clip_top
+            );
+
+            fixture.view.scroll = f32::INFINITY;
+            fixture.draw(&mut canvas, &mut runtime, true);
+            assert_eq!(target(&runtime, Action::Zoom).area, zoom);
+            assert_eq!(target(&runtime, Action::Background).area, background);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn expanded_sections_reveal_below_the_measured_preview() -> windows_core::Result<()> {
+    use center_dot::config::Shape;
+    let mut canvas = D2dCanvas::new()?;
+    let mut runtime = WindowRuntime::default();
+    runtime.motion.enabled = false;
+    let mut fixture = SettingsFixture::new(Page::Mark, (WIDTH, HEIGHT), 144);
+    fixture.pal.text_scale = 1.5;
+    fixture.config.style.shape = Shape::Cross;
+    fixture.config.style.cross.dot = true;
+    fixture.config.style.cross.dot_color = Some(0x123456);
+    fixture.config.style.outline_enabled = true;
+    fixture.draw(&mut canvas, &mut runtime, true);
+    let pinned = target(&runtime, Action::Zoom).area;
+    for (section, toggle, picker) in [
+        (OUTLINE_GROUP, Action::ToggleOutline, ColorTarget::Outline),
+        (CENTER_GROUP, Action::ToggleDot, ColorTarget::Center),
+    ] {
+        runtime.request_reveal(section);
+        fixture.draw(&mut canvas, &mut runtime, true);
+        fixture.view.scroll = runtime.scroll_position();
+        assert!(fixture.view.scroll > 0.);
+        assert_eq!(target(&runtime, Action::Zoom).area, pinned);
+        for action in [toggle, Action::Picker(picker)] {
+            let area = target(&runtime, action).area;
+            assert!(area.top >= runtime.clip_top && area.bottom <= HEIGHT as f32);
+            let x = (area.left + area.right) / 2.;
+            let y = (area.top + area.bottom) / 2.;
+            assert_eq!(runtime.at(x, y, Action::fixed).unwrap().action, action);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn preset_thumbnails_follow_replaced_styles_and_display_alignment() -> windows_core::Result<()> {
+    let mut canvas = D2dCanvas::new()?;
+    let mut runtime = WindowRuntime::default();
+    runtime.motion.enabled = false;
+    let mut fixture = SettingsFixture::new(Page::Presets, (WIDTH, HEIGHT), 96);
+    fixture.config.save_preset(None, "Test");
+    fixture.config.presets[0].style.color = 0xf07030;
+    fixture.draw(&mut canvas, &mut runtime, false);
+    let first = fixture.snapshot();
+    fixture.draw(&mut canvas, &mut runtime, false);
+    assert!(first == fixture.snapshot());
+
+    fixture.config.presets[0].style.color = 0x3070f0;
+    fixture.draw(&mut canvas, &mut runtime, false);
+    let changed = fixture.snapshot();
+    assert!(
+        first != changed,
+        "the same slot must refresh a changed style"
+    );
+    fixture.screens[0].rect.right += 1;
+    fixture.draw(&mut canvas, &mut runtime, false);
+    let odd_width = fixture.snapshot();
+    assert!(
+        changed != odd_width,
+        "odd display width changes raster alignment"
+    );
+
+    let mut fresh = WindowRuntime::default();
+    fresh.motion.enabled = false;
+    fixture.draw(&mut canvas, &mut fresh, false);
+    assert!(odd_width == fixture.snapshot());
+    Ok(())
+}
+
+#[test]
+fn display_scroll_extent_tracks_the_preview_and_footer() -> windows_core::Result<()> {
+    let mut canvas = D2dCanvas::new()?;
+    let mut runtime = WindowRuntime::default();
+    runtime.motion.enabled = false;
+    for (height, bottom) in [(340, 478.), (540, 478.), (612, 550.), (960, 798.)] {
+        let mut fixture = SettingsFixture::new(Page::Display, (MIN_WIDTH, height), 96);
+        fixture.view.scroll = 0.;
+        fixture.draw(&mut canvas, &mut runtime, true);
+        let button = target(&runtime, Action::Center).area;
+        assert_eq!(button.right, MIN_WIDTH as f32 - 24.);
+        assert_eq!(button.bottom + 12., bottom);
+        assert_eq!(
+            runtime.scrollbar(height as f32, 0.).limit,
+            (bottom - height as f32).max(0.)
+        );
+        fixture.config.x = 4800;
+        fixture.draw(&mut canvas, &mut runtime, true);
+        assert_eq!(target(&runtime, Action::Center).area, button);
+    }
+    Ok(())
 }
 
 #[test]
@@ -177,11 +318,11 @@ fn field_damage_matches_a_full_frame_for_pinned_and_scrolled_previews() -> windo
         (Page::Display, (WIDTH, HEIGHT), 144, Field::Y, [130, 1080]),
     ] {
         let mut fixture = SettingsFixture::new(page, size, dpi);
-        let mut input = Input::default();
-        input.motion.enabled = false;
-        fixture.draw(&mut canvas, &mut input, true);
+        let mut runtime = WindowRuntime::default();
+        runtime.motion.enabled = false;
+        fixture.draw(&mut canvas, &mut runtime, true);
         let requests = Rc::new(RefCell::new(Vec::new()));
-        input.set_damage_waker({
+        runtime.set_damage_waker({
             let requests = requests.clone();
             move |area| {
                 requests
@@ -191,7 +332,7 @@ fn field_damage_matches_a_full_frame_for_pinned_and_scrolled_previews() -> windo
         });
         for value in values {
             field.set(&mut fixture.config, value);
-            assert!(crate::app::invalidate_field(&input, field));
+            assert!(crate::app::invalidate_field(&runtime, field));
             let regions = requests.take();
             assert!(!regions.is_empty());
             for area in regions {
@@ -199,10 +340,10 @@ fn field_damage_matches_a_full_frame_for_pinned_and_scrolled_previews() -> windo
                     area.left > 0,
                     "a field adjustment should not touch the rail"
                 );
-                fixture.draw_region(&mut canvas, &mut input, true, area);
+                fixture.draw_region(&mut canvas, &mut runtime, true, area);
             }
             let partial = fixture.snapshot();
-            fixture.draw(&mut canvas, &mut input, true);
+            fixture.draw(&mut canvas, &mut runtime, true);
             let full = fixture.snapshot();
             if let Some(i) = partial.iter().zip(full).position(|(a, b)| *a != b) {
                 let width = fixture.pixels.0 as usize;
@@ -226,15 +367,15 @@ fn settings_frame_cost() -> windows_core::Result<()> {
     for dpi in [96, 144, 216] {
         for page in [Page::Mark, Page::Presets, Page::Display, Page::General] {
             let fixture = SettingsFixture::new(page, (WIDTH, HEIGHT), dpi);
-            let mut input = Input::default();
+            let mut runtime = WindowRuntime::default();
             for _ in 0..12 {
-                fixture.draw(&mut canvas, &mut input, false);
+                fixture.draw(&mut canvas, &mut runtime, false);
             }
-            assert!(!input.tree().nodes().is_empty());
+            assert!(!runtime.tree().nodes().is_empty());
             let mut ms = [0.; 101];
             for elapsed in &mut ms {
                 let start = std::time::Instant::now();
-                fixture.draw(&mut canvas, &mut input, false);
+                fixture.draw(&mut canvas, &mut runtime, false);
                 *elapsed = start.elapsed().as_secs_f64() * 1000.;
             }
             ms.sort_by(f64::total_cmp);
@@ -249,14 +390,14 @@ fn settings_frame_cost() -> windows_core::Result<()> {
 
 fn paint_settings(
     canvas: &mut D2dCanvas,
-    input: &mut Input,
+    runtime: &mut WindowRuntime,
     page: Page,
     (width, height): (i32, i32),
     dpi: u32,
 ) {
     let fixture = SettingsFixture::new(page, (width, height), dpi);
-    input.motion.enabled = false;
-    fixture.draw(canvas, input, true);
+    runtime.motion.enabled = false;
+    fixture.draw(canvas, runtime, true);
     let surface = &fixture.surface;
     let scale = dpi as f32 / 96.;
     // Sample solid fills away from antialiased edges and system font glyphs.
@@ -275,15 +416,15 @@ fn paint_settings(
         "missing {page:?} indicator at {dpi} DPI"
     );
     assert_eq!(
-        input.at(12.5, nav_y, Action::fixed).unwrap().action,
+        runtime.at(12.5, nav_y, Action::fixed).unwrap().action,
         Action::Page(page)
     );
     assert!(
-        input
+        runtime
             .tree()
             .nodes()
             .iter()
-            .any(|&id| input.command(id) == Some(control))
+            .any(|&id| runtime.command(id) == Some(control))
     );
     if page == Page::Display {
         // The short window is scrolled to the bottom, with 12 DIPs below the button.
@@ -300,20 +441,20 @@ fn paint_settings(
                 inside,
                 "button at {point},{y} at {dpi} DPI"
             );
-            let hit = input.at(point, y, Action::fixed);
+            let hit = runtime.at(point, y, Action::fixed);
             assert_eq!(hit.is_some_and(|h| h.action == Action::Center), inside);
         }
     }
 }
 
-fn check_center(input: &mut Input, button: NodeId) {
-    assert_eq!(input.focused_node(), Some(button));
+fn check_center(runtime: &mut WindowRuntime, button: NodeId) {
+    assert_eq!(runtime.focused_node(), Some(button));
     assert_eq!(
-        input.navigate(13, false),
+        runtime.navigate(13, false),
         Navigation::Activate(Action::Center)
     );
     assert_eq!(
-        input.navigate(32, false),
+        runtime.navigate(32, false),
         Navigation::Activate(Action::Center)
     );
 }
@@ -321,49 +462,49 @@ fn check_center(input: &mut Input, button: NodeId) {
 #[test]
 fn settings_keep_recenter_across_resize_and_retire_it_on_navigation() -> windows_core::Result<()> {
     let mut canvas = D2dCanvas::new()?;
-    let mut input = Input::default();
-    let mut paint = |input: &mut Input, page, size, dpi| {
-        paint_settings(&mut canvas, input, page, size, dpi);
+    let mut runtime = WindowRuntime::default();
+    let mut paint = |runtime: &mut WindowRuntime, page, size, dpi| {
+        paint_settings(&mut canvas, runtime, page, size, dpi);
     };
     let normal = (WIDTH, HEIGHT);
-    paint(&mut input, Page::Mark, normal, 96);
-    paint(&mut input, Page::Presets, normal, 144);
-    paint(&mut input, Page::Display, normal, 96);
-    input.focus_action(Action::Center);
-    let button = input.focused_node().unwrap();
-    let mounted = input.tree().parent(button).expect("mounted Recenter");
-    check_center(&mut input, button);
+    paint(&mut runtime, Page::Mark, normal, 96);
+    paint(&mut runtime, Page::Presets, normal, 144);
+    paint(&mut runtime, Page::Display, normal, 96);
+    runtime.focus_action(Action::Center);
+    let button = runtime.focused_node().unwrap();
+    let mounted = runtime.tree().parent(button).expect("mounted Recenter");
+    check_center(&mut runtime, button);
     for (size, dpi) in [
         (normal, 144),
         ((960, 720), 144),
         ((MIN_WIDTH, MIN_HEIGHT), 216),
     ] {
-        paint(&mut input, Page::Display, size, dpi);
-        assert_eq!(input.tree().parent(button), Some(mounted));
-        check_center(&mut input, button);
+        paint(&mut runtime, Page::Display, size, dpi);
+        assert_eq!(runtime.tree().parent(button), Some(mounted));
+        check_center(&mut runtime, button);
     }
     let pos = (MIN_WIDTH as f32 - 77., MIN_HEIGHT as f32 - 28.);
-    input.pointer(Phase::Down, pos, None, Action::fixed);
+    runtime.pointer(Phase::Down, pos, None, Action::fixed);
     assert_eq!(
-        input.pointer(Phase::Up, pos, None, Action::fixed),
+        runtime.pointer(Phase::Up, pos, None, Action::fixed),
         Pointer::Activate(Action::Center)
     );
-    assert!(input.focus_node(button));
-    paint(&mut input, Page::General, normal, 96);
-    assert!(!input.tree().contains(mounted));
-    assert!(!input.tree().contains(button));
-    assert!(input.focused_node().is_none());
-    paint(&mut input, Page::Display, normal, 96);
-    assert!(!input.focus_node(button));
-    input.focus_action(Action::Center);
-    assert_ne!(input.focused_node().unwrap(), button);
+    assert!(runtime.focus_node(button));
+    paint(&mut runtime, Page::General, normal, 96);
+    assert!(!runtime.tree().contains(mounted));
+    assert!(!runtime.tree().contains(button));
+    assert!(runtime.focused_node().is_none());
+    paint(&mut runtime, Page::Display, normal, 96);
+    assert!(!runtime.focus_node(button));
+    runtime.focus_action(Action::Center);
+    assert_ne!(runtime.focused_node().unwrap(), button);
     Ok(())
 }
 
 #[test]
 fn fixed_preview_blocks_scrolled_controls() {
-    let mut input = Input::default();
-    input.clip_top = 192.;
+    let mut runtime = WindowRuntime::default();
+    runtime.clip_top = 192.;
     for hit in [
         Hit {
             area: rect_f(240., 150., 34., 36.),
@@ -378,40 +519,40 @@ fn fixed_preview_blocks_scrolled_controls() {
             action: Action::Slide(Field::Gap),
         },
     ] {
-        input.register(hit.area, hit.action, || unreachable!());
+        runtime.register(hit.area, hit.action, || unreachable!());
     }
-    assert!(input.at(250., 165., Action::fixed).is_none());
-    assert!(input.at(390., 185., Action::fixed).is_none());
+    assert!(runtime.at(250., 165., Action::fixed).is_none());
+    assert!(runtime.at(390., 185., Action::fixed).is_none());
     assert_eq!(
-        input.at(390., 200., Action::fixed).unwrap().action,
+        runtime.at(390., 200., Action::fixed).unwrap().action,
         Action::Slide(Field::Gap)
     );
     assert_eq!(
-        input.at(680., 165., Action::fixed).unwrap().action,
+        runtime.at(680., 165., Action::fixed).unwrap().action,
         Action::Zoom
     );
 }
 
 #[test]
 fn menu_focus_wraps_in_both_directions() {
-    let mut input = Input::default();
+    let mut runtime = WindowRuntime::default();
     for action in [Action::Show, Action::Open, Action::Exit] {
-        input.register(rect_f(0., 0., 1., 1.), action, || unreachable!());
+        runtime.register(rect_f(0., 0., 1., 1.), action, || unreachable!());
     }
-    input.advance(-1);
-    assert_eq!(input.focus, Some(Action::Exit));
-    input.advance(1);
-    assert_eq!(input.focus, Some(Action::Show));
+    runtime.advance(-1);
+    assert_eq!(runtime.focus, Some(Action::Exit));
+    runtime.advance(1);
+    assert_eq!(runtime.focus, Some(Action::Show));
 }
 
 #[test]
 fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_core::Result<()> {
-    use crate::config::Shape;
+    use center_dot::config::Shape;
     let mut canvas = D2dCanvas::new()?;
     for (w, h) in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT), (920, 1180)] {
         let mut fixture = SettingsFixture::new(Page::Mark, (w, h), 96);
-        let mut input = Input::default();
-        input.motion.enabled = false;
+        let mut runtime = WindowRuntime::default();
+        runtime.motion.enabled = false;
         for shape in [Shape::Dot, Shape::Ring, Shape::Cross, Shape::Bullseye] {
             for enabled in [false, true] {
                 let style = &mut fixture.config.style;
@@ -419,21 +560,14 @@ fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_co
                 style.outline_enabled = enabled;
                 style.cross.dot = enabled;
                 style.cross.dot_color = None;
-                let footer = |input: &Input| {
-                    (0..)
-                        .map_while(|i| input.get(i))
-                        .find(|hit| hit.action == Action::Reset)
-                        .unwrap()
-                        .area
-                        .bottom
-                        + 12.
-                };
+                let footer =
+                    |runtime: &WindowRuntime| target(runtime, Action::Reset).area.bottom + 12.;
                 fixture.view.scroll = 0.;
-                fixture.draw(&mut canvas, &mut input, true);
-                let height = footer(&input);
+                fixture.draw(&mut canvas, &mut runtime, true);
+                let height = footer(&runtime);
                 fixture.config.style.cross.dot_color = Some(0x112233);
-                fixture.draw(&mut canvas, &mut input, true);
-                let independent = footer(&input);
+                fixture.draw(&mut canvas, &mut runtime, true);
+                let independent = footer(&runtime);
                 let cross = shape == Shape::Cross;
                 assert_eq!(
                     independent - height,
@@ -443,11 +577,11 @@ fn mark_sections_follow_visibility_and_keep_the_footer_reachable() -> windows_co
                         0.
                     }
                 );
-                fixture.view.scroll = input.scrollbar(h as f32, 0.).limit;
-                fixture.draw(&mut canvas, &mut input, true);
+                fixture.view.scroll = runtime.scrollbar(h as f32, 0.).limit;
+                fixture.draw(&mut canvas, &mut runtime, true);
                 let find = |a| {
                     (0..)
-                        .map_while(|i| input.get(i))
+                        .map_while(|i| runtime.get(i))
                         .find(|hit| hit.action == a)
                 };
                 assert_eq!(find(Action::ToggleDot).is_some(), cross);

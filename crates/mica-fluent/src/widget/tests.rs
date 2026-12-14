@@ -76,7 +76,8 @@ fn changing_one_row_does_not_scan_rebuild_or_remeasure_its_siblings() {
         assert_eq!(stats.projected, 1);
         assert_eq!((stats.built, stats.measured, stats.arranged), (0, 0, 0));
         assert!(stats.visited <= 3);
-        costs.push(stats);
+        assert_eq!(stats.cached_commands, rows as usize);
+        costs.push((stats.path, stats.visited, stats.painted));
         assert_eq!(previous, app.node_at(4));
         let semantic = app.semantics(|n| n.to_string());
         assert_eq!(semantic[3].name(), "1");

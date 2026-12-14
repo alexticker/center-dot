@@ -60,20 +60,14 @@ impl Plate {
 }
 
 impl Banner {
-    pub(super) fn view(&self, env: &Env, height: f32) -> View<'_> {
-        let x = env.left - env.padding;
+    pub(super) fn view(&self, env: &Env) -> View<'_> {
         let density = env.scale.clamp(1., 3.);
         let reserved = if env.content_width() < 635. {
             244.
         } else {
             332.
         };
-        View::canvas(move |s, area| self.paint(s, area, density, reserved)).at(rect_f(
-            x,
-            0.,
-            env.width - x,
-            height,
-        ))
+        View::canvas(move |s, area| self.paint(s, area, density, reserved))
     }
     fn paint(&self, ui: Surface<'_>, background: Rect, density: f32, reserved: f32) {
         let (x, y) = (background.left, background.top);

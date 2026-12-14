@@ -1,3 +1,6 @@
+//! Marker rasterization and built-in styles.
+pub mod presets;
+
 use crate::config::{Shape, Style};
 
 pub struct Bitmap {

@@ -1,40 +1,18 @@
 //! Checkboxes, including the mixed state, radio buttons and ratings.
 
 use crate::{
-    Input, Surface, Ui,
+    Surface, WidgetContext, WindowRuntime,
     controls::flag,
     draw::*,
-    primitives::ToggleState,
+    input::ToggleState,
     tokens::BODY,
     uia::{Container, Kind},
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 pub(crate) trait SelectionControls<A, P>: Sized {
-    fn checkbox_state(&mut self, area: Rect, label: &str, id: A, checked: Option<bool>);
-    fn radio(&mut self, area: Rect, label: &str, id: A, selected: bool);
     fn rating(&mut self, r: Rect, label: &str, selected: usize, actions: &[A]);
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectionControls<A, P> for Ui<'_, A, P> {
-    /// A mixed state (None) is useful for a "select all" parent checkbox.
-    fn checkbox_state(&mut self, area: Rect, label: &str, id: A, checked: Option<bool>) {
-        let state = self
-            .input
-            .toggle_base(area, id, checked.unwrap_or(true), || {
-                (label.to_owned(), checked.map_or(Kind::Mixed, Kind::Toggle))
-            });
-        if self.input.needs_paint(area) {
-            self.surface().paint_checkbox(area, label, checked, state);
-        }
-    }
-    fn radio(&mut self, area: Rect, label: &str, id: A, selected: bool) {
-        let state = self.input.toggle_base(area, id, selected, || {
-            (label.to_owned(), Kind::Choice(selected))
-        });
-        if self.input.needs_paint(area) {
-            self.surface().paint_radio(area, label, state);
-        }
-    }
-
+impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectionControls<A, P> for WidgetContext<'_, A, P> {
     /// Values and selection are one-based. Zero means no current rating.
     /// Each item can be focused and selected using UI Automation or arrow keys.
     fn rating(&mut self, r: Rect, label: &str, selected: usize, actions: &[A]) {
@@ -77,7 +55,7 @@ pub trait SelectionPaint {
 }
 impl SelectionPaint for Surface<'_> {
     /// Paint a complete checkbox row. For a mixed value use `None` and
-    /// supply the active position to [crate::Input::toggle_base].
+    /// supply the active position to [crate::WindowRuntime::toggle_base].
     fn paint_checkbox(&self, area: Rect, label: &str, checked: Option<bool>, state: ToggleState) {
         let (glyph, ink, amount) = self.selection_area(area, label, false, state);
         if amount > 0. {
@@ -168,7 +146,7 @@ impl SelectionPaint for Surface<'_> {
 }
 
 fn rating_stars<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &mut Input<A, P>,
+    input: &mut WindowRuntime<A, P>,
     r: Rect,
     label: &str,
     selected: usize,
@@ -212,8 +190,8 @@ mod tests {
 
     #[test]
     fn repeated_ratings_have_independent_hover_keyboard_and_selection() {
-        let mut input = Input::<u8>::default();
-        let row = |input: &mut Input<u8>, key: &'static str, y| {
+        let mut input = WindowRuntime::<u8>::default();
+        let row = |input: &mut WindowRuntime<u8>, key: &'static str, y| {
             let mut count = 0;
             input.keyed(key, |input| {
                 rating_stars(

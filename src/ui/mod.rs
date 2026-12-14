@@ -8,17 +8,19 @@ mod preview;
 mod state;
 pub use fields::Field;
 pub use general::ToggleSetting;
-pub use state::{Action, ColorTarget, Hit, Input, Page, View};
+pub use state::{Action, ColorTarget, Page, SettingsState};
 
-use crate::{
+use crate::platform::{Screen, selected};
+use center_dot::{
     config::{Config, Shortcut},
-    desktop::{Screen, selected},
     mark::Bitmap,
 };
 use mica_fluent::{
     Icon, NavItem, PageExt, Surface, ToggleLabels,
     draw::{draw_pixels, rect_f},
+    layout::Align,
     popup::{MenuItem, Popup},
+    prelude::{IntoElement, column},
     rgb, widget,
 };
 
@@ -41,8 +43,18 @@ pub const LEFT: f32 = 192.;
 pub(crate) const PREVIEW: mica_fluent::Key = mica_fluent::Key("settings.preview", 0);
 pub(crate) const CENTER_GROUP: mica_fluent::Key = mica_fluent::Key("settings.center", 0);
 pub(crate) const OUTLINE_GROUP: mica_fluent::Key = mica_fluent::Key("settings.outline", 0);
-type Node<'a> = mica_fluent::Element<'a, Action, Page>;
-type Env = mica_fluent::ViewContext<Action>;
+type Element<'a> = mica_fluent::Element<'a, Action, Page>;
+type ViewContext = mica_fluent::ViewContext<Action>;
+pub type Hit = mica_fluent::Hit<Action>;
+pub type WindowRuntime = mica_fluent::WindowRuntime<Action, Page>;
+
+// The title is drawn by PageExt. Its trailing command determines how much
+// vertical space to reserve above the first row, including at large text sizes.
+fn title_action(action: Element<'_>) -> Element<'_> {
+    action
+        .align(Align::End, Align::Center)
+        .inset([0., 18., 0., 12.])
+}
 
 fn mark_bitmap(s: Surface<'_>, scale: f32, b: &Bitmap, cx: f32, cy: f32, zoom: f32) {
     let w = b.width as f32 * zoom;
@@ -56,7 +68,12 @@ fn mark_bitmap(s: Surface<'_>, scale: f32, b: &Bitmap, cx: f32, cy: f32, zoom: f
     draw_pixels(s.rt, &b.pixels, (b.width, b.height), r);
 }
 
-pub fn settings<'a>(env: Env, c: &'a Config, v: &'a View, screens: &'a [Screen]) -> Node<'a> {
+pub fn settings<'a>(
+    env: ViewContext,
+    c: &'a Config,
+    v: &'a SettingsState,
+    screens: &'a [Screen],
+) -> Element<'a> {
     let t = |a, b| c.tr(a, b);
     let nav = [
         NavItem {
@@ -107,26 +124,25 @@ pub fn settings<'a>(env: Env, c: &'a Config, v: &'a View, screens: &'a [Screen])
         env.pal.text_muted
     };
 
-    let rail = Node::overlay([
+    let rail = Element::overlay([
         widget::navigation(nav, Action::Page(v.page)),
         widget::navigation_footer(status, color, c.shortcut.map(Shortcut::label)),
     ]);
-    let header =
-        if v.page == Page::Mark {
-            let name = if v.visible {
-                t("隐藏准星", "Hide crosshair")
-            } else {
-                t("显示准星", "Show crosshair")
-            };
-            Node::overlay([
-                widget::toggle_button(Action::Show, (name, v.visible), toggle_labels(c))
-                    .at(rect_f(env.right() - 84., 18., 82., 32.)),
-                preview::preview(&env, c, v, selected(screens, c)),
-            ])
-            .sized(0., v.clip_top(env.height))
+    let header = if v.page == Page::Mark {
+        let name = if v.visible {
+            t("隐藏准星", "Hide crosshair")
         } else {
-            Node::empty()
+            t("显示准星", "Show crosshair")
         };
+        let toggle = widget::toggle_button(Action::Show, (name, v.visible), toggle_labels(c));
+        column()
+            .child(title_action(toggle))
+            .child(preview::preview(&env, c, v, selected(screens, c)))
+            .into_element()
+            .inset([env.left, 0., env.padding, 6.])
+    } else {
+        Element::empty()
+    };
     let body = match v.page {
         Page::Mark => crosshair::mark_page(&env, c, v),
         Page::Presets => presets::presets(&env, c, selected(screens, c)),
@@ -135,7 +151,8 @@ pub fn settings<'a>(env: Env, c: &'a Config, v: &'a View, screens: &'a [Screen])
     };
     body.page(v.page, Action::fixed, &env, title, rail, header)
 }
-pub fn menu(c: &Config, v: &View) -> Node<'static> {
+
+pub fn menu(c: &Config, v: &SettingsState) -> Element<'static> {
     let show = if v.visible {
         c.tr("隐藏准星", "Hide crosshair")
     } else {

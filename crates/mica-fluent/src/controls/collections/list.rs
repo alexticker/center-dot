@@ -1,5 +1,5 @@
 use crate::{
-    Key, Ui,
+    Key, WidgetContext,
     accessibility::{Container, Kind},
     controls::flag,
     draw::*,
@@ -73,6 +73,55 @@ pub struct TreeItem<'a, A> {
     pub expand: Option<(A, bool)>,
 }
 
+pub(crate) fn paint_row(
+    surface: crate::Surface<'_>,
+    r: Rect,
+    label: &str,
+    selected: bool,
+    over: f32,
+    down: bool,
+) {
+    let p = surface.pal;
+    let mut bg = if selected {
+        p.selected_bg
+    } else {
+        p.subtle_hover
+    };
+    let mut ink = p.text_primary;
+    if !selected {
+        bg.a *= over.max(flag(down));
+    }
+    if down {
+        bg = p.control_pressed;
+    }
+    if p.high_contrast && selected {
+        bg = p.accent;
+        ink = p.accent_text;
+    }
+    if bg.a > 0. {
+        fill_rounded_rect(surface.rt, r, 4., bg);
+    }
+    let h = r.bottom - r.top;
+    if selected {
+        let mark_height = (h - 12.).clamp(0., 16.);
+        fill_rounded_rect(
+            surface.rt,
+            rect_f(r.left, r.top + (h - mark_height) * 0.5, 3., mark_height),
+            1.5,
+            p.accent,
+        );
+    }
+    draw_ellipsized_text(
+        surface.rt,
+        surface.dw,
+        label,
+        rect_f(r.left + 12., r.top, (r.right - r.left - 20.).max(0.), h),
+        14.,
+        WEIGHT_NORMAL,
+        ink,
+    );
+}
+
 pub(crate) trait ListControls<A, P>: Sized {
     fn list_row(&mut self, r: Rect, label: &str, id: A, selected: bool);
     fn selectable_row(
@@ -100,7 +149,7 @@ pub(crate) trait ListControls<A, P>: Sized {
     fn tree_item(&mut self, area: Rect, item: TreeItem<'_, A>);
     fn tree_row(&mut self, area: Rect, item: TreeItem<'_, A>) -> Option<usize>;
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ListControls<A, P> for Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> ListControls<A, P> for WidgetContext<'_, A, P> {
     fn list_row(&mut self, r: Rect, label: &str, id: A, selected: bool) {
         self.selectable_row(r, label, id, selected, Kind::ListItem);
     }
@@ -119,45 +168,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> ListControls<A, P> for Ui<'_, A, 
         if !self.input.needs_paint(r) {
             return;
         }
-        let p = self.pal;
-        let mut bg = if selected {
-            p.selected_bg
-        } else {
-            p.subtle_hover
-        };
-        let mut ink = p.text_primary;
-        if !selected {
-            bg.a *= over.max(flag(down));
-        }
-        if down {
-            bg = p.control_pressed;
-        }
-        if p.high_contrast && selected {
-            bg = p.accent;
-            ink = p.accent_text;
-        }
-        if bg.a > 0. {
-            fill_rounded_rect(self.rt, r, 4., bg);
-        }
-        let h = r.bottom - r.top;
-        if selected {
-            let mark_height = (h - 12.).clamp(0., 16.);
-            fill_rounded_rect(
-                self.rt,
-                rect_f(r.left, r.top + (h - mark_height) * 0.5, 3., mark_height),
-                1.5,
-                p.accent,
-            );
-        }
-        draw_ellipsized_text(
-            self.rt,
-            self.dw,
-            label,
-            rect_f(r.left + 12., r.top, (r.right - r.left - 20.).max(0.), h),
-            14.,
-            WEIGHT_NORMAL,
-            ink,
-        );
+        paint_row(self.surface(), r, label, selected, over, down);
     }
 
     /// Only materialized rows allocate actions, labels or UIA nodes.
