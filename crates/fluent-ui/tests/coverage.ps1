@@ -34,10 +34,17 @@ function Get-TestLines([string]$Path) {
         if ($lines[$i].Trim() -ne '#[cfg(test)]') { continue }
         $start = $i + 1
         $i++
+        # Test-only fault injection adds fields and derived enums. Functions
+        # can also have multiline argument lists after rustfmt.
+        while ($i -lt $lines.Length -and $lines[$i].TrimStart().StartsWith('#[')) { $i++ }
+        if ($lines[$i] -match '\bfn\s+\w+\(') {
+            while ($i -lt $lines.Length -and !$lines[$i].EndsWith('{')) { $i++ }
+        }
+        if ($i -ge $lines.Length) { throw "Missing test item at $Path line $start" }
         if ($lines[$i].EndsWith('{')) {
             $end = [regex]::Match($lines[$i], '^\s*').Value + '}'
             while ($i -lt $lines.Length -and $lines[$i] -ne $end) { $i++ }
-        } elseif (!$lines[$i].EndsWith(';')) {
+        } elseif (!$lines[$i].EndsWith(';') -and !$lines[$i].EndsWith(',')) {
             throw "Unsupported test item at $Path line $start"
         }
         if ($i -ge $lines.Length) { throw "Unclosed test item at $Path line $start" }
