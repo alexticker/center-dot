@@ -1,7 +1,23 @@
 //! Raise UIA notifications after releasing the snapshot lock. An event
 //! listener can synchronously query the provider again during delivery.
 use super::{Kind, Node, Snapshot, Tree};
-use windows::Win32::{System::Variant::VARIANT, UI::Accessibility::*};
+use windows::Win32::{
+    System::Variant::{VARIANT, VT_ARRAY, VT_R8},
+    UI::Accessibility::*,
+};
+
+fn rect_value(rect: [f64; 4]) -> VARIANT {
+    let mut value = VARIANT::default();
+    if let Ok(array) = super::provider::doubles(&rect) {
+        // Transfer ownership to VARIANT. VariantClear releases the SAFEARRAY.
+        unsafe {
+            let inner = &mut *value.Anonymous.Anonymous;
+            inner.vt = VT_R8 | VT_ARRAY;
+            inner.Anonymous.parray = array;
+        }
+    }
+    value
+}
 
 pub(super) struct Changes {
     pub(super) structure: bool,
@@ -13,11 +29,29 @@ impl Snapshot {
     // Look up each old runtime ID once. Carry only changed properties over
     // the lock boundary, never a provider or a reference to the live tree.
     pub(super) fn changes(&mut self) -> Option<Changes> {
+        if !self.patches.is_empty() {
+            let mut focus = None;
+            let mut properties = Vec::with_capacity(self.patches.len());
+            for (i, old) in self.patches.drain() {
+                let new = &self.nodes[i];
+                if !old.focus && new.focus {
+                    focus = Some(new.id)
+                }
+                if !old.same_properties(new) {
+                    properties.push((old, new.clone()));
+                }
+            }
+            return Some(Changes {
+                structure: false,
+                focus,
+                properties,
+            });
+        }
         let old = self.previous.take()?;
         let structure = !old
             .iter()
-            .map(|n| (n.id, n.parent))
-            .eq(self.nodes.iter().map(|n| (n.id, n.parent)));
+            .map(|n| (n.id, n.parent, n.collection))
+            .eq(self.nodes.iter().map(|n| (n.id, n.parent, n.collection)));
         let old_focus = old.iter().find(|n| n.focus).map(|n| n.id);
         let focus = self
             .nodes
@@ -43,7 +77,9 @@ impl Snapshot {
 impl Tree {
     pub(super) fn events(&self) {
         if !unsafe { UiaClientsAreListening().as_bool() } {
-            self.data.lock().unwrap().previous = None;
+            let mut data = self.data.lock().unwrap();
+            data.previous = None;
+            data.patches.clear();
             return;
         }
         let Some(changes) = self.data.lock().unwrap().changes() else {
@@ -71,6 +107,36 @@ impl Tree {
             let changed = |id, from: VARIANT, to: VARIANT| unsafe {
                 let _ = UiaRaiseAutomationPropertyChangedEvent(&p, id, &from, &to);
             };
+            if o.screen != n.screen {
+                changed(
+                    UIA_BoundingRectanglePropertyId,
+                    rect_value(o.screen),
+                    rect_value(n.screen),
+                );
+                let (before, after) = (o.screen[2] == 0., n.screen[2] == 0.);
+                if before != after {
+                    changed(UIA_IsOffscreenPropertyId, before.into(), after.into());
+                }
+            }
+            if let (Some(a), Some(b)) = (&o.editor, &n.editor) {
+                if a.policy.read_only != b.policy.read_only {
+                    changed(
+                        UIA_ValueIsReadOnlyPropertyId,
+                        a.policy.read_only.into(),
+                        b.policy.read_only.into(),
+                    );
+                }
+                if a.selection != b.selection {
+                    unsafe {
+                        let _ = UiaRaiseAutomationEvent(&p, UIA_Text_TextSelectionChangedEventId);
+                    }
+                }
+                if o.text() != n.text() {
+                    unsafe {
+                        let _ = UiaRaiseAutomationEvent(&p, UIA_Text_TextChangedEventId);
+                    }
+                }
+            }
             if o.help != n.help {
                 changed(
                     UIA_HelpTextPropertyId,
@@ -169,6 +235,7 @@ impl Tree {
                         }
                     }
                     (Kind::Edit(_, _, a), Kind::Edit(_, _, b))
+                    | (Kind::Text(a), Kind::Text(b))
                     | (Kind::Search(a), Kind::Search(b)) => changed(
                         UIA_ValueValuePropertyId,
                         a.as_str().into(),

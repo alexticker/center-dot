@@ -4,6 +4,8 @@ mod keyboard;
 mod mount;
 mod regions;
 mod routing;
+mod scroll;
+pub use scroll::ScrollOffset;
 pub(crate) use routing::{Behavior, ControlEvent};
 mod semantics;
 #[cfg(test)]
@@ -80,6 +82,8 @@ struct Target<A> {
     paint_bounds: Rect,
     control: Control<A>,
     description: Option<(String, Kind)>,
+    editor: Option<std::sync::Arc<crate::text::Editor>>,
+    item: Option<usize>,
     key: Option<Key>,
     group: Option<usize>,
     semantic_parent: Option<usize>,
@@ -110,6 +114,7 @@ pub struct WindowRuntime<A, P = ()> {
     regions: Vec<semantics::Region>,
     region: Option<usize>,
     routes: Vec<routing::Route<A, P>>,
+    scrolls: scroll::Scrolls,
     actions: Vec<A>,
     pub clip_top: f32,
     targets: Vec<Target<A>>,
@@ -151,6 +156,7 @@ impl<A, P> Default for WindowRuntime<A, P> {
             regions: vec![],
             region: None,
             routes: vec![],
+            scrolls: Default::default(),
             actions: vec![],
             clip_top: 0.,
             targets: vec![],
@@ -228,6 +234,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.regions.clear();
         self.viewports.clear();
         self.routes.clear();
+        self.scrolls.begin();
         self.actions.clear();
         if self
             .focus_id
@@ -254,6 +261,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         // scope has been disconnected, including its now-absent parent.
         self.graph.batch(|| self.tree.finish());
         self.retain_layers();
+        self.reconcile_scroll_drag();
         if let Some(id) = self.focus_id {
             match self.command(id) {
                 None if self.focus.is_some() && self.focused().is_none() => self.clear_focus(),
@@ -502,6 +510,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             group: self.region,
             semantic_parent: None,
             description: self.accessible.then(|| describe(id)),
+            editor: None,
+            item: None,
         });
         if passive {
             return (0., false);

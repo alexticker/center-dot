@@ -12,8 +12,39 @@ pub(super) struct Region {
     role: Container,
     name: String,
     key: Key,
+    collection: Option<(usize, u64)>,
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+    /// Declare an on-demand item source in the current list group. Change
+    /// the revision when an index begins to refer to a different record.
+    pub fn virtual_collection(&mut self, count: usize, revision: u64) {
+        if self.accessible
+            && let Some(i) = self.region
+        {
+            self.regions[i].collection = Some((count, revision));
+        }
+    }
+    pub fn virtual_row(&mut self, index: usize, first: usize) {
+        if self.accessible
+            && let Some(t) = self.targets.get_mut(first)
+        {
+            t.item = Some(index);
+        }
+    }
+    pub fn take_realization(&self, h: HWND) -> Option<(Key, usize)> {
+        let (identity, index) = uia::take_realization(h)?;
+        self.regions
+            .iter()
+            .find(|g| g.id.bits() == identity)
+            .map(|g| (g.key, index))
+    }
+    pub(crate) fn attach_editor(&mut self, editor: impl FnOnce() -> crate::text::Editor) {
+        if self.accessible
+            && let Some(t) = self.targets.last_mut()
+        {
+            t.editor = Some(std::sync::Arc::new(editor()));
+        }
+    }
     pub(crate) fn begin_region(&mut self, key: Key, name: &str, role: Container) {
         let id = self.tree.visit(self.parent, Identity::Group(key));
         self.parent = Some(id);
@@ -23,6 +54,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             parent,
             role,
             key,
+            collection: None,
             name: if self.accessible {
                 name.to_owned()
             } else {
@@ -134,6 +166,32 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         focus: bool,
     ) -> Option<(super::Hit<A>, uia::Request)> {
         let c = self.targets.get(index)?.control;
+        // The editor might have changed since COM resolved the request.
+        // The offscreen host comes through this same final check.
+        if matches!(
+            request,
+            uia::Request::Text(_) | uia::Request::TextSelection(..) | uia::Request::TextScroll(..)
+        ) && (!self.accessible
+            || !self
+                .semantic_target(index, &|_| String::new(), &|_| false, &|_| None)
+                .accepts(&request))
+        {
+            return None;
+        }
+        let request = if let uia::Request::TextScroll(range, top, text) = request {
+            use crate::primitives::text::HitTest;
+            let g = &self.targets[index].editor.as_ref()?.geometry;
+            let runs = g.bounds(&text, range);
+            let delta = if top {
+                runs.first()?.top - g.clip.top
+            } else {
+                runs.last()?.bottom - g.clip.bottom
+            };
+            self.scroll_editor(index, delta);
+            uia::Request::Scroll
+        } else {
+            request
+        };
         if self.layers.admits(c.layer) {
             if (request == uia::Request::Focus || (focus && request != uia::Request::Scroll))
                 && !self.focus_node(c.id)
@@ -147,46 +205,57 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             (request == uia::Request::Activate).then_some(super::Activation::Node(c.id));
         Some((c.hit, request))
     }
+    fn semantic_target<'a>(
+        &self,
+        i: usize,
+        key: &impl Fn(A) -> String,
+        fixed: &impl Fn(A) -> bool,
+        help: &impl Fn(A) -> Option<&'a str>,
+    ) -> Node {
+        let focused = self.focused_node();
+        let base = self.targets.len();
+        let t = &self.targets[i];
+        let c = t.control;
+        let a = c.hit.action;
+        let (name, kind) = t
+            .description
+            .as_ref()
+            .expect("begin with accessibility enabled");
+        let clip = if fixed(a) || c.layer.is_some() || c.viewport.clip.is_some() {
+            f32::NEG_INFINITY
+        } else {
+            self.clip_top
+        };
+        let mut node = Node::new(
+            self.automation_id(i, key),
+            name.clone(),
+            kind.clone(),
+            c.viewport.intersect(c.hit.area),
+            clip,
+            focused == Some(c.id),
+        )
+        .with_target(i)
+        .with_identity(c.id.bits())
+        .with_focusable(
+            !t.passive && (self.layers.admits(c.layer) || self.active_trigger() == Some(c.id)),
+        )
+        .with_help(help(a).unwrap_or_default());
+        node.editor.clone_from(&t.editor);
+        node.item = t.item;
+        if let Some(index) = t.semantic_parent.or_else(|| t.group.map(|i| base + i)) {
+            node = node.with_parent(index);
+        }
+        node
+    }
     pub(crate) fn semantic_nodes<'a>(
         &self,
         key: impl Fn(A) -> String,
         fixed: impl Fn(A) -> bool,
         help: impl Fn(A) -> Option<&'a str>,
     ) -> Vec<Node> {
-        let mut nodes = Vec::with_capacity(self.targets.len() + self.regions.len());
-        let focused = self.focused_node();
         let base = self.targets.len();
-        for (i, t) in self.targets.iter().enumerate() {
-            let c = t.control;
-            let a = c.hit.action;
-            let (name, kind) = t
-                .description
-                .as_ref()
-                .expect("begin with accessibility enabled");
-            let clip = if fixed(a) || c.layer.is_some() || c.viewport.clip.is_some() {
-                f32::NEG_INFINITY
-            } else {
-                self.clip_top
-            };
-            let mut node = Node::new(
-                self.automation_id(i, &key),
-                name.clone(),
-                kind.clone(),
-                c.viewport.intersect(c.hit.area),
-                clip,
-                focused == Some(c.id),
-            )
-            .with_target(i)
-            .with_identity(c.id.bits())
-            .with_focusable(
-                !t.passive && (self.layers.admits(c.layer) || self.active_trigger() == Some(c.id)),
-            )
-            .with_help(help(a).unwrap_or_default());
-            if let Some(index) = t.semantic_parent.or_else(|| t.group.map(|i| base + i)) {
-                node = node.with_parent(index);
-            }
-            nodes.push(node);
-        }
+        let mut nodes = Vec::with_capacity(base + self.regions.len());
+        nodes.extend((0..base).map(|i| self.semantic_target(i, &key, &fixed, &help)));
         for g in &self.regions {
             let mut node = Node::container(
                 format!("{}/{}", g.key.0, g.key.1),
@@ -196,6 +265,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 0.,
             )
             .with_identity(g.id.bits());
+            node.collection = g.collection;
             if let Some(index) = g.parent {
                 node = node.with_parent(base + index);
             }

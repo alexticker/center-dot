@@ -218,6 +218,7 @@ impl Demo {
             Event::Set(Act(Hue), v) => self.color.set_channel(Channel::Hue, v),
             Event::Point(Act(Color), x, y) => self.color.spectrum(x, y),
             Event::Text(Act(Query), text) => self.query.set_text(&text),
+            Event::TextSelection(Act(Query), selection) => self.query.set_selection(selection),
             Event::Focus(Some(Act(c))) => {
                 self.next_focus = None;
                 self.focus = Some(c);
@@ -236,11 +237,13 @@ impl Demo {
                 action: Act(Query),
                 x,
                 extend,
+                ..
             } => return self.query.place_caret(x, extend),
             Event::PlaceCaret {
                 action: Act(Field),
                 x,
                 extend,
+                ..
             } => {
                 return self
                     .edit

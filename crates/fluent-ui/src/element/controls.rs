@@ -133,10 +133,17 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self::widget(move |ui, r| ui.number_box(r, field)).sized(72., 32.)
     }
     pub fn text_box(id: A, placeholder: &'a str, state: &'a TextEdit) -> Self {
-        Self::widget(move |ui, r| ui.text_box(r, id, placeholder, state)).sized(160., 32.)
+        Self::widget(move |ui, r| ui.text_box(r, id, placeholder, state)).measured(move |c| {
+            let lines = if state.is_multiline() { 5. } else { 1. };
+            c.constrain(crate::layout::Size::new(
+                160.,
+                12. + (crate::style::control_height() - 12.) * lines,
+            ))
+        })
     }
     pub fn search_box(id: A, clear: A, hint: &'a str, state: &'a SearchBox) -> Self {
-        Self::widget(move |ui, r| ui.search_box(r, id, clear, hint, state)).sized(200., 32.)
+        Self::widget(move |ui, r| ui.search_box(r, id, clear, hint, state))
+            .measured(|_| Size::new(200., crate::style::control_height()))
     }
     pub fn combo_box(
         label: &'a str,

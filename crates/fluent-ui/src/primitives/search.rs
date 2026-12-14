@@ -36,6 +36,9 @@ impl SearchBox {
     pub fn select_all(&mut self) {
         self.edit.select_all();
     }
+    pub fn set_selection(&mut self, range: Range<usize>) {
+        self.edit.set_selection(range);
+    }
     pub fn set_caret(&mut self, byte: usize, extend: bool) {
         self.edit.set_caret(byte, extend);
     }

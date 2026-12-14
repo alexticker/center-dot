@@ -48,11 +48,12 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.scroll_hover = false;
     }
     pub fn captured(&self) -> bool {
-        self.down.is_some() || self.scrolling()
+        self.down.is_some() || self.scrolling() || self.scrolls.captured()
     }
     pub fn cancel_capture(&mut self) {
         self.down = None;
         self.scroll_grab = None;
+        self.scrolls.cancel();
         self.thumb_start = None;
         self.release_native_capture();
     }
@@ -68,6 +69,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             self.activation = None;
         }
         let open = self.top_layer().is_some();
+        if !open && self.scroll_pointer(phase, x, y) {
+            self.mouse_leave();
+            return Pointer::Idle;
+        }
         let scroll = scroll.filter(|_| !open);
         self.scroll_hover = scroll.is_some_and(|(bar, w)| bar.hit(w, x, y) && x <= w);
         if let Some((bar, _)) = scroll {

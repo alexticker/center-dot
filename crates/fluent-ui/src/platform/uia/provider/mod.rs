@@ -4,6 +4,8 @@
 mod patterns;
 mod root;
 mod selection;
+mod text;
+mod virtual_item;
 
 use super::{ACTION, Container, Kind, Node, Request, Tree};
 use windows::Win32::{
@@ -28,6 +30,25 @@ fn unavailable() -> Error {
 fn invalid() -> Error {
     Error::from_hresult(E_INVALIDARG)
 }
+pub(super) fn doubles(values: &[f64]) -> Result<*mut SAFEARRAY> {
+    unsafe {
+        let data = SafeArrayCreateVector(
+            windows::Win32::System::Variant::VT_R8,
+            0,
+            values.len() as u32,
+        );
+        if data.is_null() {
+            return Err(Error::from_hresult(E_OUTOFMEMORY));
+        }
+        for (i, v) in values.iter().enumerate() {
+            if let Err(e) = SafeArrayPutElement(data, &(i as i32), std::ptr::from_ref(v).cast()) {
+                let _ = SafeArrayDestroy(data);
+                return Err(e);
+            }
+        }
+        Ok(data)
+    }
+}
 impl Tree {
     pub(super) fn root(&self) -> Root {
         Root { tree: self.clone() }
@@ -38,7 +59,7 @@ impl Tree {
             id,
         }
     }
-    fn bounds(&self, rect: Option<D2D_RECT_F>) -> Result<UiaRect> {
+    pub(super) fn bounds(&self, rect: Option<D2D_RECT_F>) -> Result<UiaRect> {
         let h = self.window();
         let mut area = RECT::default();
         let mut origin = POINT::default();
@@ -89,6 +110,8 @@ pub(super) struct Root {
     IScrollItemProvider,
     IExpandCollapseProvider,
     ISelectionProvider,
+    ITextProvider,
+    IItemContainerProvider,
     ISelectionItemProvider
 )]
 pub(super) struct Child {
@@ -149,9 +172,12 @@ impl IRawElementProviderSimple_Impl for Child_Impl {
         Err(Error::empty())
     }
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
-        let kind = self.node()?.kind;
+        let node = self.node()?;
+        let kind = node.kind;
         let this: IRawElementProviderSimple = self.to_interface();
         match (id, kind) {
+            (UIA_TextPatternId, _) if node.editor.is_some() => this.cast(),
+            (UIA_ItemContainerPatternId, _) if node.collection.is_some() => this.cast(),
             (
                 UIA_InvokePatternId,
                 Kind::Button | Kind::Link | Kind::ToggleButton(_) | Kind::Menu | Kind::Choice(_),
@@ -165,7 +191,7 @@ impl IRawElementProviderSimple_Impl for Child_Impl {
             )
             | (UIA_TogglePatternId, Kind::Mixed | Kind::Toggle(_) | Kind::ToggleButton(_))
             | (UIA_RangeValuePatternId, Kind::Slider(..) | Kind::Progress(..))
-            | (UIA_ValuePatternId, Kind::Edit(..) | Kind::Search(_))
+            | (UIA_ValuePatternId, Kind::Edit(..) | Kind::Search(_) | Kind::Text(_))
             | (UIA_ScrollItemPatternId, _) => this.cast(),
             _ => Err(Error::empty()),
         }
@@ -192,13 +218,19 @@ impl IRawElementProviderSimple_Impl for Child_Impl {
                 Kind::Menu => UIA_MenuItemControlTypeId,
                 Kind::Toggle(_) | Kind::Mixed => UIA_CheckBoxControlTypeId,
                 Kind::Slider(..) => UIA_SliderControlTypeId,
-                Kind::Edit(..) | Kind::Search(_) => UIA_EditControlTypeId,
+                Kind::Edit(..) | Kind::Search(_) | Kind::Text(_) => UIA_EditControlTypeId,
             }
             .0
             .into(),
             UIA_NamePropertyId => n.name.as_str().into(),
             UIA_HelpTextPropertyId => n.help.as_str().into(),
-            UIA_AutomationIdPropertyId => n.key.as_str().into(),
+            UIA_AutomationIdPropertyId => {
+                if let Some(index) = n.item {
+                    format!("item/{index}").as_str().into()
+                } else {
+                    n.key.as_str().into()
+                }
+            }
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
             UIA_IsKeyboardFocusablePropertyId => n.focusable.into(),
             UIA_IsEnabledPropertyId => (!matches!(n.kind, Kind::DisabledButton)

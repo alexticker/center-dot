@@ -28,6 +28,9 @@ pub enum Event<A> {
     Focus(Option<A>),
     Set(A, i32),
     Text(A, String),
+    TextSelection(A, std::ops::Range<usize>),
+    /// Materialize a requested virtual item on the UI thread.
+    Realize(crate::Key, usize),
     Point(A, f32, f32),
     Key {
         code: u32,
@@ -41,6 +44,7 @@ pub enum Event<A> {
     PlaceCaret {
         action: A,
         x: f32,
+        y: f32,
         extend: bool,
     },
     Blur,
@@ -364,7 +368,7 @@ impl<T: Application> Host<T> {
         let Some((index, request)) = self.ctx.input.checked_request(h, T::id) else {
             return;
         };
-        if request != uia::Request::Scroll {
+        if !matches!(request, uia::Request::Scroll | uia::Request::TextScroll(..)) {
             self.cancel_composition();
         }
         let Some((hit, request)) = self.ctx.input.apply_request(index, request, false) else {
@@ -377,7 +381,7 @@ impl<T: Application> Host<T> {
             repaint(h);
         }
         match request {
-            uia::Request::Scroll => repaint(h),
+            uia::Request::Scroll | uia::Request::TextScroll(..) => repaint(h),
             uia::Request::Focus => {
                 unsafe {
                     let _ = SetFocus(Some(h));
@@ -389,6 +393,9 @@ impl<T: Application> Host<T> {
             }
             uia::Request::Text(s) => {
                 self.dispatch(Event::Text(a, s));
+            }
+            uia::Request::TextSelection(range, _) => {
+                self.dispatch(Event::TextSelection(a, range));
             }
             uia::Request::Activate => {
                 self.dispatch(Event::Activate(a));
@@ -418,6 +425,13 @@ impl<T: Application> Host<T> {
                 }
             }
             uia::ACTION => self.access(),
+            uia::REALIZE => {
+                if let Some((key, index)) = self.ctx.input.take_realization(h)
+                    && self.ctx.input.top_layer().is_none()
+                {
+                    self.dispatch(Event::Realize(key, index));
+                }
+            }
             WM_SETTINGCHANGE
             | WM_THEMECHANGED
             | WM_DWMCOLORIZATIONCOLORCHANGED
@@ -443,8 +457,9 @@ impl<T: Application> Host<T> {
                 }
             }
             WM_MOUSEWHEEL if !self.ctx.input.captured() => {
-                let next = (self.ctx.scroll - (w.0 >> 16) as i16 as f32 * 48. / WHEEL_DELTA as f32)
-                    .clamp(0., self.bar().limit);
+                let delta = -(f32::from((w.0 >> 16) as i16)) * 48. / WHEEL_DELTA as f32;
+                let delta = self.ctx.input.wheel_message(h, l, self.dpi, delta);
+                let next = (self.ctx.scroll + delta).clamp(0., self.bar().limit);
                 if next != self.ctx.scroll {
                     self.ctx.scroll = next;
                     let input = &mut self.ctx.input;
@@ -476,6 +491,7 @@ impl<T: Application> Host<T> {
                         && self.dispatch(Event::PlaceCaret {
                             action: hit.action,
                             x: xy.0,
+                            y: xy.1,
                             extend: pressed(VK_SHIFT),
                         })
                     {

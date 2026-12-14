@@ -74,11 +74,9 @@ impl IValueProvider_Impl for Child_Impl {
             return Err(invalid());
         }
         let text = unsafe { val.to_string() }.map_err(|_| invalid())?;
-        let (lo, hi) = match self.node()?.kind {
-            Kind::Search(_)
-                if !text.contains(char::is_control)
-                    && text.chars().count() <= crate::primitives::search::LIMIT =>
-            {
+        let n = self.node()?;
+        let (lo, hi) = match n.kind {
+            Kind::Search(_) | Kind::Text(_) if n.accepts_text(&text) => {
                 return self.queue(Request::Text(text));
             }
             Kind::Edit(lo, hi, _) => (lo, hi),
@@ -92,12 +90,15 @@ impl IValueProvider_Impl for Child_Impl {
     }
     fn Value(&self) -> Result<BSTR> {
         match self.node()?.kind {
-            Kind::Edit(_, _, s) | Kind::Search(s) => Ok(s.as_str().into()),
+            Kind::Edit(_, _, s) | Kind::Search(s) | Kind::Text(s) => Ok(s.as_str().into()),
             _ => Err(invalid()),
         }
     }
     fn IsReadOnly(&self) -> Result<BOOL> {
-        self.node()?;
-        Ok(false.into())
+        Ok(self
+            .node()?
+            .editor
+            .is_some_and(|e| e.policy.read_only)
+            .into())
     }
 }

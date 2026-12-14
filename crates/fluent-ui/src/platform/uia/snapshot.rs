@@ -10,6 +10,43 @@ use windows::Win32::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Frame {
+    pub scale: f32,
+    pub client: [f64; 4],
+    pub active: bool,
+}
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            client: [0., 0., f64::MAX, f64::MAX],
+            active: true,
+        }
+    }
+}
+impl Frame {
+    fn bounds(self, r: D2D_RECT_F) -> [f64; 4] {
+        let [x, y, w, h] = self.client;
+        let (l, t) = (r.left.max(0.) as f64, r.top.max(0.) as f64);
+        let (right, bottom) = ((r.right as f64).min(w), (r.bottom as f64).min(h));
+        if l >= right || t >= bottom {
+            [0.; 4]
+        } else {
+            [x + l, y + t, right - l, bottom - t]
+        }
+    }
+    pub fn prepare(self, n: &mut Node) {
+        n.focus &= self.active;
+        n.scale = self.scale;
+        let r = &mut n.rect;
+        r.left *= self.scale;
+        r.top *= self.scale;
+        r.right *= self.scale;
+        r.bottom *= self.scale;
+    }
+}
+
 /// One accessible element in the frame. A removed and later reintroduced
 /// key gets a new runtime ID, even when the input slot is recycled.
 #[derive(Clone)]
@@ -28,8 +65,22 @@ pub struct Node {
     pub(super) arrow: Option<(i32, bool)>,
     target: Option<usize>,
     identity: Option<u64>,
+    pub(crate) editor: Option<std::sync::Arc<crate::text::Editor>>,
+    pub(crate) collection: Option<(usize, u64)>,
+    pub(crate) item: Option<usize>,
+    pub(super) screen: [f64; 4],
+    pub(super) scale: f32,
 }
 impl Node {
+    pub fn automation_id(&self) -> &str {
+        &self.key
+    }
+    pub fn bounds(&self) -> D2D_RECT_F {
+        self.rect
+    }
+    pub fn parent_index(&self) -> Option<usize> {
+        self.parent
+    }
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -113,6 +164,11 @@ impl Node {
             arrow: None,
             target: None,
             identity: None,
+            editor: None,
+            collection: None,
+            item: None,
+            screen: [0.; 4],
+            scale: 1.,
         }
     }
     pub(super) fn structural(&self) -> bool {
@@ -125,12 +181,16 @@ impl Node {
             && self.focusable == other.focusable
             && self.focus == other.focus
             && self.arrow == other.arrow
+            && self.collection == other.collection
+            && self.screen == other.screen
+            && self.editor.as_ref().map(|e| (&e.selection, e.policy))
+                == other.editor.as_ref().map(|e| (&e.selection, e.policy))
     }
     fn instance(&self) -> (&str, Option<u64>) {
         (&self.key, self.identity)
     }
 
-    pub(super) fn accepts(&self, req: &Request) -> bool {
+    pub(crate) fn accepts(&self, req: &Request) -> bool {
         if self.structural() || (!self.focusable && *req != Request::Scroll) {
             return false;
         }
@@ -138,10 +198,43 @@ impl Node {
             Request::Set(v) => {
                 matches!(self.kind, Kind::Slider(lo,hi,_)|Kind::Edit(lo,hi,_) if (lo..=hi).contains(v))
             }
-            Request::Text(_) => matches!(self.kind, Kind::Search(_)),
+            Request::Text(value) => self.accepts_text(value),
+            Request::TextSelection(selection, original)
+            | Request::TextScroll(selection, _, original) => {
+                self.editor.is_some()
+                    && self.text() == Some(original)
+                    && original.get(selection.clone()).is_some()
+            }
             Request::Focus | Request::Activate => !matches!(self.kind, Kind::DisabledButton),
             Request::Scroll => true,
         }
+    }
+    pub(super) fn text(&self) -> Option<&str> {
+        if let Kind::Search(s) | Kind::Text(s) = &self.kind {
+            Some(s)
+        } else {
+            None
+        }
+    }
+    pub(super) fn accepts_text(&self, s: &str) -> bool {
+        let Some(_) = self.text() else {
+            return false;
+        };
+        self.editor.as_ref().map_or_else(
+            || {
+                crate::primitives::text::Policy {
+                    limit: if matches!(self.kind, Kind::Search(_)) {
+                        crate::primitives::search::LIMIT
+                    } else {
+                        crate::primitives::text::LIMIT
+                    },
+                    multiline: false,
+                    read_only: false,
+                }
+                .accepts(s)
+            },
+            |e| e.policy.accepts(s),
+        )
     }
 }
 
@@ -161,9 +254,55 @@ pub(super) struct Snapshot {
     last_id: i32,
     pub(super) dead: bool,
     pub(super) previous: Option<Vec<Node>>,
+    pub(super) patches: HashMap<usize, Node>,
+    pub(super) frame: Frame,
     pub(super) pending: VecDeque<(i32, Request, Option<bool>)>,
+    pub(super) realizations: VecDeque<(i32, usize, u64)>,
 }
 impl Snapshot {
+    /// Apply changed leaves without walking siblings, copying the old tree
+    /// or regenerating the hierarchy. Geometry changes may affect ancestors.
+    pub(super) fn patch(
+        &mut self,
+        frame: Frame,
+        total: usize,
+        mut updates: Vec<(usize, Node)>,
+    ) -> Option<bool> {
+        if self.frame != frame || self.nodes.len() != total || self.dead {
+            return None;
+        }
+        for (i, n) in &mut updates {
+            let old = self.nodes.get(*i)?;
+            frame.prepare(n);
+            if (!self.reusable && n.identity.is_none())
+                || n.instance() != old.instance()
+                || n.parent != old.parent
+                || !n.kind.same_role(&old.kind)
+                || n.rect != old.rect
+                || n.structural()
+                || matches!(n.kind, Kind::Expander(_) | Kind::TreeItem(_))
+                || old.item != n.item
+            {
+                return None;
+            }
+            n.id = old.id;
+            n.screen = old.screen;
+        }
+        let pending = self.previous.is_some() || !self.patches.is_empty();
+        for (i, n) in updates {
+            self.hierarchy.update_selection(i, n.kind.selected());
+            let old = std::mem::replace(&mut self.nodes[i], n);
+            if self.previous.is_none() && !old.same_properties(&self.nodes[i]) {
+                self.patches.entry(i).or_insert(old);
+            }
+        }
+        Some(!pending && !self.patches.is_empty())
+    }
+    pub(super) fn realization(&self, id: i32, index: usize, revision: u64) -> Option<u64> {
+        let node = &self.nodes[self.index(id)?];
+        let (len, current) = node.collection?;
+        (current == revision && index < len).then_some(node.identity?)
+    }
     pub(super) fn index(&self, id: i32) -> Option<usize> {
         if self.dead {
             None
@@ -234,12 +373,22 @@ impl Snapshot {
             self.reindex(&mut next, same_shape);
         }
         resolve_tree(&mut next, &self.hierarchy, &mut self.bounds);
+        for n in &mut next {
+            n.screen = self.frame.bounds(n.rect);
+        }
         let changed = next.len() != self.nodes.len()
             || next
                 .iter()
                 .zip(&self.nodes)
                 .any(|(a, b)| a.id != b.id || a.parent != b.parent || !a.same_properties(b));
-        let old = std::mem::replace(&mut self.nodes, next);
+        let mut old = std::mem::replace(&mut self.nodes, next);
+        if !self.patches.is_empty() {
+            for (i, original) in self.patches.drain() {
+                old[i] = original;
+            }
+            self.previous = Some(old);
+            return false;
+        }
         if changed && self.previous.is_none() {
             self.previous = Some(old);
             true

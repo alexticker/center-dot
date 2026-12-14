@@ -91,7 +91,7 @@ impl Gallery {
                 ..
             } => {
                 self.inputs.finish(true);
-                self.demo.event(Event::Focus(None));
+                self.demo.event(Event::Blur);
                 c.input.focus = Some(Action::Search);
                 self.search.select_all();
             }
@@ -99,6 +99,7 @@ impl Gallery {
                 self.search.set_text(value);
                 self.filter(c);
             }
+            Event::TextSelection(Action::Search, range) => self.search.set_selection(range.clone()),
             Event::Character(ch) if c.input.focus == Some(Action::Search) => {
                 self.search.insert(*ch);
                 self.filter(c);
@@ -107,6 +108,7 @@ impl Gallery {
                 action: Action::Search,
                 x,
                 extend,
+                ..
             } => {
                 return self.search.place_caret(*x, *extend);
             }

@@ -67,7 +67,10 @@ impl App {
                     self.action(a);
                 }
             }
-            Request::Scroll | Request::Text(_) => {}
+            Request::Scroll
+            | Request::TextScroll(..)
+            | Request::Text(_)
+            | Request::TextSelection(..) => {}
         }
         repaint(h);
     }

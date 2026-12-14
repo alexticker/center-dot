@@ -12,11 +12,11 @@
 //! assert!(name.undo());
 //! assert_eq!(name.text(), "A");
 //! ```
-pub use crate::primitives::{Composition, TextEdit};
+pub use crate::primitives::{Composition, TextEdit, text::TextInputClient};
 use crate::{
     Ui,
     draw::*,
-    primitives::text::{grapheme_boundary, utf8_offset},
+    primitives::text::{HitTest, Policy, grapheme_boundary, utf8_offset},
     tokens::{BODY, CONTROL_RADIUS},
     uia::Kind,
 };
@@ -45,8 +45,8 @@ fn hit(layout: &IDWriteTextLayout, text: &str, x: f32, y: f32) -> usize {
     )
 }
 
-fn caret_x(layout: &IDWriteTextLayout, text: &str, byte: usize) -> f32 {
-    let trailing = byte == text.len() && byte > 0;
+fn caret(layout: &IDWriteTextLayout, text: &str, byte: usize) -> Rect {
+    let trailing = byte == text.len() && byte > 0 && !text.ends_with('\n');
     let at = if trailing {
         text.char_indices().next_back().map_or(0, |(i, _)| i)
     } else {
@@ -57,7 +57,79 @@ fn caret_x(layout: &IDWriteTextLayout, text: &str, byte: usize) -> f32 {
     unsafe {
         let _ = layout.HitTestTextPosition(units, trailing, &mut x, &mut y, &mut m);
     }
-    x
+    rect_f(x, y, 1., m.height.max(1.))
+}
+
+/// Immutable, shared DirectWrite layout. Geometry remains in client DIPs
+/// regardless of the current render target, tile or UIA caller thread.
+#[derive(Clone, Default)]
+pub(crate) struct Geometry {
+    line: Option<IDWriteTextLayout>,
+    origin: Vector2,
+    pub clip: Rect,
+    multiline: bool,
+}
+
+impl Geometry {
+    pub fn lines(&self, text: &str) -> Vec<usize> {
+        let mut starts = vec![0];
+        let Some(line) = &self.line else {
+            return starts;
+        };
+        let mut count = 0;
+        unsafe {
+            let _ = line.GetLineMetrics(None, &mut count);
+            if count < 2 {
+                return starts;
+            }
+            let mut metrics = vec![Default::default(); count as usize];
+            if line.GetLineMetrics(Some(&mut metrics), &mut count).is_ok() {
+                let mut at = 0;
+                for m in metrics.iter().take(count as usize - 1) {
+                    at += utf8_offset(&text[at..], m.length as usize);
+                    starts.push(at)
+                }
+            }
+        }
+        starts
+    }
+}
+
+impl HitTest for Geometry {
+    fn at(&self, text: &str, x: f32, y: f32) -> usize {
+        let y = if self.multiline {
+            y - self.origin.y
+        } else {
+            (self.clip.bottom - self.clip.top) * 0.5
+        };
+        self.line
+            .as_ref()
+            .map_or(0, |line| hit(line, text, x - self.origin.x, y))
+    }
+    fn bounds(&self, text: &str, range: Range<usize>) -> Vec<Rect> {
+        let Some(line) = &self.line else {
+            return vec![];
+        };
+        if range.is_empty() {
+            let r = caret(line, text, range.start);
+            return vec![rect_f(
+                self.origin.x + r.left,
+                self.origin.y + r.top,
+                1.,
+                r.bottom - r.top,
+            )];
+        }
+        runs(line, text, range, self.origin)
+            .iter()
+            .map(|r| rect_f(r.left, r.top, r.width, r.height))
+            .collect()
+    }
+}
+
+pub(crate) struct Editor {
+    pub policy: Policy,
+    pub selection: Range<usize>,
+    pub geometry: Geometry,
 }
 
 fn runs(
@@ -97,7 +169,7 @@ fn origin_x(width: f32, available: f32, cursor: f32, right: bool) -> f32 {
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
-    /// Single-line plain text with ValuePattern support. Keep the editor in
+    /// Plain text with ValuePattern and TextPattern support. Keep the editor in
     /// application state and route focused input to its key and IME methods.
     pub fn text_box(&mut self, area: Rect, id: A, placeholder: &str, state: &TextEdit) {
         self.text_field(area, id, placeholder, state, false);
@@ -119,7 +191,11 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         let (hover, _) = self.input.register(field, id, || {
             (
                 placeholder.to_owned(),
-                Kind::Search(state.text().to_owned()),
+                if search {
+                    Kind::Search(state.text().to_owned())
+                } else {
+                    Kind::Text(state.text().to_owned())
+                },
             )
         });
         self.input.set_paint_bounds(area);
@@ -155,9 +231,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
             },
         );
         let available = (w - if search { 50. } else { 22. }).max(0.);
-        let inner = rect_f(area.left + 11., area.top, available, area.bottom - area.top);
+        let pad = if state.is_multiline() { 6. } else { 0. };
+        let inner = rect_f(
+            area.left + 11.,
+            area.top + pad,
+            available,
+            (area.bottom - area.top - 2. * pad).max(0.),
+        );
         if state.text().is_empty() && (!focused || !state.composing()) {
-            self.label(placeholder, inner, BODY, p.text_secondary);
+            let mut prompt = inner;
+            if state.is_multiline() {
+                prompt.bottom = prompt.bottom.min(prompt.top + crate::style::text_size(22.));
+            }
+            self.label(placeholder, prompt, BODY, p.text_secondary);
         }
         self.edit_line(inner, area.left, state, focused, false);
     }
@@ -182,41 +268,92 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         } else {
             edit.text()
         };
-        let layout = edit_layout(self.dw, text, h);
-        let (mut width, mut cursor) = (0., 0.);
+        let multiline = edit.is_multiline();
+        let shape = |text: &str| {
+            if multiline {
+                multiline_layout(self.dw, text, w - 1.)
+            } else {
+                edit_layout(self.dw, text, h)
+            }
+        };
+        let layout = shape(text);
+        let top = if multiline {
+            0.
+        } else {
+            (h - 18.).max(0.) * 0.5
+        };
+        let mut cursor = rect_f(0., top, 1., h.min(18.));
+        let (mut width, mut total) = (0., 0.);
         if let Some(line) = &layout {
             let mut m = DWRITE_TEXT_METRICS::default();
             unsafe {
                 let _ = line.GetMetrics(&mut m);
             }
             width = m.widthIncludingTrailingWhitespace;
+            total = m.height;
             if focused {
-                cursor = caret_x(line, text, view.caret);
+                cursor = caret(line, text, view.caret);
             }
         }
         let origin = Vector2 {
-            x: area.left + origin_x(width, w - 1., cursor, right),
-            y: area.top,
+            x: area.left
+                + if multiline {
+                    0.
+                } else {
+                    origin_x(width, w - 1., cursor.left, right)
+                },
+            y: area.top
+                - if multiline {
+                    edit.scroll_offset(h, total, cursor.top..cursor.bottom, focused)
+                } else {
+                    0.
+                },
         };
-        if !edit.composing() {
-            let offset = self
-                .input
-                .get(self.input.cursor() - 1)
-                .map_or(0., |target| target.area.left - field_left);
-            let line = layout.clone();
-            edit.cache_hit(move |text, x| {
-                line.as_ref()
-                    .map_or(0, |line| hit(line, text, x - offset - origin.x, h * 0.5))
+        let field = self
+            .input
+            .get(self.input.cursor() - 1)
+            .expect("registered editor")
+            .area;
+        let (dx, dy) = (
+            field.left - field_left,
+            field.top - area.top + if multiline { 6. } else { 0. },
+        );
+        let geometry = Geometry {
+            origin: Vector2 {
+                x: origin.x + dx,
+                y: origin.y + dy,
+            },
+            clip: rect_f(area.left + dx, area.top + dy, w, h),
+            line: if text == edit.text() {
+                layout.clone()
+            } else {
+                shape(edit.text())
+            },
+            multiline,
+        };
+        if !right {
+            self.input.attach_editor(|| Editor {
+                policy: edit.policy,
+                selection: edit.selection(),
+                geometry: geometry.clone(),
             });
         }
+        edit.cache_hit(geometry);
         let cursor = rect_f(
-            origin.x + cursor,
-            area.top + (h - 18.).max(0.) * 0.5,
+            origin.x + cursor.left,
+            origin.y + cursor.top,
             1.,
-            h.min(18.),
+            h.min(cursor.bottom - cursor.top),
         );
-        if focused {
-            self.input.set_text_caret(cursor);
+        if focused && !edit.is_read_only() {
+            let y = cursor
+                .top
+                .clamp(area.top, area.bottom - (cursor.bottom - cursor.top).min(h));
+            self.input
+                .set_text_caret(rect_f(cursor.left, y, 1., cursor.bottom - cursor.top));
+        }
+        if let Some(scroll) = &edit.scroll {
+            self.editor_scope(area, scroll, f64::from((total - h).max(0.)));
         }
         if !self.input.needs_paint(area) {
             return;
@@ -253,7 +390,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
                     }
                 }
             }
-            if focused && (!edit.selected() || edit.composing()) {
+            if focused && !edit.is_read_only() && (!edit.selected() || edit.composing()) {
                 fill_rect(ui.rt, cursor, p.text_primary);
             }
         });

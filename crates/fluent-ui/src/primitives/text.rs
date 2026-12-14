@@ -1,10 +1,16 @@
-//! Single-line, UTF-8 text editing. The host supplies clipboard and IME events.
-use std::{borrow::Cow, cell::RefCell, collections::VecDeque, fmt, ops::Range};
+//! UTF-8 text editing. The host supplies clipboard and IME events.
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    fmt,
+    ops::Range,
+};
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 const HISTORY: usize = 64;
-const LIMIT: usize = 4096;
+pub(crate) const LIMIT: usize = 4096;
 
 /// IME offsets are UTF-8 bytes. Preedit does not modify the committed value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,25 +35,75 @@ pub struct Display<'a> {
     pub composition: Option<Range<usize>>,
 }
 
-type HitTest = Box<dyn Fn(&str, f32) -> usize>;
+/// Contract shared by custom editors, text controls and input services.
+/// Byte offsets refer to committed text. Geometry uses window DIPs.
+pub trait TextInputClient {
+    fn text(&self) -> &str;
+    fn selection(&self) -> Range<usize>;
+    fn set_selection(&mut self, range: Range<usize>);
+    fn replace_range(&mut self, range: Range<usize>, replacement: &str) -> bool;
+    fn composition(&mut self, event: &Composition) -> bool;
+    fn display(&self) -> Display<'_>;
+    fn point_to_index(&self, x: f32, y: f32) -> Option<usize>;
+    fn bounds_for_range(&self, range: Range<usize>) -> Vec<crate::element::Rect>;
+    fn is_read_only(&self) -> bool;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Policy {
+    pub limit: usize,
+    pub multiline: bool,
+    pub read_only: bool,
+}
+
+impl Policy {
+    pub fn accepts(self, s: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let mut remaining = self.limit;
+        let mut cr = false;
+        for c in s.chars() {
+            let follows_cr = std::mem::replace(&mut cr, c == '\r');
+            if self.multiline && follows_cr && c == '\n' {
+                continue;
+            }
+            let newline = self.multiline && matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}');
+            if remaining == 0 || (!newline && !valid_character(c)) {
+                return false;
+            }
+            remaining -= 1;
+        }
+        true
+    }
+}
+
+pub(crate) trait HitTest {
+    fn at(&self, text: &str, x: f32, y: f32) -> usize;
+    fn bounds(&self, text: &str, range: Range<usize>) -> Vec<crate::element::Rect>;
+}
 
 /// A bounded text buffer, selection and undo history. Positions are byte
 /// offsets. Movement and deletion operate on extended grapheme clusters.
 pub struct TextEdit {
     state: State,
-    limit: usize,
+    pub(crate) policy: Policy,
     undo: VecDeque<State>,
     redo: Vec<State>,
     preedit: Option<(String, usize)>,
     // The skin owns text shaping. This map is replaced after each paint and
     // discarded on edits so stale glyph offsets never address new content.
-    hit: RefCell<Option<HitTest>>,
+    hit: RefCell<Option<Box<dyn HitTest>>>,
+    pub(crate) scroll: Option<crate::input::ScrollOffset>,
+    reveal: Cell<bool>,
+    max_scroll: Cell<f32>,
+    column: Option<f32>,
 }
 impl fmt::Debug for TextEdit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextEdit")
             .field("state", &self.state)
-            .field("limit", &self.limit)
+            .field("policy", &self.policy)
             .field("composing", &self.composing())
             .finish_non_exhaustive()
     }
@@ -58,11 +114,22 @@ impl Default for TextEdit {
     }
 }
 
-fn single_line(text: &str, limit: usize) -> String {
+fn valid_character(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn normalized(text: &str, limit: usize, multiline: bool) -> String {
+    let mut cr = false;
     // One scalar of lookahead detects a cluster straddling the input limit.
     let mut line: String = text
         .chars()
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
+        .filter_map(|c| {
+            let follows_cr = std::mem::replace(&mut cr, c == '\r');
+            if multiline && matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                return (!(follows_cr && c == '\n')).then_some('\n');
+            }
+            valid_character(c).then_some(c)
+        })
         .take(limit.saturating_add(1))
         .collect();
     if let Some((at, _)) = line.char_indices().nth(limit) {
@@ -109,16 +176,45 @@ impl TextEdit {
         edit.set_text(text);
         edit
     }
+    /// A plain-text editor with soft wrapping and LF-normalized hard breaks.
+    pub fn multiline(text: &str) -> Self {
+        let mut edit = Self::default();
+        edit.policy.multiline = true;
+        edit.scroll = Some(crate::input::ScrollOffset::default());
+        edit.set_text(text);
+        edit
+    }
+    pub fn is_multiline(&self) -> bool {
+        self.policy.multiline
+    }
+    pub fn is_read_only(&self) -> bool {
+        self.policy.read_only
+    }
+    /// Read-only editors still support navigation, selection and copy.
+    pub fn set_read_only(&mut self, value: bool) {
+        self.policy.read_only = value;
+        if value {
+            self.preedit = None;
+        }
+    }
     /// The limit counts Unicode scalar values. Set and paste stop before the
     /// first grapheme that would exceed that limit.
     pub fn with_limit(limit: usize) -> Self {
         Self {
             state: State::default(),
-            limit,
+            policy: Policy {
+                limit,
+                multiline: false,
+                read_only: false,
+            },
             undo: VecDeque::new(),
             redo: Vec::new(),
             preedit: None,
             hit: RefCell::default(),
+            scroll: None,
+            reveal: Cell::new(true),
+            max_scroll: Cell::default(),
+            column: None,
         }
     }
     pub fn text(&self) -> &str {
@@ -164,7 +260,7 @@ impl TextEdit {
     }
     /// Start a new editing session, forgetting any previous undo history.
     pub fn set_text(&mut self, text: &str) {
-        let text = single_line(text, self.limit);
+        let text = normalized(text, self.policy.limit, self.is_multiline());
         self.state = State {
             caret: text.len(),
             anchor: text.len(),
@@ -174,32 +270,80 @@ impl TextEdit {
         self.hit.get_mut().take();
         self.undo.clear();
         self.redo.clear();
+        if let Some(scroll) = &self.scroll {
+            scroll.set(0.);
+        }
+        self.reveal.set(true);
+        self.column = None;
     }
     pub fn set_caret(&mut self, byte: usize, extend: bool) {
+        self.reveal.set(true);
+        self.column = None;
         self.preedit = None;
         self.state.caret = grapheme_boundary(self.text(), byte, false);
         if !extend {
             self.state.anchor = self.caret();
         }
     }
+    pub fn set_selection(&mut self, range: Range<usize>) {
+        self.set_caret(range.start, false);
+        self.set_caret(range.end, true);
+    }
     pub fn select_all(&mut self) {
         self.set_caret(self.text().len(), false);
         self.state.anchor = 0;
     }
-    pub(crate) fn cache_hit(&self, hit: impl Fn(&str, f32) -> usize + 'static) {
+    pub(crate) fn cache_hit(&self, hit: impl HitTest + 'static) {
         self.hit.replace(Some(Box::new(hit)));
     }
     /// Place the caret using the last painted layout, in window DIPs.
     pub fn place_caret(&mut self, x: f32, extend: bool) -> bool {
-        let Some(hit) = self.hit.get_mut() else {
+        self.place_caret_at(x, 0., extend)
+    }
+    pub fn place_caret_at(&mut self, x: f32, y: f32, extend: bool) -> bool {
+        let Some(byte) = self.point_to_index(x, y) else {
             return false;
         };
-        let byte = hit(&self.state.text, x);
         self.set_caret(byte, extend);
         true
     }
+    /// Scroll inside a multi-line field without changing selection.
+    pub fn scroll_by(&self, delta: f32) -> bool {
+        let Some(scroll) = &self.scroll else {
+            return false;
+        };
+        let before = scroll.get();
+        let next = (before + f64::from(delta)).clamp(0., self.max_scroll.get().into());
+        scroll.set(next);
+        next != before
+    }
+    pub(crate) fn scroll_offset(
+        &self,
+        height: f32,
+        total: f32,
+        caret: Range<f32>,
+        focused: bool,
+    ) -> f32 {
+        let limit = (total - height).max(0.);
+        self.max_scroll.set(limit);
+        let Some(scroll) = &self.scroll else {
+            return 0.;
+        };
+        let mut offset = scroll.get() as f32;
+        if focused && self.reveal.replace(false) {
+            offset = offset.max(caret.end - height).min(caret.start);
+        }
+        let offset = offset.clamp(0., limit);
+        scroll.set(offset.into());
+        offset
+    }
 
     fn replace(&mut self, range: Range<usize>, text: &str, select: bool) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        self.reveal.set(true);
+        self.column = None;
         self.preedit = None;
         let caret = range.start + text.len();
         let changed = &self.text()[range.clone()] != text;
@@ -234,10 +378,19 @@ impl TextEdit {
             return false;
         }
         let kept = self.text().chars().count() - self.selected_text().chars().count();
-        let text = single_line(text, self.limit.saturating_sub(kept));
+        let text = normalized(
+            text,
+            self.policy.limit.saturating_sub(kept),
+            self.is_multiline(),
+        );
         !text.is_empty() && self.replace(self.selection(), &text, false)
     }
     pub fn undo(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        self.reveal.set(true);
+        self.column = None;
         self.preedit = None;
         let Some(prior) = self.undo.pop_back() else {
             return false;
@@ -247,6 +400,11 @@ impl TextEdit {
         true
     }
     pub fn redo(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        self.reveal.set(true);
+        self.column = None;
         self.preedit = None;
         let Some(next) = self.redo.pop() else {
             return false;
@@ -259,13 +417,17 @@ impl TextEdit {
     /// Returns true only when the committed string changed. Repaint on every
     /// event so an interim candidate or cancellation is also visible.
     pub fn composition(&mut self, event: &Composition) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        self.reveal.set(true);
         // Cancellation restores the same committed glyphs. Keep their hit
         // map so the click cancelling composition can also set the caret.
         self.preedit = match event {
             Composition::Update { text, caret } => {
                 let at = text.floor_char_boundary((*caret).min(text.len()));
-                let prefix = single_line(&text[..at], LIMIT);
-                let line = single_line(text, LIMIT);
+                let prefix = normalized(&text[..at], self.policy.limit, self.is_multiline());
+                let line = normalized(text, self.policy.limit, self.is_multiline());
                 let caret = grapheme_boundary(&line, prefix.len(), false);
                 Some((line, caret))
             }
@@ -276,6 +438,40 @@ impl TextEdit {
             Composition::Cancel => None,
         };
         false
+    }
+
+    fn vertical(&mut self, down: bool, extend: bool) {
+        let at = self.caret();
+        if let Some(r) = self.bounds_for_range(at..at).first() {
+            let x = self.column.unwrap_or(r.left);
+            let h = r.bottom - r.top;
+            if let Some(next) = self.point_to_index(x, r.top + h * if down { 1.5 } else { -0.5 }) {
+                self.set_caret(next, extend);
+                self.column = Some(x);
+                return;
+            }
+        }
+        // Keyboard input can precede the next layout, e.g. immediately after a paste.
+        let s = self.text();
+        let left = s[..at].rfind('\n').map_or(0, |i| i + 1);
+        let column = s[left..at].graphemes(true).count();
+        let target = if down {
+            s[at..].find('\n').map(|i| at + i + 1)
+        } else {
+            left.checked_sub(1)
+                .map(|end| s[..end].rfind('\n').map_or(0, |i| i + 1))
+        };
+        if let Some(start) = target {
+            let width = s[start..]
+                .split('\n')
+                .next()
+                .unwrap_or_default()
+                .graphemes(true)
+                .take(column)
+                .map(str::len)
+                .sum::<usize>();
+            self.set_caret(start + width, extend);
+        }
     }
 
     fn step(&self, right: bool, ctrl: bool) -> usize {
@@ -319,6 +515,10 @@ impl TextEdit {
         }
         let selection = self.selection();
         match key {
+            13 if self.is_multiline() => {
+                self.insert("\n");
+            }
+            38 | 40 if self.is_multiline() => self.vertical(key == 40, shift),
             65 if ctrl => self.select_all(),
             67 | 88 if ctrl => {
                 if self.selected() && copy(self.selected_text()) && key == 88 {
@@ -348,6 +548,12 @@ impl TextEdit {
             }
             35..=37 | 39 => {
                 let at = match key {
+                    35 if self.is_multiline() && !ctrl => self.text()[self.caret()..]
+                        .find('\n')
+                        .map_or(self.text().len(), |i| i + self.caret()),
+                    36 if self.is_multiline() && !ctrl => {
+                        self.text()[..self.caret()].rfind('\n').map_or(0, |i| i + 1)
+                    }
                     35 => self.text().len(),
                     36 => 0,
                     37 if self.selected() && !shift => selection.start,
@@ -362,12 +568,111 @@ impl TextEdit {
     }
 }
 
+impl TextInputClient for TextEdit {
+    fn text(&self) -> &str {
+        self.text()
+    }
+    fn selection(&self) -> Range<usize> {
+        self.selection()
+    }
+    fn set_selection(&mut self, range: Range<usize>) {
+        self.set_selection(range)
+    }
+    fn display(&self) -> Display<'_> {
+        self.display()
+    }
+    fn is_read_only(&self) -> bool {
+        self.is_read_only()
+    }
+    fn composition(&mut self, event: &Composition) -> bool {
+        self.composition(event)
+    }
+    fn replace_range(&mut self, range: Range<usize>, replacement: &str) -> bool {
+        if self.is_read_only() || range.end < range.start || range.end > self.text().len() {
+            return false;
+        }
+        let start = grapheme_boundary(self.text(), range.start, false);
+        let end = grapheme_boundary(self.text(), range.end, false);
+        let kept = self.text().chars().count() - self.text()[start..end].chars().count();
+        let filtered = normalized(
+            replacement,
+            self.policy.limit.saturating_sub(kept),
+            self.is_multiline(),
+        );
+        if !replacement.is_empty() && filtered.is_empty() {
+            return false;
+        }
+        self.replace(start..end, &filtered, false)
+    }
+    fn point_to_index(&self, x: f32, y: f32) -> Option<usize> {
+        self.hit
+            .borrow()
+            .as_ref()
+            .map(|hit| hit.at(self.text(), x, y))
+    }
+    fn bounds_for_range(&self, range: Range<usize>) -> Vec<crate::element::Rect> {
+        if self.text().get(range.clone()).is_none() {
+            return vec![];
+        }
+        self.hit
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |hit| hit.bounds(self.text(), range))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn key(e: &mut TextEdit, code: u32, ctrl: bool, shift: bool) {
         assert!(e.input(code, ctrl, shift, None, |_| panic!("unexpected copy")));
+    }
+
+    #[test]
+    fn multiline_keeps_graphemes_while_normalizing_lines_and_undoing_paste() {
+        let mut e = TextEdit::multiline("ab\r\n中😀\rc\u{2028}de");
+        assert_eq!(e.text(), "ab\n中😀\nc\nde");
+        e.set_caret(1, false);
+        key(&mut e, 40, false, true);
+        assert_eq!(e.selected_text(), "b\n中");
+        key(&mut e, 35, false, true);
+        assert_eq!(e.selected_text(), "b\n中😀");
+        assert!(e.input(86, true, false, Some("a\r\nb"), |_| false));
+        assert_eq!(e.text(), "aa\nb\nc\nde");
+        assert!(e.undo());
+        assert_eq!(e.selected_text(), "b\n中😀");
+        key(&mut e, 13, false, false);
+        assert_eq!(e.text(), "a\n\nc\nde");
+        key(&mut e, 36, true, false);
+        assert_eq!(e.caret(), 0);
+    }
+
+    #[test]
+    fn client_replacement_and_read_only_rules_preserve_committed_data() {
+        let mut e = TextEdit::new("A😀B");
+        assert!(e.replace_range(1..5, "👩🏽‍🔧"));
+        assert_eq!(e.text(), "A👩🏽‍🔧B");
+        assert!(!e.replace_range(4..400, "x"));
+        e.set_read_only(true);
+        e.select_all();
+        let mut copied = String::new();
+        assert!(e.input(88, true, false, None, |s| {
+            copied.push_str(s);
+            true
+        }));
+        assert_eq!(copied, e.text());
+        assert!(!e.replace_range(e.selection(), ""));
+        assert!(!e.insert("x"));
+        assert!(!e.undo());
+        assert!(!e.composition(&Composition::Update {
+            text: "字".into(),
+            caret: 3
+        }));
+        assert!(!e.composing());
+        e.set_read_only(false);
+        assert!(e.undo());
+        assert_eq!(e.text(), "A😀B");
     }
 
     #[test]
@@ -576,7 +881,16 @@ mod tests {
     fn hit_map_expires_when_committed_text_changes() {
         let mut e = TextEdit::new("中ABC");
         assert!(!e.place_caret(0., false));
-        e.cache_hit(|_, x| x as usize);
+        struct Map;
+        impl HitTest for Map {
+            fn at(&self, _: &str, x: f32, _: f32) -> usize {
+                x as usize
+            }
+            fn bounds(&self, _: &str, _: Range<usize>) -> Vec<crate::element::Rect> {
+                vec![]
+            }
+        }
+        e.cache_hit(Map);
         e.composition(&Composition::Update {
             text: "zhong".into(),
             caret: 5,

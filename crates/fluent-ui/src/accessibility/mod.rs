@@ -37,6 +37,7 @@ pub enum Kind {
     Slider(i32, i32, i32),
     Edit(i32, i32, String),
     Search(String),
+    Text(String),
 }
 
 impl Kind {
@@ -78,6 +79,10 @@ pub enum Request {
     Scroll,
     Set(i32),
     Text(String),
+    /// Select in the given revision of the committed UTF-8 text only.
+    TextSelection(std::ops::Range<usize>, String),
+    /// Reveal the range without changing focus, selection or IME composition.
+    TextScroll(std::ops::Range<usize>, bool, String),
 }
 
 #[derive(Default)]

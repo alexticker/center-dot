@@ -348,6 +348,7 @@ impl Application for Gallery {
                 action: Action::Number,
                 x,
                 extend,
+                ..
             } => return self.inputs.place_caret(x, extend),
             Event::Key { code, ctrl, shift } => return self.key(c, code, ctrl, shift),
             _ => return false,

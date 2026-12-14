@@ -31,6 +31,7 @@ use windows::Win32::{
 /// Posted after a provider validates and queues an interaction request.
 pub const ACTION: u32 = WM_APP + 90;
 const EVENTS: u32 = WM_APP + 91;
+pub const REALIZE: u32 = WM_APP + 93;
 
 #[derive(Clone)]
 struct Tree {
@@ -39,6 +40,14 @@ struct Tree {
 }
 
 impl Tree {
+    fn frame(&self, dpi: u32) -> snapshot::Frame {
+        let r = self.bounds(None).unwrap_or_default();
+        snapshot::Frame {
+            active: unsafe { GetFocus() } == self.window(),
+            scale: dpi as f32 / 96.,
+            client: [r.left, r.top, r.width, r.height],
+        }
+    }
     fn window(&self) -> HWND {
         HWND(self.hwnd as *mut _)
     }
@@ -61,22 +70,37 @@ fn lookup(h: HWND) -> Option<Tree> {
 pub fn publish(h: HWND, dpi: u32, build: impl FnOnce() -> Vec<Node>) {
     let Some(tree) = lookup(h) else { return };
     let mut nodes = build();
-    let s = dpi as f32 / 96.;
-    let active = unsafe { GetFocus() } == h;
+    let frame = tree.frame(dpi);
     for n in &mut nodes {
-        n.focus &= active;
-        let r = &mut n.rect;
-        r.left *= s;
-        r.top *= s;
-        r.right *= s;
-        r.bottom *= s;
+        frame.prepare(n)
     }
-    let changed = tree.data.lock().unwrap().publish(nodes);
+    let changed = {
+        let mut data = tree.data.lock().unwrap();
+        data.frame = frame;
+        data.publish(nodes)
+    };
+    post_events(h, changed);
+}
+pub(crate) fn patch(h: HWND, dpi: u32, total: usize, updates: Vec<(usize, Node)>) -> bool {
+    let Some(tree) = lookup(h) else { return false };
+    let frame = tree.frame(dpi);
+    let changed = tree.data.lock().unwrap().patch(frame, total, updates);
+    post_events(h, changed == Some(true));
+    changed.is_some()
+}
+fn post_events(h: HWND, changed: bool) {
     if changed {
         unsafe {
             let _ = PostMessageW(Some(h), EVENTS, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+pub(crate) fn take_realization(h: HWND) -> Option<(u64, usize)> {
+    let tree = lookup(h)?;
+    let mut data = tree.data.lock().unwrap();
+    let (id, index, revision) = data.realizations.pop_front()?;
+    Some((data.realization(id, index, revision)?, index))
 }
 
 /// Resolve a queued request against the most recently published frame.
@@ -104,7 +128,7 @@ pub fn take_checked(
 pub fn message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     unsafe {
         match msg {
-            ACTION => {
+            ACTION | REALIZE => {
                 // A previous action can replace the page before WM_PAINT runs.
                 // Refresh the hit list before resolving the pending runtime ID.
                 let _ = UpdateWindow(h);
@@ -139,7 +163,7 @@ pub fn message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 }
                 None
             }
-            WM_SETFOCUS | WM_KILLFOCUS => {
+            WM_SETFOCUS | WM_KILLFOCUS | WM_MOVE | WM_SHOWWINDOW => {
                 if lookup(h).is_some() {
                     let _ = InvalidateRect(Some(h), None, false);
                 }
