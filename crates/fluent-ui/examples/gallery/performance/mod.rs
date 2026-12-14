@@ -1,7 +1,9 @@
 //! Benchmarks are opt-in. The measured Gallery has its own palette, model,
 //! signal graph and memory DC. The visible window only receives completed rows.
+mod native;
 mod runner;
 mod table;
+pub(super) use native::Tool;
 
 use super::{Action, Gallery, View};
 use fluent_ui::{draw::*, feedback::Progress, uia::Kind, window::Context};
@@ -30,13 +32,14 @@ struct Report {
 
 #[derive(Default)]
 pub(super) struct Performance {
+    native: native::WindowSamples,
     selected: usize,
     reports: [Report; SCALES.len()],
     job: Option<Job>,
 }
 
 impl Performance {
-    pub(super) const HEIGHT: f32 = table::BOTTOM + 16.;
+    pub(super) const HEIGHT: f32 = table::BOTTOM + native::HEIGHT + 28.;
 
     pub(super) fn scale(&mut self, i: usize) {
         if self.job.is_none() && i < SCALES.len() {
@@ -143,7 +146,7 @@ impl Performance {
             "Release"
         };
         let caption = format!(
-            "{} × {} DIP   ·   {} frames per case   ·   {} build",
+            "Software DC   ·   {} × {} DIP   ·   {} frames   ·   {}",
             DIPS.0, DIPS.1, SAMPLES_PER_CASE, profile
         );
         let scale = if active {
@@ -189,7 +192,9 @@ impl Performance {
                 View::empty()
             },
             table::show(env, rows, active),
+            self.native.panel(env, table::BOTTOM + 12.),
         ])
+        .sized(w, Self::HEIGHT)
     }
 }
 
@@ -222,7 +227,7 @@ mod tests {
         assert!(p.status().starts_with("Ready"));
         p.scale(1);
         assert_eq!(p.status(), completed);
-        assert_eq!(p.reports[p.selected].rows.len(), 7);
+        assert_eq!(p.reports[p.selected].rows.len(), CASES.len());
     }
 
     #[test]
@@ -242,7 +247,7 @@ mod tests {
         }))
         .unwrap();
         p.poll();
-        assert!(p.status().contains("2 of 7"));
+        assert!(p.status().contains(&format!("2 of {}", CASES.len())));
         tx.send(Err("Cancelled")).unwrap();
         p.poll();
         assert_eq!(p.status(), "Cancelled");

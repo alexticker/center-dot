@@ -6,7 +6,7 @@ use super::super::{
 };
 use fluent_ui::{
     Input,
-    draw::D2dCanvas,
+    draw::{D2dCanvas, DamageSet, rect_f},
     rgb,
     theme::ThemePalette,
     window::{Application, Event},
@@ -26,7 +26,7 @@ use windows::Win32::{
 };
 
 pub(super) const SAMPLES_PER_CASE: usize = 101;
-const WARMUP: usize = 8;
+pub(super) const WARMUP: usize = 8;
 pub(super) const SCALES: [u32; 3] = [100, 150, 225];
 pub(super) const DIPS: (i32, i32) = (960, 600);
 pub(super) type Outcome<T> = Result<T, &'static str>;
@@ -37,9 +37,10 @@ pub(super) enum Case {
     Settings,
     Clicks { partial: bool },
     Selection { partial: bool },
+    Corners { partial: bool },
 }
 
-pub(super) const CASES: [Case; 7] = [
+pub(super) const CASES: [Case; 9] = [
     Case::Directory { partial: false },
     Case::Directory { partial: true },
     Case::Settings,
@@ -47,6 +48,8 @@ pub(super) const CASES: [Case; 7] = [
     Case::Clicks { partial: true },
     Case::Selection { partial: false },
     Case::Selection { partial: true },
+    Case::Corners { partial: false },
+    Case::Corners { partial: true },
 ];
 
 impl Case {
@@ -59,12 +62,14 @@ impl Case {
             Self::Clicks { partial: true } => "Counter · local",
             Self::Selection { partial: false } => "CheckBox · full",
             Self::Selection { partial: true } => "CheckBox · local",
+            Self::Corners { partial: false } => "Corners · full",
+            Self::Corners { partial: true } => "Corners · two",
         }
     }
     fn page(self) -> Outcome<Page> {
         let title = match self {
             Self::Directory { .. } => return Ok(Page::All),
-            Self::Settings => return Ok(Page::Settings),
+            Self::Settings | Self::Corners { .. } => return Ok(Page::Settings),
             Self::Clicks { .. } => "Button",
             Self::Selection { .. } => "CheckBox",
         };
@@ -163,12 +168,18 @@ struct Fixture {
     palette: ThemePalette,
     dpi: u32,
     client: RECT,
-    pending: Rc<Cell<Option<RECT>>>,
+    pending: Rc<Cell<Option<DamageSet>>>,
+    corners: Option<bool>,
 }
 
 impl Fixture {
     fn new(case: Case, scale: u32) -> Outcome<Self> {
-        Self::scene(case.page()?, DIPS, scale, false)
+        let mut fixture = Self::scene(case.page()?, DIPS, scale, false)?;
+        if matches!(case, Case::Corners { .. }) {
+            fixture.corners = Some(false);
+            fixture.draw(fixture.client, 0.)?;
+        }
+        Ok(fixture)
     }
 
     fn scene(page: Page, dimensions: (i32, i32), scale: u32, dark: bool) -> Outcome<Self> {
@@ -182,10 +193,14 @@ impl Fixture {
             ..Default::default()
         };
         let input = Input::default();
-        let pending = Rc::new(Cell::new(None));
-        input.set_offscreen_waker({
+        let pending = Rc::new(Cell::new(None::<DamageSet>));
+        input.set_damage_waker({
             let pending = pending.clone();
-            move |rect| pending.set(Some(rect.unwrap_or(client)))
+            move |areas| {
+                let mut next = pending.take().unwrap_or_default();
+                next.extend(areas.unwrap_or_else(|| client.into()));
+                pending.set(Some(next))
+            }
         });
         let mut gallery = Gallery {
             page,
@@ -201,21 +216,23 @@ impl Fixture {
             dpi: 96 * scale / 100,
             client,
             pending,
+            corners: None,
         };
         // Mount the actual demo, create bindings and establish their paint bounds.
         f.draw(client, 0.)?;
         Ok(f)
     }
 
-    fn draw(&mut self, dirty: RECT, scroll: f32) -> Outcome<()> {
-        let presented = self.canvas.render_region(
+    fn draw(&mut self, dirty: impl Into<DamageSet>, scroll: f32) -> Outcome<()> {
+        let dirty = dirty.into();
+        let presented = self.canvas.render_regions(
             self.target.dc,
             (self.client.right, self.client.bottom),
             self.dpi,
             Some(self.palette.window_bg),
             dirty,
             |rt, dw, _, width, height| {
-                self.input.begin_offscreen(false, self.dpi, dirty);
+                self.input.begin_offscreen_regions(false, self.dpi, dirty);
                 fluent_ui::Frame::new(
                     fluent_ui::Surface {
                         rt,
@@ -228,7 +245,18 @@ impl Fixture {
                     self.dpi as f32 / 96.,
                 )
                 .margins(Gallery::LEFT, 24.)
-                .show(scroll, Gallery::fixed, |env| self.gallery.view(env));
+                .show(scroll, Gallery::fixed, |env| {
+                    use super::View;
+                    if let Some(value) = self.corners {
+                        let [a, b] = corners();
+                        View::overlay([
+                            View::button("Top", Action::Add, value).at(a),
+                            View::button("Bottom", Action::Clear, !value).at(b),
+                        ])
+                    } else {
+                        self.gallery.view(env)
+                    }
+                });
             },
         );
         if !presented || !unsafe { GdiFlush() }.as_bool() {
@@ -252,9 +280,21 @@ impl Fixture {
                 self.pending.take();
                 self.input.invalidate(pane);
                 let region = self.pending.take().ok_or("Missing scroll invalidation")?;
-                if partial { region } else { self.client }
+                if partial { region } else { self.client.into() }
             }
-            Case::Settings => self.client,
+            Case::Settings => self.client.into(),
+            Case::Corners { partial } => {
+                self.corners = Some(even);
+                self.pending.take();
+                for area in corners() {
+                    self.input.invalidate(area);
+                }
+                let regions = self.pending.take().ok_or("Both buttons must invalidate")?;
+                if regions.rects().len() != 2 {
+                    return Err("Distant button invalidations merged");
+                }
+                if partial { regions } else { self.client.into() }
+            }
             Case::Clicks { partial } | Case::Selection { partial } => {
                 let command = if matches!(case, Case::Selection { .. }) {
                     Command::Part(0)
@@ -276,19 +316,26 @@ impl Fixture {
                     .take()
                     .ok_or("Binding did not invalidate the sample")?;
                 if partial {
-                    if r == self.client {
+                    if r.rects() == [self.client] {
                         return Err("Expected a local update");
                     }
                     r
                 } else {
-                    self.client
+                    self.client.into()
                 }
             }
         };
         self.draw(region, scroll)?;
-        let width = region.right.min(self.client.right) - region.left.max(0);
-        let height = region.bottom.min(self.client.bottom) - region.top.max(0);
-        Ok(100. * width as f64 * height as f64 / (self.client.right * self.client.bottom) as f64)
+        let area: u64 = region
+            .rects()
+            .iter()
+            .map(|r| {
+                let width = (r.right.min(self.client.right) - r.left.max(0)).max(0);
+                let height = (r.bottom.min(self.client.bottom) - r.top.max(0)).max(0);
+                width as u64 * height as u64
+            })
+            .sum();
+        Ok(100. * area as f64 / (self.client.right * self.client.bottom) as f64)
     }
 
     #[cfg(test)]
@@ -297,6 +344,13 @@ impl Fixture {
         let len = (self.client.right * self.client.bottom) as usize;
         unsafe { std::slice::from_raw_parts(self.target.pixels.cast::<u32>(), len).to_vec() }
     }
+}
+
+fn corners() -> [fluent_ui::element::Rect; 2] {
+    [
+        rect_f(20., 20., 80., 32.),
+        rect_f(DIPS.0 as f32 - 100., DIPS.1 as f32 - 52., 80., 32.),
+    ]
 }
 
 pub(super) fn measure(case: Case, scale: u32, stop: &AtomicBool) -> Outcome<Measurement> {
@@ -450,6 +504,7 @@ mod tests {
             Case::Directory { partial: true },
             Case::Clicks { partial: true },
             Case::Selection { partial: true },
+            Case::Corners { partial: true },
         ] {
             let mut f = Fixture::new(case, 150).unwrap();
             for i in 0..2 {

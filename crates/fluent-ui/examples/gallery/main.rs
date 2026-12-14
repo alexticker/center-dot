@@ -58,6 +58,7 @@ enum Action {
     BenchRow(usize),
     BenchStatus,
     BenchProgress,
+    BenchTool(performance::Tool),
     Theme(usize),
     Animate,
     Alert,
@@ -169,6 +170,7 @@ impl Gallery {
             Action::Language | Action::Disabled | Action::Slider | Action::Channel(_) => {}
             Action::Benchmark => self.performance.run_or_cancel(c),
             Action::BenchScale(i) => self.performance.scale(i),
+            Action::BenchTool(tool) => self.performance.configure(c, tool),
             Action::BenchRow(_) | Action::BenchStatus | Action::BenchProgress => {}
             Action::Theme(n) => self.settings.set_theme(c, n),
             Action::Animate => self.settings.toggle_animation(c),
@@ -212,9 +214,13 @@ impl Gallery {
 }
 
 impl Application for Gallery {
+    fn presented(&mut self, report: &fluent_ui::draw::FrameReport) {
+        self.performance.presented(report);
+    }
     type Action = Action;
     type Page = Page;
     const TITLE: &'static str = "Fluent UI Gallery";
+    const INSPECTOR: bool = true;
 
     const MIN_SIZE: (i32, i32) = (780, 518);
     const INITIAL_SIZE: (i32, i32) = (1220, 780);

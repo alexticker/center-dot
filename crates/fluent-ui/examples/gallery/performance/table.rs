@@ -28,6 +28,8 @@ fn description(case: Case) -> &'static str {
         Case::Clicks { partial: true } => "Repaint only the changed counter.",
         Case::Selection { partial: false } => "Toggle a box and repaint the whole window.",
         Case::Selection { partial: true } => "Repaint the checkboxes and selection count.",
+        Case::Corners { partial: false } => "Change two distant buttons and repaint the window.",
+        Case::Corners { partial: true } => "Present only the two changed rectangles.",
     }
 }
 
@@ -37,7 +39,8 @@ fn baseline(index: usize) -> Option<usize> {
     match (CASES[full], CASES[index]) {
         (Directory { partial: false }, Directory { partial: true })
         | (Clicks { partial: false }, Clicks { partial: true })
-        | (Selection { partial: false }, Selection { partial: true }) => Some(full),
+        | (Selection { partial: false }, Selection { partial: true })
+        | (Corners { partial: false }, Corners { partial: true }) => Some(full),
         _ => None,
     }
 }

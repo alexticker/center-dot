@@ -284,7 +284,7 @@ try {
             $status = Find-GalleryItem 'BenchStatus'
             $status -and $status.Current.Name -like 'Completed*150%'
         } -TimeoutMs 60000
-        foreach ($index in 0..6) {
+        foreach ($index in 0..8) {
             $name = (Get-ItemById "BenchRow($index)").Current.Name
             if ($name -notmatch 'median ([0-9.]+) ms, P95 ([0-9.]+) ms, repainted ([0-9.]+)%') {
                 throw "Missing benchmark metrics for row $index"
@@ -292,7 +292,7 @@ try {
             if ([double]$Matches[1] -le 0 -or [double]$Matches[2] -lt [double]$Matches[1]) {
                 throw "Invalid timing in $name"
             }
-            if (($index -in 1,4,6) -ne ([double]$Matches[3] -lt 100)) {throw "Invalid area in $name"}
+            if (($index -in 1,4,6,8) -ne ([double]$Matches[3] -lt 100)) {throw "Invalid area in $name"}
             $name
         }
         (Get-ActionPattern 'BenchScale(0)' 'SelectionItem').Select()
@@ -301,6 +301,28 @@ try {
         (Get-ActionPattern 'BenchScale(1)' 'SelectionItem').Select()
         Wait-Selected 'BenchScale(1)'
         Wait-Gallery 'saved 150% report' { (Find-GalleryItem 'BenchStatus').Current.Name -like 'Completed*150%' }
+        if ($TestDesktop) {
+            (Get-ActionPattern 'BenchTool(Inspector)' 'Invoke').Invoke()
+            foreach ($key in 0x77,0x78,0x7B) {
+                if (![GalleryProbe]::PostMessage($h,0x0100,$key,0)) {throw 'Inspector shortcut failed'}
+            }
+            foreach ($mode in 'Composition','Dc') {
+                $id = "BenchTool(Renderer($mode))"
+                (Get-ActionPattern $id 'SelectionItem').Select()
+                Wait-Selected $id
+            }
+            (Get-ActionPattern 'BenchTool(Export)' 'Invoke').Invoke()
+            Wait-Gallery 'performance CSV' { (Find-GalleryItem 'BenchTool(Report(7))').Current.Name -like 'Saved *' }
+            $dataDir = Join-Path $profileDir 'FluentUiGallery'
+            $csv = Get-ChildItem -LiteralPath $dataDir -Filter 'performance-*.csv' -File
+            $data = @(Import-Csv -LiteralPath $csv.FullName)
+            if (@($data | Where-Object source -eq 'offscreen').Length -ne 9) {throw 'Missing offscreen results'}
+            $native = @($data | Where-Object source -eq 'window')
+            if (!$native.Count -or $native.requested -notcontains 'Dc') {throw 'Missing native results'}
+            $native | ForEach-Object {
+                "Window $($_.scenario) $($_.adapter) $($_.samples) frames, P50 $($_.p50_ms) ms, CPU $($_.cpu_submit_p50_ms) ms"
+            }
+        }
         'Gallery performance page passed'
         return
     }
@@ -361,7 +383,7 @@ try {
     Open-Page 'All'
     $links=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
         ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '^Open\(\d+\)$' }
-    if ($links.Count -lt 28) {throw 'Missing control pages'}
+    if ($links.Count -lt 32) {throw 'Missing control pages'}
     foreach ($mode in 'ListMode(true)', 'ListMode(false)') {
         (Get-ActionPattern $mode 'SelectionItem').Select()
         Wait-Selected $mode
