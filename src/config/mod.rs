@@ -1,5 +1,8 @@
+//! User settings, defaults and validation.
+mod store;
+
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
     System,
@@ -193,20 +196,6 @@ impl Default for Config {
 pub const MAX_OFFSET: i32 = 9999;
 
 impl Config {
-    pub fn path() -> PathBuf {
-        std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("CenterDot")
-            .join("config.json")
-    }
-    pub fn load() -> Self {
-        fs::read(Self::path())
-            .ok()
-            .and_then(|buf| serde_json::from_slice(&buf).ok())
-            .map(Self::normalized)
-            .unwrap_or_default()
-    }
     fn normalized(mut self) -> Self {
         self.style.normalize();
         for preset in &mut self.presets {
@@ -217,6 +206,7 @@ impl Config {
         self.shortcut = self.shortcut.filter(|s| s.valid());
         self
     }
+
     pub fn save_preset(&mut self, index: Option<usize>, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty()
@@ -245,13 +235,6 @@ impl Config {
         true
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        let path = Self::path();
-        fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(tmp, path)
-    }
     pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
         if self.english { en } else { zh }
     }
