@@ -4,6 +4,18 @@
 
 [`mica-fluent`](src/lib.rs) 为 Windows 桌面应用提供 Fluent 控件、主题和设计参数。[`mica-core`](../mica-core/src/lib.rs) 负责布局、响应式状态、Direct2D、DirectWrite 和 Windows UI Automation（UIA）。应用只需依赖 `mica-fluent`，通过一棵 [`Element`](../mica-core/src/element/mod.rs) 树声明整个窗口。
 
+## 源码分工
+
+| 入口 | 职责 |
+|---|---|
+| [widget](src/widget/mod.rs) | 对外的声明式构建器、属性绑定和页面组合，统一返回 `Element` 或 `IntoElement` |
+| [controls](src/controls/mod.rs) | 具体组件的测量、交互、语义和组合逻辑 |
+| [paint](src/paint/mod.rs) | 复用绘制方法，同一外观供静态控件与绑定控件使用 |
+| [theme](src/theme/mod.rs) | Fluent 配色、设计参数及随文字缩放变化的尺寸 |
+| [host.rs](src/host.rs) | 为原生窗口和无窗口测试提供 Fluent 默认资源 |
+
+新增组件时，先用引擎的公开协议实现控件，再从 `widget` 提供声明入口。只有可以脱离 Fluent 复用的机制才进入 [Mica Core](../mica-core/README.zh-CN.md)。[Gallery](../mica-gallery/src/main.rs) 是独立应用，和 CenterDot 一样只依赖组件库。
+
 ## 运行 Gallery
 
 在装有 Rust 和 MSVC 构建工具的 Windows 桌面上，从工作区根目录运行以下命令。
@@ -107,6 +119,10 @@ fn main() {
 
 | 原有接口 | 当前写法 |
 | --- | --- |
+| `Application::LEFT`、`card_width()` | 原生窗口默认使用完整客户区。页面自行设置边距，通过 `content_width()` 获取内容宽度。 |
+| `core::Tree`、`fluent::FluentPaint` | 使用 `runtime::Tree` 和 `paint::FluentPaint`。 |
+| `Resources::card`、`card_bg`、`card_bg_hover`、`card_border`、`nav_selected_bg` | 使用 `Resources::surface`、`surface_bg`、`surface_hover`、`surface_border`、`selected_bg`。 |
+| `slider_track`、`thumb_outer`、`thumb_border` | Fluent 绘制使用 `control_strong_border`、`control_solid`、`control_border`。高对比度模式下滑块外圈使用强边框色。 |
 | `Element::button(label, action, true)` | `button(label).accent().on_click(action)` |
 | `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
 | `Element::slider(...)` | `slider().name("音量").range(0, 100).value(volume).on_change(Action::Volume)` |

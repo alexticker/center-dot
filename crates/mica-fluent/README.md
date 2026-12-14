@@ -4,6 +4,18 @@ English · [简体中文](README.zh-CN.md)
 
 [`mica-fluent`](src/lib.rs) provides Fluent controls, themes and design tokens for Windows desktop apps. [`mica-core`](../mica-core/src/lib.rs) handles layout, reactive state, Direct2D, DirectWrite and Windows UI Automation (UIA). Applications can depend on `mica-fluent` alone and declare the window as one [`Element`](../mica-core/src/element/mod.rs) tree.
 
+## Source layout
+
+| Entry point | Responsibility |
+|---|---|
+| [widget](src/widget/mod.rs) | Declarative builders, property bindings and page composition through `Element` or `IntoElement` |
+| [controls](src/controls/mod.rs) | Measurement, interaction, semantics and composition for individual controls |
+| [paint](src/paint/mod.rs) | Visuals shared by static and bound controls |
+| [theme](src/theme/mod.rs) | Fluent colors, design tokens and metrics that follow text scaling |
+| [host.rs](src/host.rs) | Fluent defaults for the native and headless hosts |
+
+Build controls with the engine's public protocols and expose their constructors through `widget`. Keep [Mica Core](../mica-core/README.md) independent of Fluent styling and application decisions. The [Gallery](../mica-gallery/src/main.rs) is a separate application. Like CenterDot, it uses Mica through the component library alone.
+
 ## Run the Gallery
 
 Use a Windows desktop with Rust and the MSVC build tools. Run these commands from the workspace root.
@@ -107,6 +119,10 @@ Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/bui
 
 | Previous API | Current API |
 | --- | --- |
+| `Application::LEFT`, `card_width()` | Native windows now use the full client area. Set margins in the page and read `content_width()`. |
+| `core::Tree`, `fluent::FluentPaint` | Use `runtime::Tree` and `paint::FluentPaint`. |
+| `Resources::card`, `card_bg`, `card_bg_hover`, `card_border`, `nav_selected_bg` | Use `Resources::surface`, `surface_bg`, `surface_hover`, `surface_border` and `selected_bg`. |
+| `slider_track`, `thumb_outer`, `thumb_border` | The Fluent painter uses `control_strong_border`, `control_solid` and `control_border`. In high contrast the thumb uses the strong border color. |
 | `Element::button(label, action, true)` | `button(label).accent().on_click(action)` |
 | `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
 | `Element::slider(...)` | `slider().name("Volume").range(0, 100).value(volume).on_change(Action::Volume)` |

@@ -4,6 +4,18 @@
 
 `mica-core` 是面向 Windows 的 Rust 声明式 UI 引擎。[Mica Fluent](../mica-fluent/README.zh-CN.md) 通过公开接口实现组件和主题。CenterDot 和 [Gallery](../mica-gallery/src/main.rs) 只需依赖 `mica-fluent` 即可使用这两层能力。
 
+## 源码分工
+
+| 目录 | 职责 |
+|---|---|
+| [element](src/element/mod.rs) 和 [layout](src/layout/mod.rs) | 声明、子项组合、虚拟集合，以及按约束测量和排列的算法 |
+| [runtime](src/runtime/mod.rs) 和 [reactive](src/reactive/mod.rs) | 窗口上下文、节点身份、帧统计、动画、订阅与清理 |
+| [input](src/input/mod.rs)、[primitives](src/primitives/mod.rs) 和 [accessibility](src/accessibility/mod.rs) | 事件路由、交互状态、编辑模型和无障碍语义。键盘和 UIA 共用[范围计算](src/input/range.rs) |
+| [rendering](src/rendering/mod.rs) 和 [draw](src/draw/mod.rs) | 可独立更新的控件协议、脏区、Direct2D 绘制、缓存与呈现 |
+| [style](src/style/mod.rs)、[platform](src/platform/mod.rs) 和 [testing](src/testing/mod.rs) | 局部资源、Windows 服务和无窗口宿主 |
+
+引擎只依赖 Windows 绑定和 Unicode 分词库。控件库提供交互区域和视觉参数，应用决定页面边距。原生窗口和测试宿主默认都使用整个客户区。可在声明中用 `inset` 分配内容空间，自定义宿主也可用 `Frame::margins` 指定左右边距。
+
 ## 组件开发
 
 用 [row、column 和 IntoElement](src/element/builders.rs) 组合视图。子项加入容器时转换为统一的 [Element](src/element/mod.rs)，声明可以在当前帧内借用应用数据。带键组件的[局部状态和订阅](src/element/custom.rs)会在卸载、换键或状态类型变化时释放。

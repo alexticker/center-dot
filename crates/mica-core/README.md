@@ -4,6 +4,18 @@ English · [简体中文](README.zh-CN.md)
 
 `mica-core` is a Windows UI runtime for Rust. The [Fluent component library](../mica-fluent/README.md) depends on this crate. CenterDot and the [Gallery](../mica-gallery/src/main.rs) can use the entire stack through `mica-fluent`.
 
+## Source layout
+
+| Directory | Responsibility |
+|---|---|
+| [element](src/element/mod.rs) and [layout](src/layout/mod.rs) | Declarations, builders, virtualization, constrained measurement and arrangement |
+| [runtime](src/runtime/mod.rs) and [reactive](src/reactive/mod.rs) | Window context, node identity, frame counters, animation, subscriptions and cleanup |
+| [input](src/input/mod.rs), [primitives](src/primitives/mod.rs) and [accessibility](src/accessibility/mod.rs) | Event routing, interaction state, edit models and semantics. Keyboard input and UIA share [range calculations](src/input/range.rs) |
+| [rendering](src/rendering/mod.rs) and [draw](src/draw/mod.rs) | Retained controls, invalidation, Direct2D painting, caches and presentation |
+| [style](src/style/mod.rs), [platform](src/platform/mod.rs) and [testing](src/testing/mod.rs) | Scoped resources, Windows services and the headless host |
+
+The engine depends only on Windows bindings and Unicode segmentation. Control libraries supply interaction geometry and visuals. Applications choose page margins. Native and headless windows both start with the entire client area. Use `inset` to allocate space in a declaration or `Frame::margins` to specify horizontal margins on a custom host.
+
 ## Build a component
 
 Compose a view with [row, column and IntoElement](src/element/builders.rs). Each child becomes an [Element](src/element/mod.rs) once. A declaration may borrow application data for the frame. A keyed component owns its [state and subscriptions](src/element/custom.rs) until the key or state type changes or the component unmounts.
