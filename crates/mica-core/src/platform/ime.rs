@@ -1,7 +1,7 @@
 //! Per-window IMM32 adapter for an inline, single-line text editor.
 //! The application owns the preedit text. The IME owns its candidate UI.
 
-use crate::primitives::text::{Composition, utf8_offset};
+use crate::text::edit::{Composition, utf8_offset};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
     UI::{
@@ -254,7 +254,7 @@ impl Ime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::primitives::text::Composition::*;
+    use crate::text::edit::Composition::*;
 
     #[test]
     fn inline_insert_messages_respect_no_move_and_cancel_only_once() {

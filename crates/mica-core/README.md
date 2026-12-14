@@ -10,7 +10,9 @@ English · [简体中文](README.zh-CN.md)
 |---|---|
 | [element](src/element/mod.rs) and [layout](src/layout/mod.rs) | Declarations, builders, virtualization, constrained measurement and arrangement |
 | [runtime](src/runtime/mod.rs) and [reactive](src/reactive/mod.rs) | Window context, node identity, frame counters, animation, subscriptions and cleanup |
-| [input](src/input/mod.rs), [primitives](src/primitives/mod.rs) and [accessibility](src/accessibility/mod.rs) | Event routing, interaction state, edit models and semantics. Keyboard input and UIA share [range calculations](src/input/range.rs) |
+| [input](src/input/mod.rs) and [accessibility](src/accessibility/mod.rs) | Event routing, interaction state and semantics. Keyboard input and UIA share [range calculations](src/input/range.rs) |
+| [text](src/text/mod.rs) | Text, number and search editing, plus DirectWrite geometry for hit testing, selection and accessibility |
+| [primitives](src/primitives/mod.rs) | Shared imports for control authors. The implementations live in `input` and `text` |
 | [rendering](src/rendering/mod.rs) and [draw](src/draw/mod.rs) | Retained controls, invalidation, Direct2D painting, caches and presentation |
 | [style](src/style/mod.rs), [platform](src/platform/mod.rs) and [testing](src/testing/mod.rs) | Scoped resources, Windows services and the headless host |
 

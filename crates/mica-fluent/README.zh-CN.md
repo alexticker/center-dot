@@ -161,7 +161,7 @@ fn main() {
 | --- | --- |
 | [ItemsRepeater](../mica-core/src/element/repeater.rs) | 在模型中保存 `ItemsRepeater::new(count, estimated_height)`。向 `Element::items_repeater` 提供稳定 ID 函数和子项构建器。`set_columns` 按每行最高单元格确定行高。尺寸变化调用 `invalidate(index)`，增删重排调用 `remap(count, locate)`。`navigate` 和 `reveal` 支持键盘及无障碍定位。 |
 | [AutoSuggestBox](src/controls/suggest.rs) | 文本提交后发起查询，声明下一帧前调用 `poll`。按键先交给 `key`，再处理编辑器输入。处理 `Retry`、`Chosen` 和鼠标选择。失焦时调用 `dismiss` 取消请求。本地数据可通过 `set_results` 提供。 |
-| [多行 TextBox](../mica-core/src/primitives/text.rs) | 用 `TextEdit::multiline` 配合 `widget::text_box`。`place_caret_at(x, y, extend)` 支持换行后的二维命中。示例中可以切换只读模式。 |
+| [多行 TextBox](../mica-core/src/text/edit.rs) | 用 `TextEdit::multiline` 配合 `widget::text_box`。`place_caret_at(x, y, extend)` 支持换行后的二维命中。示例中可以切换只读模式。 |
 | [TeachingTip](src/controls/teaching.rs) | 分别声明触发按钮、可选操作和关闭按钮的动作。提示会避开窗口边界，跟随裁剪后的目标。目标移出视口或卸载后提示关闭，触发按钮仍在时恢复其焦点。 |
 
 ItemsRepeater 示例可以跳到百万行的最后一项，在开头插入或移除数据，并切换列表与网格。未访问项先使用估计高度。[稀疏高度块](../mica-core/src/element/repeater.rs)与双精度偏移在重新测量时保留首个可见项的 ID 和行内位置。常规呈现时仍会为视口与预取范围调用子项构建器，长期状态应按 ID 存在模型中。固定行高可用直接计算索引的 `widget::virtual_list` 与 `widget::virtual_grid`。
@@ -170,7 +170,7 @@ UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 
 
 ### 编辑和无障碍
 
-[`TextInputClient`](../mica-core/src/primitives/text.rs) 使用 UTF-8 字节偏移与客户区 DIP，进入系统无障碍接口时再转换为屏幕像素。选择和删除遵循字素簇边界。纯文本框默认最多 4096 个 Unicode 标量，搜索框为 128 个。多行文本把 CRLF 归一为 LF。暂不支持富文本、多选区和双向文字的视觉顺序导航。
+[`TextInputClient`](../mica-core/src/text/edit.rs) 使用 UTF-8 字节偏移与客户区 DIP，进入系统无障碍接口时再转换为屏幕像素。选择和删除遵循字素簇边界。纯文本框默认最多 4096 个 Unicode 标量，搜索框为 128 个。多行文本把 CRLF 归一为 LF。暂不支持富文本、多选区和双向文字的视觉顺序导航。
 
 将 `Character`、`Key`、`PlaceCaret`、`TextSelection` 和 `Composition` 转发给当前编辑器。预编辑和取消时重绘，提交后更新搜索结果。宿主使用 [IMM32](../mica-core/src/platform/ime.rs) 处理组词和候选窗定位。实现 `Application::editing` 可以在控件刚激活时接受输入。[UIA 提供程序](../mica-core/src/platform/uia/mod.rs)通过 TextPattern 支持选区、移动、查找、范围矩形与滚动。[语义分组](../mica-core/src/accessibility/mod.rs)描述列表、选项卡、树和选择关系。
 

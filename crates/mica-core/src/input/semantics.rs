@@ -188,7 +188,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             return None;
         }
         let request = if let uia::Request::TextScroll(range, top, text) = request {
-            use crate::primitives::text::HitTest;
+            use crate::text::edit::HitTest;
             let g = &self.targets[index].editor.as_ref()?.geometry;
             let runs = g.bounds(&text, range);
             let delta = if top {

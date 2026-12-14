@@ -159,7 +159,7 @@ fn editor(text: &str, limit: usize, multiline: bool, read_only: bool) -> Node {
     let mut n = button("text");
     n.kind = Kind::Text(text.into());
     n.editor = Some(Arc::new(crate::text::Editor {
-        policy: crate::primitives::text::Policy {
+        policy: crate::text::edit::Policy {
             limit,
             multiline,
             read_only,
@@ -1119,7 +1119,7 @@ fn edit_providers_reject_invalid_values_and_follow_the_live_snapshot() -> Result
             assert_eq!(offset.SetValue(bad).unwrap_err().code(), E_INVALIDARG);
         }
         let invalid_utf16 = [0xd800u16, 0];
-        let long = HSTRING::from("😀".repeat(crate::primitives::search::LIMIT + 1));
+        let long = HSTRING::from("😀".repeat(crate::text::search::LIMIT + 1));
         for bad in [
             PCWSTR::null(),
             PCWSTR(invalid_utf16.as_ptr()),

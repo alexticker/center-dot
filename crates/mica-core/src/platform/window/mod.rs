@@ -20,7 +20,7 @@ impl Default for Appearance {
     }
 }
 mod native;
-use crate::primitives::text::Composition;
+use crate::text::edit::Composition;
 use crate::{
     Input, Pointer, ScrollBar, Ui,
     draw::*,

@@ -10,7 +10,9 @@
 |---|---|
 | [element](src/element/mod.rs) 和 [layout](src/layout/mod.rs) | 声明、子项组合、虚拟集合，以及按约束测量和排列的算法 |
 | [runtime](src/runtime/mod.rs) 和 [reactive](src/reactive/mod.rs) | 窗口上下文、节点身份、帧统计、动画、订阅与清理 |
-| [input](src/input/mod.rs)、[primitives](src/primitives/mod.rs) 和 [accessibility](src/accessibility/mod.rs) | 事件路由、交互状态、编辑模型和无障碍语义。键盘和 UIA 共用[范围计算](src/input/range.rs) |
+| [input](src/input/mod.rs) 和 [accessibility](src/accessibility/mod.rs) | 事件路由、交互状态和无障碍语义。键盘和 UIA 共用[范围计算](src/input/range.rs) |
+| [text](src/text/mod.rs) | 文本、数字和搜索编辑模型，以及命中测试、选区和无障碍共用的 DirectWrite 几何计算 |
+| [primitives](src/primitives/mod.rs) | 为自定义控件集中导出交互状态与编辑模型，实现在 `input` 和 `text` 中 |
 | [rendering](src/rendering/mod.rs) 和 [draw](src/draw/mod.rs) | 可独立更新的控件协议、脏区、Direct2D 绘制、缓存与呈现 |
 | [style](src/style/mod.rs)、[platform](src/platform/mod.rs) 和 [testing](src/testing/mod.rs) | 局部资源、Windows 服务和无窗口宿主 |
 

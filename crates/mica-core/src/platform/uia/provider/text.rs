@@ -1,7 +1,7 @@
 //! Text ranges keep their owning control's generation. They never borrow the
 //! mutable editor, and cannot select text on a replacement control.
 use super::{Child_Impl, Node, Request, Tree, doubles, invalid, unavailable};
-use crate::primitives::text::{HitTest, grapheme_boundary, utf8_offset};
+use crate::text::edit::{HitTest, grapheme_boundary, utf8_offset};
 use std::{ops::Range, sync::Mutex};
 use unicode_segmentation::UnicodeSegmentation;
 use windows::Win32::{

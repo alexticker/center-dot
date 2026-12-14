@@ -1,8 +1,6 @@
 //! Geometry shared by editors, pointer input and UI Automation.
-use crate::{
-    draw::rect_f,
-    primitives::text::{HitTest, Policy, grapheme_boundary, utf8_offset},
-};
+use super::edit::{HitTest, Policy, grapheme_boundary, utf8_offset};
+use crate::draw::rect_f;
 use std::ops::Range;
 use windows::Win32::Graphics::{
     Direct2D::Common::D2D_RECT_F as Rect,

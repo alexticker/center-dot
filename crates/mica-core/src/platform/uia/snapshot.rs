@@ -72,7 +72,7 @@ pub struct Node {
     pub(super) scale: f32,
 }
 impl Node {
-    pub fn editor_policy(&self) -> Option<crate::primitives::text::Policy> {
+    pub fn editor_policy(&self) -> Option<crate::text::edit::Policy> {
         self.editor.as_ref().map(|e| e.policy)
     }
     pub fn automation_id(&self) -> &str {
@@ -225,11 +225,11 @@ impl Node {
         };
         self.editor.as_ref().map_or_else(
             || {
-                crate::primitives::text::Policy {
+                crate::text::edit::Policy {
                     limit: if matches!(self.kind, Kind::Search(_)) {
-                        crate::primitives::search::LIMIT
+                        crate::text::search::LIMIT
                     } else {
-                        crate::primitives::text::LIMIT
+                        crate::text::edit::LIMIT
                     },
                     multiline: false,
                     read_only: false,
