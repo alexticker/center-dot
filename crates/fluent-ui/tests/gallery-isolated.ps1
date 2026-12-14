@@ -16,9 +16,15 @@ if ($WorkerDesktop) {
         [GalleryDesktop]::AssertPrivate($WorkerDesktop, 0)
         "UIA worker PID $PID verified on non-input desktop $WorkerDesktop" | Out-File -LiteralPath $report
         if ($NativeTests) {
+            $env:FLUENT_UI_NATIVE_REPORT = $report
             $tests = [GalleryDesktop]::StartOnDesktop($WorkerDesktop, $Binary,
-                '--ignored', '--test-threads=1', 'platform::tests::', 'platform::uia::tests::native_window_', 'platform::window::native::tests::native_window_')
-            $tests.WaitForExit()
+                '--ignored', '--test-threads=1', 'platform::tests::', 'platform::uia::tests::native_window_', 'platform::window::native::tests::native_window_', 'draw::presenter::tests::native_window_')
+            $peak = 0L
+            while (!$tests.WaitForExit(80)) {
+                $tests.Refresh()
+                if (!$tests.HasExited) { $peak = [Math]::Max($peak, $tests.PeakWorkingSet64) }
+            }
+            "Native test process peak working set $peak bytes" | Out-File -LiteralPath $report -Append
             if ($tests.ExitCode) { throw "Native window tests exited with status $($tests.ExitCode)" }
             'Native window tests passed' | Out-File -LiteralPath $report -Append
             exit 0
@@ -65,7 +71,7 @@ try {
         if ([IO.Directory]::Exists($dataDir)) {
             # Gallery saves through a per-process temporary file before renaming it.
             Get-ChildItem -LiteralPath $dataDir -File | Where-Object {
-                $_.Name -match '^library(?:\.txt|\.\d+\.tmp)\z'
+                $_.Name -match '^(?:library(?:\.txt|\.\d+\.tmp)|performance-\d+\.csv)\z'
             } | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
             [IO.Directory]::Delete($dataDir)
         }

@@ -3,7 +3,7 @@ use crate::{Input, draw::*, theme::ThemePalette, tokens::CONTROL_RADIUS};
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
-        ID2D1DCRenderTarget,
+        ID2D1RenderTarget,
     },
     DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, IDWriteFactory},
 };
@@ -11,7 +11,7 @@ use windows::Win32::Graphics::{
 /// Drawing resources borrowed for a single paint pass.
 #[derive(Clone, Copy)]
 pub struct Surface<'a> {
-    pub rt: &'a ID2D1DCRenderTarget,
+    pub rt: &'a ID2D1RenderTarget,
     pub dw: &'a IDWriteFactory,
     pub pal: &'a ThemePalette,
 }
@@ -47,7 +47,7 @@ pub fn rgb(c: u32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
 }
 /// A single paint pass. Coordinates are in device-independent pixels.
 pub(crate) struct Ui<'a, A, P> {
-    pub rt: &'a ID2D1DCRenderTarget,
+    pub rt: &'a ID2D1RenderTarget,
     pub dw: &'a IDWriteFactory,
     pub pal: &'a ThemePalette,
     pub input: &'a mut Input<A, P>,

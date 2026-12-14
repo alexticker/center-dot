@@ -13,7 +13,7 @@ use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, ID2D1Bitmap,
-        ID2D1DCRenderTarget,
+        ID2D1RenderTarget,
     },
     Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
 };
@@ -22,14 +22,14 @@ use windows::Win32::Graphics::{
 pub(super) struct Banner(RefCell<Option<Plate>>);
 
 struct Plate {
-    target: ID2D1DCRenderTarget,
+    target: ID2D1RenderTarget,
     bitmap: ID2D1Bitmap,
     size: (u32, u32),
     dark: bool,
 }
 
 impl Plate {
-    fn build(rt: &ID2D1DCRenderTarget, (width, height): (u32, u32), dark: bool) -> Option<Self> {
+    fn build(rt: &ID2D1RenderTarget, (width, height): (u32, u32), dark: bool) -> Option<Self> {
         let pixels = render::generate(width as usize, height as usize, dark);
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {

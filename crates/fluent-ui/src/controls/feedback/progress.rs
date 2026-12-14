@@ -5,7 +5,7 @@ use std::{f32::consts::TAU, time::Instant};
 use windows::Win32::Graphics::Direct2D::{
     Common::{D2D_SIZE_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN},
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    ID2D1DCRenderTarget,
+    ID2D1RenderTarget,
 };
 use windows_numerics::Vector2;
 
@@ -134,7 +134,7 @@ impl Surface<'_> {
 // Use a true arc with a single solid brush. A full circle is handled separately
 // above as coincident endpoints would give an empty Direct2D arc.
 fn arc(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     (cx, cy): (f32, f32),
     radius: f32,
     width: f32,

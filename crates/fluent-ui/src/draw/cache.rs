@@ -9,13 +9,13 @@ use std::{
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F},
-        ID2D1Bitmap, ID2D1DCRenderTarget,
+        ID2D1Bitmap, ID2D1RenderTarget,
     },
     DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-        IDWriteFactory, IDWriteTextFormat,
+        DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        DWRITE_TEXT_ALIGNMENT, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
     },
 };
 use windows::Win32::Graphics::{
@@ -43,8 +43,9 @@ struct Image {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    target: usize,
-    tile: Option<D2D_RECT_F>,
+    pub(super) layers: super::layers::LayerCache,
+    pub(super) target: usize,
+    tiles: Vec<D2D_RECT_F>,
     images: VecDeque<Image>,
     pixels: usize,
     factory: usize,
@@ -63,6 +64,7 @@ pub(super) struct Cache {
 enum TextMode {
     Label,
     Wrap,
+    Editor,
     Icon,
     Ellipsis,
 }
@@ -93,13 +95,13 @@ impl Layout {
         })
     }
 }
-thread_local! {static ACTIVE:RefCell<Cache>=RefCell::default();}
+thread_local! {pub(super) static ACTIVE:RefCell<Cache>=RefCell::default();}
 impl Cache {
     pub(super) fn scope<R>(
         &mut self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &ID2D1RenderTarget,
         dw: &IDWriteFactory,
-        tile: Option<D2D_RECT_F>,
+        tiles: impl IntoIterator<Item = D2D_RECT_F>,
         paint: impl FnOnce() -> R,
     ) -> R {
         struct Restore<'a>(&'a mut Cache);
@@ -114,7 +116,8 @@ impl Cache {
             self.clear_target();
             self.target = target;
         }
-        self.tile = tile;
+        self.tiles.clear();
+        self.tiles.extend(tiles);
         if self.factory != factory {
             self.clear_text();
             self.factory = factory;
@@ -124,13 +127,13 @@ impl Cache {
         paint()
     }
     pub(super) fn clear_target(&mut self) {
+        self.layers.clear();
         self.brushes.clear();
         self.images.clear();
         self.pixels = 0;
     }
-    fn outside_tile(&self, rt: &ID2D1DCRenderTarget, r: D2D_RECT_F) -> bool {
-        let Some(tile) = self.tile else { return false };
-        if self.target != rt.as_raw() as usize {
+    fn outside_tile(&self, rt: &ID2D1RenderTarget, r: D2D_RECT_F) -> bool {
+        if self.tiles.is_empty() || self.target != rt.as_raw() as usize {
             return false;
         }
         // Include any translation added by a nested viewport. For arbitrary
@@ -141,12 +144,15 @@ impl Cache {
             && m.m22 == 1.
             && m.m12 == 0.
             && m.m21 == 0.
-            && (r.right + m.m31 < tile.left
-                || r.bottom + m.m32 < tile.top
-                || r.left + m.m31 > tile.right
-                || r.top + m.m32 > tile.bottom)
+            && self.tiles.iter().all(|tile| {
+                r.right + m.m31 < tile.left
+                    || r.bottom + m.m32 < tile.top
+                    || r.left + m.m31 > tile.right
+                    || r.top + m.m32 > tile.bottom
+            })
     }
     fn clear_text(&mut self) {
+        self.layers.clear();
         self.text_revision = self.text_revision.wrapping_add(1);
         self.layouts.clear();
         self.layout_count = 0;
@@ -225,9 +231,13 @@ impl Cache {
                     .ok()?;
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT(style.align))
                     .ok()?;
-                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
-                    .ok()?;
-                f.SetWordWrapping(if style.mode == TextMode::Wrap {
+                f.SetParagraphAlignment(if style.mode == TextMode::Editor {
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                } else {
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+                })
+                .ok()?;
+                f.SetWordWrapping(if matches!(style.mode, TextMode::Wrap | TextMode::Editor) {
                     DWRITE_WORD_WRAPPING_WRAP
                 } else {
                     DWRITE_WORD_WRAPPING_NO_WRAP
@@ -283,13 +293,14 @@ impl D2dCanvas {
     pub fn clear_resources(&mut self) {
         self.cache.clear_text();
         self.cache.clear_target();
+        self.presenter.detach();
     }
 }
 
 /// Input slices can be mutated or recycled between calls, even at the same
 /// address. Compare the bounded snapshot before reusing a native bitmap.
 pub(super) fn image(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dst: D2D_RECT_F,
     width: i32,
     pixels: &[u32],
@@ -331,7 +342,7 @@ pub(super) fn image(
 
 /// All shared brushes are immutable. Callers must never mutate color or transform.
 pub(crate) fn brush(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     color: D2D1_COLOR_F,
 ) -> windows_core::Result<ID2D1SolidColorBrush> {
     ACTIVE.with_borrow_mut(|c| {
@@ -359,6 +370,22 @@ pub(crate) fn brush(
 }
 
 /// Hit tests and editing must use the same locale and glyph shaping as paint.
+pub(crate) fn multiline_layout(
+    dw: &IDWriteFactory,
+    text: &str,
+    width: f32,
+) -> Option<IDWriteTextLayout> {
+    let style = Style {
+        size: crate::tokens::BODY.to_bits(),
+        weight: super::WEIGHT_NORMAL.0,
+        align: ALIGN_LEFT.0,
+        mode: TextMode::Editor,
+    };
+    ACTIVE
+        .with_borrow_mut(|c| c.layout(dw, text, style, width, 1_000_000.))
+        .map(|layout| layout.native.clone())
+}
+
 pub(crate) fn edit_layout(
     dw: &IDWriteFactory,
     text: &str,
@@ -452,7 +479,7 @@ pub fn measure_wrapped_text(
 
 /// Draw a wrapping paragraph, clipped to the allocated rectangle.
 pub fn draw_wrapped_text(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dw: &IDWriteFactory,
     text: &str,
     r: D2D_RECT_F,
@@ -465,7 +492,7 @@ pub fn draw_wrapped_text(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dw: &IDWriteFactory,
     text: &str,
     r: D2D_RECT_F,
@@ -490,7 +517,7 @@ pub(super) fn paint(
 
 /// Draw a leading-aligned label with a native DirectWrite ellipsis on overflow.
 pub fn draw_ellipsized_text(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dw: &IDWriteFactory,
     text: &str,
     r: D2D_RECT_F,
@@ -508,7 +535,7 @@ pub fn draw_ellipsized_text(
 }
 
 fn paint_layout(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dw: &IDWriteFactory,
     text: &str,
     r: D2D_RECT_F,

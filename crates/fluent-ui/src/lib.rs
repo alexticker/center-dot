@@ -55,6 +55,8 @@ pub mod accessibility;
 mod controls;
 pub mod core;
 mod damage;
+mod diagnostics;
+pub use diagnostics::FrameStats;
 pub mod element;
 pub use element::{Element, ViewContext};
 pub mod draw;

@@ -6,7 +6,7 @@ use crate::{
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
-        ID2D1DCRenderTarget,
+        ID2D1RenderTarget,
     },
     DirectWrite::{DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, IDWriteFactory},
 };
@@ -20,13 +20,13 @@ fn inset(r: D2D_RECT_F, p: f32) -> D2D_RECT_F {
     }
 }
 
-fn border(rt: &ID2D1DCRenderTarget, r: D2D_RECT_F, radius: f32, color: Color) {
+fn border(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, color: Color) {
     // Direct2D straddles the given path. Keep strokes inside the allocated bounds.
     stroke_rounded_rect(rt, inset(r, 0.5), radius - 0.5, CONTROL_BORDER, color);
 }
 
 /// A two-tone ring stays visible over both the surface and the accent fill.
-pub fn draw_focus_ring(rt: &ID2D1DCRenderTarget, r: D2D_RECT_F, radius: f32, pal: &ThemePalette) {
+pub fn draw_focus_ring(rt: &ID2D1RenderTarget, r: D2D_RECT_F, radius: f32, pal: &ThemePalette) {
     stroke_rounded_rect(rt, inset(r, -0.5), radius + 0.5, 1., pal.focus_inner);
     stroke_rounded_rect(rt, inset(r, -2.), radius + 2., 2., pal.focus_outer);
 }
@@ -34,7 +34,7 @@ pub fn draw_focus_ring(rt: &ID2D1DCRenderTarget, r: D2D_RECT_F, radius: f32, pal
 /// WinUI CardBackgroundFillColorDefault and CardStrokeColorDefault at rest.
 /// Use ControlFillColorSecondary and ControlFillColorTertiary for feedback.
 pub fn draw_fluent_card(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     rect: D2D_RECT_F,
     hover_t: f32,
     pressed: bool,
@@ -138,7 +138,7 @@ fn button_style(
 }
 
 fn paint_button(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dwrite: &IDWriteFactory,
     r: D2D_RECT_F,
     label: &str,
@@ -178,7 +178,7 @@ fn paint_button(
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_fluent_button(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dwrite: &IDWriteFactory,
     rect: D2D_RECT_F,
     label: &str,
@@ -198,7 +198,7 @@ pub fn draw_fluent_button(
 }
 
 pub fn draw_fluent_disabled_button(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dwrite: &IDWriteFactory,
     rect: D2D_RECT_F,
     label: &str,
@@ -227,7 +227,7 @@ fn slider_inner_radius(hover: f32, press: f32) -> f32 {
 /// The supplied track describes the thumb's travel. The rail extends to
 /// either edge of the 18 DIP thumb bounds, including at the endpoints.
 pub fn draw_fluent_slider(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     track_rect: D2D_RECT_F,
     fraction: f32,
     hovered: f32,
@@ -295,7 +295,7 @@ fn knob_bounds(track: D2D_RECT_F, pos: f32, hover: f32, press: f32) -> D2D_RECT_
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_fluent_toggle_animated(
-    rt: &ID2D1DCRenderTarget,
+    rt: &ID2D1RenderTarget,
     dwrite: &IDWriteFactory,
     toggle_rect: D2D_RECT_F,
     state_label: &str,
