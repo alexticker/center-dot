@@ -344,8 +344,8 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
             fill_rounded_rect(rt, b, 10., accent);
             ui.centered("3", b, 12., p.accent_text);
         }
-        ProgressBar => ui.paint_progress_bar(center(142., 4.), Progress::Percent(68), false),
-        ProgressRing => ui.paint_progress_ring(center(38., 38.), Progress::Percent(72), false),
+        ProgressBar => ui.paint_progress_bar(center(142., 4.), Progress::Percent(68), None),
+        ProgressRing => ui.paint_progress_ring(center(38., 38.), Progress::Percent(72), None),
         HyperlinkButton => ui.centered("Learn more", center(130., 30.), 14., accent),
         Chip => {
             fill_rounded_rect(rt, center(99., 30.), 15., paper);

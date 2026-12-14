@@ -1,139 +1,109 @@
-use super::Binding;
-use crate::{Element, number::Slider, widget};
-use std::borrow::Cow;
-/// Accepts a borrowed or owned label, or a keyed [binding](super::bind)
-/// that returns a new label when its signals change.
-pub fn button<L>(label: L) -> ButtonBuilder<L> {
+use crate::{Element, widget};
+use mica_core::reactive::{IntoProp, Prop};
+use std::rc::Rc;
+
+/// Subtree defaults supplied by [mica_core::Element::provide]. An explicit
+/// builder option always has the last word.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ButtonStyle {
+    pub accent: bool,
+}
+
+/// Each property accepts a literal, signal, memo, derived closure or keyed
+/// binding. Multiple live properties share one control and input identity.
+pub fn button(label: impl IntoProp<Rc<str>>) -> ButtonBuilder {
     ButtonBuilder {
-        label,
-        accent: false,
-        disabled: false,
-        name: None,
+        label: label.into_prop(),
+        accent: Prop::value(
+            mica_core::Context::get::<ButtonStyle>().is_some_and(|style| style.accent),
+        ),
+        enabled: Prop::value(true),
+        name: Prop::value(None),
     }
 }
 
 #[must_use = "attach an action with on_click"]
-pub struct ButtonBuilder<L> {
-    label: L,
-    accent: bool,
-    disabled: bool,
-    name: Option<String>,
+pub struct ButtonBuilder {
+    label: Prop<Rc<str>>,
+    accent: Prop<bool>,
+    enabled: Prop<bool>,
+    name: Prop<Option<Rc<str>>>,
 }
 
-impl<L> ButtonBuilder<L> {
+impl ButtonBuilder {
     pub fn accent(self) -> Self {
         self.accent_if(true)
     }
 
-    pub fn accent_if(mut self, accent: bool) -> Self {
-        self.accent = accent;
+    pub fn accent_if(mut self, accent: impl IntoProp<bool>) -> Self {
+        self.accent = accent.into_prop();
         self
     }
+
     /// Override the accessible name, e.g. when an icon is the visual label.
-    pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
+    pub fn name(mut self, name: impl IntoProp<Rc<str>>) -> Self {
+        self.name = name.into_prop().map(Some);
         self
     }
 
-    pub fn disabled(mut self) -> Self {
-        self.disabled = true;
+    pub fn disabled(self) -> Self {
+        self.enabled(false)
+    }
+
+    pub fn disabled_if(mut self, disabled: impl IntoProp<bool>) -> Self {
+        self.enabled = disabled.into_prop().map(|disabled| !disabled);
         self
     }
-}
 
-impl<'a, L: Into<Cow<'a, str>>> ButtonBuilder<L> {
-    pub fn on_click<A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-        self,
-        action: A,
-    ) -> Element<'a, A, P> {
-        widget::action_button(
-            action,
-            self.label.into(),
-            self.name,
-            self.accent,
-            !self.disabled,
-        )
+    pub fn enabled(mut self, enabled: impl IntoProp<bool>) -> Self {
+        self.enabled = enabled.into_prop();
+        self
     }
-}
 
-impl<F: FnMut() -> String + 'static> ButtonBuilder<Binding<F>> {
     pub fn on_click<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
         self,
         action: A,
     ) -> Element<'a, A, P> {
-        widget::bound_button(
-            self.label.key,
-            action,
-            self.name,
-            self.accent,
-            !self.disabled,
-            self.label.read,
-        )
+        widget::action_button(action, self.label, self.name, self.accent, self.enabled)
     }
 }
 
 /// A slider reports an integer value through the application's change event.
-pub fn slider<'a>() -> SliderBuilder<'a, i32> {
+pub fn slider() -> SliderBuilder {
     SliderBuilder {
-        name: "Slider",
-        bounds: (0, 100),
-        value: 0,
+        name: "Slider".into_prop(),
+        bounds: Prop::value((0, 100)),
+        value: Prop::value(0),
     }
 }
 
 #[must_use = "attach an action with on_change"]
-pub struct SliderBuilder<'a, V> {
-    name: &'a str,
-    bounds: (i32, i32),
-    value: V,
+pub struct SliderBuilder {
+    name: Prop<Rc<str>>,
+    bounds: Prop<(i32, i32)>,
+    value: Prop<i32>,
 }
 
-impl<'a, V> SliderBuilder<'a, V> {
-    pub fn name(mut self, name: &'a str) -> Self {
-        self.name = name;
+impl SliderBuilder {
+    pub fn name(mut self, name: impl IntoProp<Rc<str>>) -> Self {
+        self.name = name.into_prop();
         self
     }
 
-    pub fn range(mut self, min: i32, max: i32) -> Self {
-        self.bounds = (min, max.max(min));
+    pub fn range(mut self, min: impl IntoProp<i32>, max: impl IntoProp<i32>) -> Self {
+        self.bounds = min.into_prop().zip(max.into_prop());
         self
     }
 
-    /// Supply the current value or a keyed [binding](super::bind).
-    pub fn value<T>(self, value: T) -> SliderBuilder<'a, T> {
-        SliderBuilder {
-            name: self.name,
-            bounds: self.bounds,
-            value,
-        }
+    pub fn value(mut self, value: impl IntoProp<i32>) -> Self {
+        self.value = value.into_prop();
+        self
     }
-}
 
-impl<'a> SliderBuilder<'a, i32> {
-    pub fn on_change<A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    pub fn on_change<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
         self,
         action: A,
     ) -> Element<'a, A, P> {
-        widget::slider(Slider {
-            name: self.name,
-            action,
-            value: self.value.clamp(self.bounds.0, self.bounds.1),
-            bounds: self.bounds,
-        })
-    }
-}
-
-impl<'a, F: FnMut() -> i32 + 'static> SliderBuilder<'a, Binding<F>> {
-    pub fn on_change<A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-        self,
-        action: A,
-    ) -> Element<'a, A, P> {
-        widget::slider_value(
-            self.value.key,
-            action,
-            self.name,
-            self.bounds,
-            self.value.read,
-        )
+        widget::slider_control(action, self.name, self.bounds, self.value)
     }
 }

@@ -3,18 +3,16 @@ use crate::{
     Element, ToggleLabels,
     controls::toggle::{SwitchTarget, switch as compact_switch},
     draw::{WEIGHT_NORMAL, label_width},
-    input::{Drag, ToggleState},
+    input::ToggleState,
     layout::Size,
     paint::{SelectionPaint, TogglePaint},
     style::control_height,
     tokens::{BODY, TOGGLE_LABEL_GAP, TOGGLE_WIDTH},
 };
-use crate::{
-    Key, Surface,
-    element::Rect,
-    layout::Constraints,
-    rendering::{Interaction, Retained},
-    uia::Kind,
+use crate::{Key, Surface, element::Rect, layout::Constraints};
+use mica_core::{
+    primitives::{Control, Radio, Skin, Styled, Toggle},
+    reactive::{IntoProp, Prop, bind},
 };
 use std::rc::Rc;
 /// Anchor a compact switch to the trailing edge of an overlay. Its
@@ -35,60 +33,57 @@ pub fn toggle_button<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 }
 
 #[derive(Clone, PartialEq)]
-struct Switch<const ROW: bool> {
-    name: Rc<str>,
-    checked: bool,
+struct SwitchSkin<const ROW: bool> {
     label: &'static str,
 }
-impl<const ROW: bool> Retained for Switch<ROW> {
-    type Visual = ToggleState;
+impl<const ROW: bool> Skin<Toggle> for SwitchSkin<ROW> {
     const MIN_SIZE: Size = crate::controls::toggle::TRACK_SIZE;
 
-    fn measure(&self, _: Constraints) -> Size {
+    fn measure(&self, toggle: &Toggle, _: Constraints) -> Size {
         if !ROW {
             return Size::new(crate::style::toggle_width(), control_height());
         }
-        let width = label_width(&self.name, BODY, WEIGHT_NORMAL)
+        let width = label_width(&toggle.name, BODY, WEIGHT_NORMAL)
             + TOGGLE_WIDTH
             + 2. * TOGGLE_LABEL_GAP
             + crate::style::toggle_label_width()
             + 4.;
         Size::new(width, control_height())
     }
-    fn same_layout(&self, previous: &Self, _: Constraints) -> bool {
-        self.name == previous.name
+    fn same_layout(
+        &self,
+        toggle: &Toggle,
+        previous: &Styled<Toggle, Self>,
+        _: Constraints,
+    ) -> bool {
+        !ROW || toggle.name == previous.control.name
     }
-    fn interaction(&self) -> Option<Drag> {
-        Some(Drag::Click)
-    }
-    fn describe(&self) -> (String, Kind) {
-        (self.name.to_string(), Kind::Toggle(self.checked))
-    }
-    fn project(&self, state: &mut dyn Interaction) -> Self::Visual {
-        state.toggle(self.checked)
-    }
-    fn paint(&self, state: &ToggleState, surface: Surface<'_>, area: Rect) {
+    fn paint(&self, toggle: &Toggle, state: &ToggleState, surface: Surface<'_>, area: Rect) {
         if ROW {
-            surface.paint_toggle_row(area, &self.name, self.label, *state);
+            surface.paint_toggle_row(area, &toggle.name, self.label, *state);
         } else {
             crate::controls::toggle::paint_switch(surface, area, self.label, *state);
         }
     }
 }
 
-pub(crate) fn switch<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+pub(crate) fn switch<'a, const ROW: bool, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     action: A,
-    name: &str,
+    name: Prop<Rc<str>>,
     labels: ToggleLabels<'static>,
-    checked: bool,
+    checked: Prop<bool>,
 ) -> Element<'a, A, P> {
-    Element::retained(
+    Element::property(
         action,
-        Switch::<false> {
-            name: name.into(),
-            checked,
-            label: if checked { labels.on } else { labels.off },
-        },
+        name.zip(checked).map(move |(name, checked)| {
+            Toggle {
+                name,
+                checked: Some(checked),
+            }
+            .styled(SwitchSkin::<ROW> {
+                label: if checked { labels.on } else { labels.off },
+            })
+        }),
     )
 }
 
@@ -96,78 +91,17 @@ pub(crate) fn switch<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 pub fn toggle_value<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     key: impl Into<Key>,
     action: A,
-    name: impl Into<String>,
+    name: impl IntoProp<Rc<str>>,
     labels: ToggleLabels<'static>,
     read: impl FnMut() -> bool + 'static,
 ) -> Element<'a, A, P> {
-    switch_value::<true, _, _>(key, action, name, labels, read)
+    switch::<true, _, _>(action, name.into_prop(), labels, bind(key, read))
 }
 
-pub(crate) fn switch_value<
-    'a,
-    const ROW: bool,
-    A: Copy + PartialEq + 'a,
-    P: Copy + PartialEq + 'a,
->(
-    key: impl Into<Key>,
-    action: A,
-    name: impl Into<String>,
-    labels: ToggleLabels<'static>,
-    mut read: impl FnMut() -> bool + 'static,
-) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into().into();
-    Element::bound(key, action, move || {
-        let checked = read();
-        Switch::<ROW> {
-            name: name.clone(),
-            checked,
-            label: if checked { labels.on } else { labels.off },
-        }
-    })
-}
-
-#[derive(Clone, PartialEq)]
-struct Choice<const RADIO: bool> {
-    name: Rc<str>,
-    value: Option<bool>,
-}
-impl<const RADIO: bool> Retained for Choice<RADIO> {
-    type Visual = ToggleState;
-    const MIN_SIZE: Size = Size {
-        width: 20.,
-        height: 20.,
-    };
-    fn measure(&self, _: Constraints) -> Size {
-        choice_size(&self.name)
-    }
-    fn same_layout(&self, previous: &Self, _: Constraints) -> bool {
-        self.name == previous.name
-    }
-    fn interaction(&self) -> Option<Drag> {
-        Some(Drag::Click)
-    }
-    fn describe(&self) -> (String, Kind) {
-        (
-            self.name.to_string(),
-            if RADIO {
-                Kind::Choice(self.value == Some(true))
-            } else {
-                self.value.map_or(Kind::Mixed, Kind::Toggle)
-            },
-        )
-    }
-    fn project(&self, state: &mut dyn Interaction) -> Self::Visual {
-        state.toggle(self.value.unwrap_or(true))
-    }
-    fn paint(&self, state: &ToggleState, surface: Surface<'_>, area: Rect) {
-        if RADIO {
-            surface.paint_radio(area, &self.name, *state)
-        } else {
-            surface.paint_checkbox(area, &self.name, self.value, *state)
-        }
-    }
-}
-
+const CHOICE_MIN: Size = Size {
+    width: 20.,
+    height: 20.,
+};
 fn choice_size(name: &str) -> Size {
     Size::new(
         label_width(name, BODY, WEIGHT_NORMAL) + 32.,
@@ -175,56 +109,68 @@ fn choice_size(name: &str) -> Size {
     )
 }
 
+#[derive(Clone, PartialEq)]
+struct ChoiceSkin;
+
+impl Skin<Toggle> for ChoiceSkin {
+    const MIN_SIZE: Size = CHOICE_MIN;
+    fn measure(&self, toggle: &Toggle, _: Constraints) -> Size {
+        choice_size(&toggle.name)
+    }
+    fn same_layout(
+        &self,
+        toggle: &Toggle,
+        previous: &Styled<Toggle, Self>,
+        _: Constraints,
+    ) -> bool {
+        toggle.name == previous.control.name
+    }
+    fn paint(&self, toggle: &Toggle, state: &ToggleState, surface: Surface<'_>, area: Rect) {
+        surface.paint_checkbox(area, &toggle.name, toggle.checked, *state)
+    }
+}
+impl Skin<Radio> for ChoiceSkin {
+    const MIN_SIZE: Size = CHOICE_MIN;
+    fn measure(&self, radio: &Radio, _: Constraints) -> Size {
+        choice_size(&radio.name)
+    }
+    fn same_layout(&self, radio: &Radio, previous: &Styled<Radio, Self>, _: Constraints) -> bool {
+        radio.name == previous.control.name
+    }
+    fn paint(&self, radio: &Radio, state: &ToggleState, surface: Surface<'_>, area: Rect) {
+        surface.paint_radio(area, &radio.name, *state)
+    }
+}
+
 pub fn checkbox<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    name: &str,
+    name: impl IntoProp<Rc<str>>,
     action: A,
-    state: impl Into<Option<bool>>,
+    state: impl IntoProp<Option<bool>>,
 ) -> Element<'a, A, P> {
-    Element::retained(
+    let props = name.into_prop().zip(state.into_prop());
+    Element::property(
         action,
-        Choice::<false> {
-            name: name.into(),
-            value: state.into(),
-        },
+        props.map(|(name, checked)| Toggle { name, checked }.styled(ChoiceSkin)),
     )
 }
 
 pub fn radio<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    name: &str,
+    name: impl IntoProp<Rc<str>>,
     action: A,
-    selected: bool,
+    selected: impl IntoProp<bool>,
 ) -> Element<'a, A, P> {
-    Element::retained(
+    let props = name.into_prop().zip(selected.into_prop());
+    Element::property(
         action,
-        Choice::<true> {
-            name: name.into(),
-            value: Some(selected),
-        },
+        props.map(|(name, selected)| Radio { name, selected }.styled(ChoiceSkin)),
     )
-}
-
-pub(crate) fn radio_value<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    key: Key,
-    name: &str,
-    action: A,
-    mut read: impl FnMut() -> bool + 'static,
-) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into();
-    Element::bound(key, action, move || Choice::<true> {
-        name: name.clone(),
-        value: Some(read()),
-    })
 }
 
 pub fn check_state<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     key: impl Into<Key>,
     action: A,
-    name: impl Into<String>,
-    mut read: impl FnMut() -> Option<bool> + 'static,
+    name: impl IntoProp<Rc<str>>,
+    read: impl FnMut() -> Option<bool> + 'static,
 ) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into().into();
-    Element::bound(key, action, move || Choice::<false> {
-        name: name.clone(),
-        value: read(),
-    })
+    checkbox(name, action, bind(key, read))
 }

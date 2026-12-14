@@ -44,7 +44,7 @@ pub mod prelude {
         },
         layout::{Align, Justify, Track, taffy},
         reactive::{
-            Cancellation, IntoProp, Prop, Resource, ResourceState, Runtime, Signal, Task,
+            Cancellation, IntoProp, Prop, Resource, ResourceState, Runtime, Signal, Task, bind,
         },
     };
 }

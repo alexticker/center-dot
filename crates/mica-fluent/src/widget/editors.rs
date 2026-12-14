@@ -12,16 +12,11 @@ use crate::{
     text::TextEdit,
     tokens::BODY,
 };
-use crate::{
-    Key, Surface,
-    element::Rect,
-    layout::Constraints,
-    rendering::{Interaction, Retained},
-    uia::Kind,
-};
-use crate::{
-    input::{Drag, SliderState},
-    paint::FluentPaint,
+use crate::{Key, Surface, element::Rect, layout::Constraints};
+use crate::{input::SliderState, paint::FluentPaint};
+use mica_core::{
+    primitives::{Control, Skin, Slider, Styled},
+    reactive::{IntoProp, Prop, bind},
 };
 use std::rc::Rc;
 
@@ -85,70 +80,57 @@ pub fn combo_box<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 }
 
 #[derive(Clone, PartialEq)]
-struct Slider {
-    name: Rc<str>,
-    range: (i32, i32),
-    value: i32,
-}
-impl Slider {
-    fn new(name: Rc<str>, (min, max): (i32, i32), value: i32) -> Self {
-        let max = max.max(min);
-        Self {
-            name,
-            range: (min, max),
-            value: value.clamp(min, max),
-        }
+struct SliderSkin;
+
+impl Skin<Slider> for SliderSkin {
+    fn measure(&self, _: &Slider, _: Constraints) -> Size {
+        Size::new(120., control_height())
     }
+    fn same_layout(&self, _: &Slider, _: &Styled<Slider, Self>, _: Constraints) -> bool {
+        true
+    }
+    fn paint(&self, _: &Slider, state: &SliderState, surface: Surface<'_>, area: Rect) {
+        surface.paint_slider_area(area, *state);
+    }
+}
+
+pub(crate) fn slider_control<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    action: A,
+    name: Prop<Rc<str>>,
+    range: Prop<(i32, i32)>,
+    value: Prop<i32>,
+) -> Element<'a, A, P> {
+    let props = name.zip(range).zip(value);
+    Element::property(
+        action,
+        props.map(|((name, range), value)| {
+            Slider::new(name, range, value, crate::tokens::SLIDER_GEOMETRY).styled(SliderSkin)
+        }),
+    )
 }
 
 pub fn slider<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     field: crate::number::Slider<'_, A>,
 ) -> Element<'a, A, P> {
-    Element::retained(
+    slider_control(
         field.action,
-        Slider::new(field.name.into(), field.bounds, field.value),
+        field.name.into_prop(),
+        Prop::value(field.bounds),
+        Prop::value(field.value),
     )
-}
-
-impl Retained for Slider {
-    type Visual = SliderState;
-    fn measure(&self, _: Constraints) -> Size {
-        Size::new(120., control_height())
-    }
-    fn same_layout(&self, _: &Self, _: Constraints) -> bool {
-        true
-    }
-    fn interaction(&self) -> Option<Drag> {
-        Some(Drag::Slider(
-            self.range.0,
-            self.range.1,
-            self.value,
-            crate::tokens::SLIDER_GEOMETRY,
-        ))
-    }
-    fn describe(&self) -> (String, Kind) {
-        (
-            self.name.to_string(),
-            Kind::Slider(self.range.0, self.range.1, self.value),
-        )
-    }
-    fn project(&self, state: &mut dyn Interaction) -> Self::Visual {
-        state.slider(self.value, self.range)
-    }
-    fn paint(&self, state: &SliderState, surface: Surface<'_>, area: Rect) {
-        surface.paint_slider_area(area, *state);
-    }
 }
 
 pub fn slider_value<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     key: impl Into<Key>,
     action: A,
-    name: impl Into<String>,
+    name: impl IntoProp<Rc<str>>,
     range: (i32, i32),
-    mut read: impl FnMut() -> i32 + 'static,
+    read: impl FnMut() -> i32 + 'static,
 ) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into().into();
-    Element::bound(key, action, move || {
-        Slider::new(name.clone(), range, read())
-    })
+    slider_control(
+        action,
+        name.into_prop(),
+        Prop::value(range),
+        bind(key, read),
+    )
 }

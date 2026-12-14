@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    controls::buttons::ButtonsControls, controls::feedback::FeedbackControls,
-    controls::feedback::progress::ProgressControls,
-};
+use crate::{controls::buttons::ButtonsControls, controls::feedback::FeedbackControls};
 use crate::{
     feedback::{Badge, InfoBar, Progress, Severity},
     rgb,
@@ -75,16 +72,13 @@ fn reduced_motion_keeps_busy_progress_static_and_exposes_no_false_percent() {
     let pal = crate::theme::standard(false, rgb(0x306090));
     let frame = paint_with(&mut input, &pal, |ui| {
         let busy = Progress::Busy(Instant::now());
-        ui.progress_bar(rect_f(0., 0., 200., 20.), "Loading", 1, busy);
-        ui.progress_ring(rect_f(0., 30., 40., 40.), "Waiting", 2, busy);
-        ui.progress_bar(rect_f(0., 80., 200., 20.), "Read", 3, Progress::Percent(25));
+        crate::widget::progress_bar("Loading", 1, busy).present(ui, rect_f(0., 0., 200., 20.));
+        crate::widget::progress_ring("Waiting", 2, busy).present(ui, rect_f(0., 30., 40., 40.));
+        crate::widget::progress_bar("Read", 3, Progress::Percent(25))
+            .present(ui, rect_f(0., 80., 200., 20.));
         for (i, p) in [0, 25, 75, 255].into_iter().enumerate() {
-            ui.progress_ring(
-                rect_f(50. * i as f32, 120., 40., 40.),
-                "Ring",
-                4 + i,
-                Progress::Percent(p),
-            );
+            crate::widget::progress_ring("Ring", 4 + i, Progress::Percent(p))
+                .present(ui, rect_f(50. * i as f32, 120., 40., 40.));
         }
     });
     let accent = 0x306090;

@@ -9,12 +9,14 @@ use crate::{
     },
     draw::{WEIGHT_NORMAL, label_width, rect_f},
     element::Rect,
-    input::{ButtonState, Drag},
+    input::ButtonState,
     layout::{Constraints, Size},
-    rendering::{Interaction, Retained},
     style::control_height,
     tokens::BODY,
-    uia::Kind,
+};
+use mica_core::{
+    primitives::{Control, ListRow, Skin, Styled},
+    reactive::IntoProp,
 };
 use std::{borrow::Cow, rc::Rc};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Color;
@@ -30,68 +32,45 @@ fn tree_width<A>(row: &TreeItem<'_, A>) -> f32 {
     row_width(row.name) + 16. * row.depth as f32 + 32.
 }
 #[derive(Clone, PartialEq)]
-struct ListRow {
-    name: Rc<str>,
-    selected: bool,
-}
-impl Retained for ListRow {
-    type Visual = ButtonState;
-    fn measure(&self, limits: Constraints) -> Size {
+struct RowSkin;
+impl Skin<ListRow> for RowSkin {
+    fn measure(&self, row: &ListRow, limits: Constraints) -> Size {
         let width = if limits.min_size().width == limits.max_size().width {
             limits.min_size().width
         } else {
-            row_width(&self.name)
+            row_width(&row.name)
         };
         Size::new(width, row_height())
     }
-    fn same_layout(&self, previous: &Self, limits: Constraints) -> bool {
-        limits.min_size().width == limits.max_size().width || self.name == previous.name
+    fn same_layout(
+        &self,
+        row: &ListRow,
+        previous: &Styled<ListRow, Self>,
+        limits: Constraints,
+    ) -> bool {
+        limits.min_size().width == limits.max_size().width || row.name == previous.control.name
     }
-    fn interaction(&self) -> Option<Drag> {
-        Some(Drag::Click)
-    }
-    fn describe(&self) -> (String, Kind) {
-        (self.name.to_string(), Kind::ListItem(self.selected))
-    }
-    fn project(&self, state: &mut dyn Interaction) -> Self::Visual {
-        state.button()
-    }
-    fn paint(&self, state: &ButtonState, surface: Surface<'_>, area: Rect) {
+    fn paint(&self, row: &ListRow, state: &ButtonState, surface: Surface<'_>, area: Rect) {
         crate::collections::list::paint_row(
             surface,
             area,
-            &self.name,
-            self.selected,
+            &row.name,
+            row.selected,
             state.hover,
             state.pressed,
         )
     }
 }
-pub(crate) fn list_row_value<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    key: Key,
-    name: Label<'a>,
-    id: A,
-    mut read: impl FnMut() -> bool + 'static,
-) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into();
-    Element::bound(key, id, move || ListRow {
-        name: name.clone(),
-        selected: read(),
-    })
-}
 
 pub fn list_row<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    name: impl Into<Label<'a>>,
+    name: impl IntoProp<Rc<str>>,
     id: A,
-    selected: bool,
+    selected: impl IntoProp<bool>,
 ) -> Element<'a, A, P> {
-    let name: Label<'a> = name.into();
-    Element::retained(
+    let props = name.into_prop().zip(selected.into_prop());
+    Element::property(
         id,
-        ListRow {
-            name: name.into(),
-            selected,
-        },
+        props.map(|(name, selected)| ListRow { name, selected }.styled(RowSkin)),
     )
 }
 pub fn grid_tile<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(

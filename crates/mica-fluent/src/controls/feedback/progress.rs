@@ -1,4 +1,4 @@
-use crate::{Surface, WidgetContext, draw::*, uia::Kind};
+use crate::{Surface, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
 use std::{f32::consts::TAU, time::Instant};
@@ -26,73 +26,28 @@ impl Progress {
         }
     }
 
-    fn amount(self, animated: bool) -> (f32, f32) {
-        match self {
-            Self::Percent(n) => (0., n.min(100) as f32 / 100.),
-            Self::Busy(t) if animated => {
-                let elapsed = t.elapsed().as_secs_f32();
+    fn amount(self, clock: Option<Instant>) -> (f32, f32) {
+        match (self, clock) {
+            (Self::Percent(n), _) => (0., n.min(100) as f32 / 100.),
+            (Self::Busy(t), Some(now)) => {
+                let elapsed = now.saturating_duration_since(t).as_secs_f32();
                 let sweep = 0.36 - 0.24 * (elapsed * TAU / 1.8).cos();
                 ((elapsed / 1.5).fract(), sweep)
             }
-            Self::Busy(_) => (0.25, 0.5),
-        }
-    }
-}
-
-pub(crate) trait ProgressControls<A, P>: Sized {
-    fn visible_progress(
-        &mut self,
-        r: Rect,
-        label: &str,
-        id: A,
-        progress: Progress,
-    ) -> Option<Progress>;
-    fn progress_bar(&mut self, r: Rect, label: &str, id: A, progress: Progress);
-    fn progress_ring(&mut self, r: Rect, label: &str, id: A, progress: Progress);
-}
-impl<A: Copy + PartialEq, P: Copy + PartialEq> ProgressControls<A, P> for WidgetContext<'_, A, P> {
-    // A scrolled-out animation retains its UIA role without requesting frames.
-    fn visible_progress(
-        &mut self,
-        r: Rect,
-        label: &str,
-        id: A,
-        progress: Progress,
-    ) -> Option<Progress> {
-        self.input
-            .passive(r, id, || (label.to_owned(), progress.kind()));
-        if matches!(progress, Progress::Busy(_)) {
-            let bounds = rect_f(0., 0., self.width, self.height);
-            self.input.visible_bounds(r, bounds)?;
-            self.input.animate_region(r);
-        }
-        self.input.needs_paint(r).then_some(progress)
-    }
-
-    fn progress_bar(&mut self, r: Rect, label: &str, id: A, progress: Progress) {
-        if let Some(progress) = self.visible_progress(r, label, id, progress) {
-            self.surface()
-                .paint_progress_bar(r, progress, self.input.motion.enabled);
-        }
-    }
-
-    fn progress_ring(&mut self, r: Rect, label: &str, id: A, progress: Progress) {
-        if let Some(progress) = self.visible_progress(r, label, id, progress) {
-            self.surface()
-                .paint_progress_ring(r, progress, self.input.motion.enabled);
+            (Self::Busy(_), None) => (0.25, 0.5),
         }
     }
 }
 
 pub trait ProgressPaint {
-    fn paint_progress_bar(&self, r: Rect, progress: Progress, animated: bool);
-    fn paint_progress_ring(&self, r: Rect, progress: Progress, animated: bool);
+    fn paint_progress_bar(&self, r: Rect, progress: Progress, clock: Option<Instant>);
+    fn paint_progress_ring(&self, r: Rect, progress: Progress, clock: Option<Instant>);
 }
 impl ProgressPaint for Surface<'_> {
     /// Draw progress without registering a node or scheduling another frame.
-    /// The host supplies its animation preference and handles invalidation.
-    fn paint_progress_bar(&self, r: Rect, progress: Progress, animated: bool) {
-        let (start, amount) = progress.amount(animated);
+    /// The host supplies its frame timestamp, or None for a resting visual.
+    fn paint_progress_bar(&self, r: Rect, progress: Progress, clock: Option<Instant>) {
+        let (start, amount) = progress.amount(clock);
         let busy = matches!(progress, Progress::Busy(_));
         let width = (r.right - r.left).max(0.);
         let mid = (r.top + r.bottom) * 0.5;
@@ -102,7 +57,7 @@ impl ProgressPaint for Surface<'_> {
             self.pal.control_strong_border,
         );
         // The comet enters and exits fully outside the track before it repeats.
-        let x = if busy && animated {
+        let x = if busy && clock.is_some() {
             start * (1. + amount) - amount
         } else {
             start
@@ -120,8 +75,8 @@ impl ProgressPaint for Surface<'_> {
     }
 
     /// Draw a determinate or busy ring centered within the supplied bounds.
-    fn paint_progress_ring(&self, r: Rect, progress: Progress, animated: bool) {
-        let (start, amount) = progress.amount(animated);
+    fn paint_progress_ring(&self, r: Rect, progress: Progress, clock: Option<Instant>) {
+        let (start, amount) = progress.amount(clock);
         let d = (r.right - r.left).min(r.bottom - r.top);
         if d < 4. {
             return;
@@ -200,78 +155,80 @@ fn arc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn busy_progress_only_animates_inside_the_viewport() -> windows_core::Result<()> {
-        let canvas = D2dCanvas::new()?;
-        let mut input = crate::WindowRuntime::<u8>::default();
-        input.begin_pass(true);
-        input.motion.enabled = true;
-        let pal = crate::theme::current_palette(false);
-        crate::Frame::new(
-            crate::Surface {
-                rt: &canvas.rt,
-                dw: &canvas.dwrite,
-                pal: &pal,
-            },
-            &mut input,
-            200.,
-            120.,
-            1.,
-        )
-        .show(
-            0.,
-            |_| false,
-            |_| {
-                crate::Element::control(
-                    (),
-                    |_, _| Default::default(),
-                    move |_, ui, _| {
-                        let busy = Progress::Busy(Instant::now());
-                        // scroll_body below a 50 DIP header, scrolled down 30 DIPs. The
-                        // height reported inside the callback excludes the pinned header.
-                        ui.input.push_viewport(0., 20., rect_f(0., 50., 200., 120.));
-                        for (x, y, visible) in [
-                            (20., 130., true),
-                            (10., 145., true),
-                            (10., 150., false),
-                            (0., 10., false),
-                            (-60., 50., false),
-                        ] {
-                            ui.input.motion.active = false;
-                            assert_eq!(
-                                ui.visible_progress(rect_f(x, y, 40., 10.), "Busy", 1, busy)
-                                    .is_some(),
-                                visible
-                            );
-                            assert_eq!(ui.input.motion.active, visible);
-                        }
-                        ui.input.pop_viewport();
-                        assert!(
-                            ui.visible_progress(rect_f(20., 130., 40., 10.), "Busy", 1, busy)
-                                .is_none()
-                        );
-                    },
-                )
-            },
-        );
+    use crate::{testing::TestApp, widget};
+    use mica_core::FramePath;
+    use std::time::Duration;
 
-        assert_eq!(
-            input
-                .semantic_nodes(|a| a.to_string(), |_| false, |_| None)
-                .len(),
-            6
-        );
-        Ok(())
+    #[test]
+    fn busy_progress_only_animates_inside_the_viewport() {
+        let busy = Progress::Busy(Instant::now());
+        // A scrolled area below a pinned header. Even clipped samples keep
+        // their indeterminate UIA role without consuming clock ticks.
+        for (x, y, visible) in [
+            (20., 130., true),
+            (10., 145., true),
+            (10., 150., false),
+            (0., 10., false),
+            (-60., 50., false),
+        ] {
+            let mut app = TestApp::<u8>::new(200., 200., move |_| {
+                widget::progress_bar("Busy", 1, busy)
+                    .at(rect_f(x, y, 40., 10.))
+                    .scope(|child, ui, area| {
+                        ui.input.push_viewport(0., 20., rect_f(0., 50., 200., 120.));
+                        child.present(ui, area);
+                        ui.input.pop_viewport();
+                    })
+            });
+            app.advance(Duration::ZERO);
+            assert_eq!(app.tick(Duration::from_millis(20)), visible, "at {x},{y}");
+            let nodes = app.semantics(|id| id.to_string());
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].kind(), &Kind::Indeterminate);
+        }
+        let mut app = TestApp::<u8>::new(200., 120., move |_| {
+            widget::progress_ring("Busy", 1, busy).at(rect_f(20., 130., 40., 40.))
+        });
+        app.advance(Duration::ZERO);
+        assert!(!app.tick(Duration::from_millis(20)));
     }
+
+    #[test]
+    fn simulated_ticks_repaint_busy_indicators_without_rebuilding_or_changing_semantics() {
+        for ring in [false, true] {
+            let busy = Progress::Busy(Instant::now());
+            let mut app = TestApp::<u8>::new(240., 120., move |_| {
+                if ring {
+                    widget::progress_ring("Transfer", 1, busy).at(rect_f(8., 8., 48., 48.))
+                } else {
+                    widget::progress_bar("Transfer", 1, busy).at(rect_f(8., 8., 200., 12.))
+                }
+            });
+            app.advance(Duration::ZERO);
+            let before = app.snapshot(|id| id.to_string());
+            assert!(app.tick(Duration::from_millis(640)));
+            let stats = app.stats();
+            assert_eq!(stats.path, FramePath::Replay);
+            assert_eq!((stats.built, stats.measured, stats.projected), (0, 0, 0));
+            let after = app.snapshot(|id| id.to_string());
+            assert!(after.pixels != before.pixels);
+            assert_eq!(after.nodes[0].kind(), &Kind::Indeterminate);
+            app.redraw();
+            after.assert_matches(&app.snapshot(|id| id.to_string()));
+        }
+    }
+
     #[test]
     fn progress_and_uia_saturate_together() {
         for n in [0, 25, 100, 255] {
             let p = Progress::Percent(n);
             assert_eq!(p.kind(), Kind::Progress(0, 100, n.min(100) as i32));
-            assert_eq!(p.amount(true).1, n.min(100) as f32 / 100.);
+            assert_eq!(p.amount(None).1, n.min(100) as f32 / 100.);
         }
-        let busy = Progress::Busy(Instant::now());
+        let start = Instant::now();
+        let busy = Progress::Busy(start);
         assert_eq!(busy.kind(), Kind::Indeterminate);
-        assert_eq!(busy.amount(false), (0.25, 0.5));
+        assert_eq!(busy.amount(None), (0.25, 0.5));
+        assert_eq!(busy.amount(Some(start + Duration::from_millis(750))).0, 0.5);
     }
 }

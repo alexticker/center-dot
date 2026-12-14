@@ -2,6 +2,7 @@
 //! the same [Element](crate::Element) used by layout, accessibility and retained painting.
 //!
 //! ```
+//! use mica_core::prelude::*;
 //! use mica_fluent::prelude::*;
 //!
 //! #[derive(Clone, Copy, PartialEq)]
@@ -25,21 +26,3 @@ pub use actions::*;
 pub use content::*;
 pub use selection::*;
 pub use settings::*;
-
-use crate::Key;
-
-/// A keyed read passed to a reactive property. The callback stays unboxed
-/// until the receiving control subscribes to it.
-pub struct Binding<F> {
-    key: Key,
-    read: F,
-}
-
-/// Read signals in the callback so the control can track its dependencies.
-/// Keys only need to be unique among siblings.
-pub fn bind<T, F: FnMut() -> T + 'static>(key: impl Into<Key>, read: F) -> Binding<F> {
-    Binding {
-        key: key.into(),
-        read,
-    }
-}

@@ -10,14 +10,12 @@ use crate::{
     layout::Size,
     picker::{ColorPicker, PickerColor, Spectrum},
 };
-use crate::{
-    Key, Surface,
-    element::Rect,
-    layout::Constraints,
-    rendering::{Interaction, Retained},
-    uia::Kind,
-};
+use crate::{Key, Surface, element::Rect, layout::Constraints};
 use crate::{feedback::Progress, paint::ProgressPaint, style::control_height};
+use mica_core::{
+    primitives::{Control, Progress as Indicator, Skin, Styled},
+    reactive::{IntoProp, bind},
+};
 use std::rc::Rc;
 pub fn info_badge<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     label: &'a str,
@@ -100,10 +98,7 @@ pub fn color_picker<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 }
 
 #[derive(Clone, PartialEq)]
-struct Indicator<const RING: bool> {
-    name: Rc<str>,
-    value: u8,
-}
+struct IndicatorSkin<const RING: bool>;
 fn indicator_size<const RING: bool>() -> Size {
     if RING {
         Size::new(control_height(), control_height())
@@ -111,25 +106,28 @@ fn indicator_size<const RING: bool>() -> Size {
         Size::new(120., 4.)
     }
 }
-impl<const RING: bool> Retained for Indicator<RING> {
-    type Visual = ();
-    fn measure(&self, _: Constraints) -> Size {
+impl<const RING: bool> Skin<Indicator> for IndicatorSkin<RING> {
+    fn measure(&self, _: &Indicator, _: Constraints) -> Size {
         indicator_size::<RING>()
     }
-    fn same_layout(&self, _: &Self, _: Constraints) -> bool {
+    fn same_layout(&self, _: &Indicator, _: &Styled<Indicator, Self>, _: Constraints) -> bool {
         true
     }
-    fn describe(&self) -> (String, Kind) {
-        (self.name.to_string(), Progress::Percent(self.value).kind())
+    fn paint(&self, indicator: &Indicator, _: &(), surface: Surface<'_>, area: Rect) {
+        paint_indicator::<RING>(surface, area, Progress::Percent(indicator.percent()), None);
     }
-    fn project(&self, _: &mut dyn Interaction) {}
-    fn paint(&self, _: &(), surface: Surface<'_>, area: Rect) {
-        let progress = Progress::Percent(self.value);
-        if RING {
-            surface.paint_progress_ring(area, progress, false);
-        } else {
-            surface.paint_progress_bar(area, progress, false);
-        }
+}
+
+fn paint_indicator<const RING: bool>(
+    surface: Surface<'_>,
+    area: Rect,
+    progress: Progress,
+    clock: Option<std::time::Instant>,
+) {
+    if RING {
+        surface.paint_progress_ring(area, progress, clock);
+    } else {
+        surface.paint_progress_bar(area, progress, clock);
     }
 }
 
@@ -138,27 +136,17 @@ fn indicator<'a, const RING: bool, A: Copy + PartialEq + 'a, P: Copy + PartialEq
     id: A,
     progress: Progress,
 ) -> Element<'a, A, P> {
-    use crate::controls::feedback::progress::ProgressControls;
     match progress {
-        Progress::Percent(value) => Element::retained(
-            id,
-            Indicator::<RING> {
-                name: label.into(),
-                value: value.min(100),
+        Progress::Percent(value) => progress_percent(label, id, RING, i32::from(value)),
+        Progress::Busy(_) => Element::animated_canvas(
+            |now, enabled| mica_core::animation::Sample {
+                value: enabled.then_some(now),
+                running: enabled,
             },
-        ),
-        // Busy indicators need a live clock and viewport-aware animation scheduling.
-        Progress::Busy(_) => Element::control(
-            progress,
-            |_, _| indicator_size::<RING>(),
-            move |progress, ui, r| {
-                if RING {
-                    ui.progress_ring(r, label, id, progress);
-                } else {
-                    ui.progress_bar(r, label, id, progress);
-                }
-            },
-        ),
+            move |surface, area, clock| paint_indicator::<RING>(surface, area, progress, clock),
+        )
+        .passive(id, label, progress.kind())
+        .measured(|_| indicator_size::<RING>()),
     }
 }
 pub fn progress_bar<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
@@ -176,23 +164,34 @@ pub fn progress_ring<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     indicator::<true, _, _>(label, id, progress)
 }
 
+/// A determinate bar or ring. Values outside the range are clamped to 0..=100.
+pub fn progress_percent<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    name: impl IntoProp<Rc<str>>,
+    action: A,
+    ring: bool,
+    percent: impl IntoProp<i32>,
+) -> Element<'a, A, P> {
+    let props = name.into_prop().zip(percent.into_prop());
+    let indicator = props.map(|(name, percent)| Indicator::new(name, percent));
+    if ring {
+        Element::property(
+            action,
+            indicator.map(|value| value.styled(IndicatorSkin::<true>)),
+        )
+    } else {
+        Element::property(
+            action,
+            indicator.map(|value| value.styled(IndicatorSkin::<false>)),
+        )
+    }
+}
+
 pub fn progress_value<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     key: impl Into<Key>,
     action: A,
-    name: impl Into<String>,
+    name: impl IntoProp<Rc<str>>,
     ring: bool,
-    mut read: impl FnMut() -> i32 + 'static,
+    read: impl FnMut() -> i32 + 'static,
 ) -> Element<'a, A, P> {
-    let name: Rc<str> = name.into().into();
-    if ring {
-        Element::bound(key, action, move || Indicator::<true> {
-            name: name.clone(),
-            value: read().clamp(0, 100) as u8,
-        })
-    } else {
-        Element::bound(key, action, move || Indicator::<false> {
-            name: name.clone(),
-            value: read().clamp(0, 100) as u8,
-        })
-    }
+    progress_percent(name, action, ring, bind(key, read))
 }
