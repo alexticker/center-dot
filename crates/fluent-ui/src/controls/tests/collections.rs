@@ -154,16 +154,14 @@ fn tree_skips_empty_rows_before_tab_navigation_and_automation() {
     paint(&mut input, |ui| {
         // One level of indentation and the disclosure reserve the full 48 DIPs.
         for (id, width, height) in [(1, 48., 36.), (2, 100., 0.), (3, 100., 36.)] {
-            ui.tree_item(
-                rect_f(20., id as f32 * 40., width, height),
-                TreeItem {
-                    name: "Row",
-                    depth: 1,
-                    id,
-                    selected: false,
-                    expand: None,
-                },
-            );
+            crate::Element::tree_item(TreeItem {
+                name: "Row",
+                depth: 1,
+                id,
+                selected: false,
+                expand: None,
+            })
+            .present(ui, rect_f(20., id as f32 * 40., width, height));
         }
     });
     assert_eq!(input.navigate(9, false), Navigation::Focus(Some(3)));
@@ -175,8 +173,7 @@ fn thumbnail_rows_keep_commands_separate_from_selection() {
     let mut input = Input::<usize>::default();
     let frame = paint(&mut input, |ui| {
         for (y, name, selected, id) in [(0., "Built in", false, 1), (70., "Custom", true, 2)] {
-            ui.list_item(
-                y,
+            crate::Element::list_item(
                 ListItem {
                     name,
                     selected,
@@ -184,7 +181,10 @@ fn thumbnail_rows_keep_commands_separate_from_selection() {
                     select: (id, "Apply"),
                     selected_label: "Active",
                 },
-            );
+                crate::Element::empty(),
+            )
+            .key(crate::Key("row", id as u64))
+            .present(ui, rect_f(0., y, ui.width, 64.));
         }
     });
     assert_eq!(frame.pixel(30, 90), 0x202733);

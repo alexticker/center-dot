@@ -26,6 +26,8 @@ pub mod accessibility;
 mod controls;
 pub mod core;
 mod damage;
+pub mod element;
+pub use element::{Element, ViewContext};
 pub mod draw;
 pub mod fluent;
 mod foundation;
@@ -39,6 +41,7 @@ pub mod testing;
 mod ui;
 
 pub use core::{Key, NodeId};
+pub use element::Frame;
 pub use foundation::{layout, motion, theme, tokens};
 pub use input::{Hit, Input, Pointer, WindowRuntime};
 pub use platform::{dialog, ime, popup, uia, window};

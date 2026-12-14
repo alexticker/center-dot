@@ -7,13 +7,12 @@
 //! for input, accessibility, theme and hover/press feedback on every frame.
 //!
 //! ```
-//! use fluent_ui::{draw::rect_f, layout::Track, rendering::View, Ui};
-//! fn toolbar(ui: &mut Ui<'_, u8, u8>) {
-//!     let area = rect_f(ui.left, 0., 216., 32.);
-//!     ui.mount("toolbar", area, || View::row(8., [
+//! use fluent_ui::{Element, layout::Track, rendering::View};
+//! fn toolbar() -> Element<'static, u8> {
+//!     Element::bound("toolbar", || View::row(8., [
 //!         (Track::fixed(104.), View::button("Add", 1).accent()),
 //!         (Track::fixed(104.), View::button("Reset", 2)),
-//!     ]));
+//!     ])).sized(216., 32.)
 //! }
 //! ```
 

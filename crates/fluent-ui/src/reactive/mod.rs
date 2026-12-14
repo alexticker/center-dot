@@ -97,6 +97,22 @@ impl Runtime {
         value
     }
 
+    /// Merge all explicit invalidations and binding writes from an event
+    /// before waking the host. Plain model edits have no binding damage.
+    pub(crate) fn window_event(&self, event: impl FnOnce() -> bool, fallback: bool) -> bool {
+        let pending = &self.0.pending_wake;
+        let (handled, damage) = graph::during(pending, Some(Damage::Empty), || {
+            let handled = self.batch(event);
+            (handled, pending.get().unwrap())
+        });
+        self.wake(if damage == Damage::Empty && (handled || fallback) {
+            Damage::Full
+        } else {
+            damage
+        });
+        handled
+    }
+
     pub fn untrack<R>(&self, f: impl FnOnce() -> R) -> R {
         self.observe(None, f)
     }

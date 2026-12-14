@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Icon, NavItem, PageLayout, ScrollBar, navigation::Tab, rgb, theme};
+use crate::{Element, Icon, NavItem, ScrollBar, navigation::Tab, rgb, theme};
 
 #[test]
 fn arrow_navigation_stays_in_its_group_even_when_commands_repeat() {
@@ -23,8 +23,11 @@ fn arrow_navigation_stays_in_its_group_even_when_commands_repeat() {
                 badge: true,
             },
         ];
-        assert_eq!(ui.navigation(&nav, 2), Some("Edit"));
-        ui.navigation_footer("Ready", ui.pal.accent, Some("Ctrl+F"));
+        Element::overlay([
+            Element::navigation(nav, 2),
+            Element::navigation_footer("Ready", ui.pal.accent, Some("Ctrl+F".into())),
+        ])
+        .present(ui, rect_f(0., 0., ui.width, ui.height));
         ui.selector_bar(
             rect_f(190., 16., 156., 32.),
             "Folder",
@@ -65,6 +68,31 @@ fn arrow_navigation_stays_in_its_group_even_when_commands_repeat() {
     assert_eq!(input.navigate(9, false), Navigation::Focus(Some(1)));
     assert_eq!(input.navigate(35, false), Navigation::Select(2));
     assert!(node(&semantics(&input), "Grid").focused());
+}
+
+#[test]
+fn narrowing_a_chip_retires_only_the_remove_action_until_it_fits_again() {
+    let mut input = Window::default();
+    let chip = Tab {
+        id: 1,
+        title: "X",
+        close: Some((2, "Remove X")),
+    };
+    let draw = |ui: &mut View<'_>, width| {
+        ui.chip(rect_f(20., 20., width, 32.), chip, false);
+    };
+    paint(&mut input, |ui| draw(ui, 96.));
+    let body = input.node_at(0);
+    let close = input.node_at(1).unwrap();
+    paint(&mut input, |ui| draw(ui, 28.));
+    assert_eq!(input.node_at(0), body);
+    assert!(!input.tree().contains(close));
+    assert_eq!(input.get(0).unwrap().area.right, 48.);
+    assert_eq!(input.navigate(9, false), Navigation::Focus(Some(1)));
+    paint(&mut input, |ui| draw(ui, 96.));
+    assert_eq!(input.navigate(9, false), Navigation::Focus(Some(2)));
+    assert!(node(&semantics(&input), "Remove X").focused());
+    assert_eq!(input.navigate(13, false), Navigation::Activate(2));
 }
 
 #[test]
@@ -120,27 +148,19 @@ fn pinned_breadcrumb_and_scrolled_body_do_not_share_a_hit_or_tab_stop() {
     let mut input = Input::<usize>::default();
     paint(&mut input, |ui| {
         let bar = ScrollBar::new(540., 1100., 120.).below(100.);
-        ui.page(
-            PageLayout {
-                title: "Browse",
-                bar,
-                scroll: 120.,
-                dragging: true,
-                animation: (0., 1.),
-            },
-            |ui| {
-                let hidden = ui.breadcrumb(
-                    rect_f(20., 56., 100., 32.),
-                    &[("Very long ancestor", 1), ("Parent folder", 2), ("Here", 3)],
-                    ("Ancestors", 4),
-                );
-                assert_eq!(hidden, 2);
-            },
-            |ui| {
-                ui.list_row(rect_f(0., 176., 500., 64.), "Contents", 5, true);
-                ui.stepper(252., "Page 2", Some([(6, "Previous"), (7, "Next")]));
-            },
-        );
+        let env = ui.context(bar, 120.);
+        let header = Element::breadcrumb(
+            [("Very long ancestor", 1), ("Parent folder", 2), ("Here", 3)],
+            ("Ancestors", 4),
+        )
+        .at(rect_f(20., 56., 100., 32.));
+        let body = Element::overlay([
+            Element::list_row("Contents", 5, true).at(rect_f(0., 176., 500., 64.)),
+            Element::stepper("Page 2", Some([(6, "Previous"), (7, "Next")]))
+                .at(rect_f(0., 252., 800., ROW)),
+        ]);
+        body.page((), |_| false, &env, "Browse", Element::empty(), header)
+            .present(ui, env.bounds());
     });
     assert_eq!(click(&mut input, 34., 70.), Pointer::Activate(4));
     assert_eq!(click(&mut input, 78., 70.), Pointer::Idle);

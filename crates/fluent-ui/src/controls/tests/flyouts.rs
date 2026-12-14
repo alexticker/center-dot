@@ -164,9 +164,9 @@ fn tray_menu_items_keep_a_dead_separator_and_independent_accessible_names() {
     use crate::popup::{MenuItem, Popup};
     let mut input = Window::default();
     let draw = |ui: &mut View<'_>| {
-        ui.menu(
+        crate::Element::menu(
             Popup::menu(184, 2, 1, 1, 1),
-            &[
+            [
                 MenuItem {
                     glyph: "\u{E713}",
                     label: "Settings",
@@ -183,6 +183,7 @@ fn tray_menu_items_keep_a_dead_separator_and_independent_accessible_names() {
                 },
             ],
         )
+        .present(ui, rect_f(0., 0., ui.width, ui.height))
     };
     let pal = ThemePalette::standard(true, rgb(0x6fc5f7));
     let idle = paint_with(&mut input, &pal, draw);

@@ -194,32 +194,47 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Motion<A, P> {
         self.begin_at(page, is_navigation, Instant::now())
     }
     fn begin_at(&mut self, page: P, is_navigation: impl Fn(A) -> bool, now: Instant) -> (f32, f32) {
+        self.start_frame(now);
+        self.transition(page, is_navigation)
+    }
+
+    /// Every root advances control animation, including a single unpaged form.
+    pub(crate) fn start_frame(&mut self, now: Instant) {
         self.now = now;
-        let changed = self.page != Some(page);
-        if changed {
-            self.page = Some(page);
-            self.entered = Some(now);
-        }
-        self.index.0.clear();
+        self.active = false;
         if !self.enabled {
             self.entered = None;
-            self.active = false;
+            self.index.0.clear();
             self.tracks.clear();
-            return (0., 1.);
+            return;
         }
+        self.reindex(|t| t.seen);
+    }
+
+    fn reindex(&mut self, keep: impl Fn(&Tween<A>) -> bool) {
+        self.index.0.clear();
         let mut retained = 0;
         self.tracks.retain_mut(|t| {
-            let live = t.seen
-                && (!changed
-                    || matches!(t.id, Track::Top | Track::Bottom)
-                    || matches!(t.id,Track::Hover(a) if is_navigation(a)));
-            if live {
-                t.next = self.index.link(t.node, retained);
-                retained += 1;
-                t.seen = false;
+            if !keep(t) {
+                return false;
             }
-            live
+            t.next = self.index.link(t.node, retained);
+            retained += 1;
+            t.seen = false;
+            true
         });
+    }
+
+    pub(crate) fn transition(&mut self, page: P, is_navigation: impl Fn(A) -> bool) -> (f32, f32) {
+        let now = self.now;
+        if self.page != Some(page) {
+            self.page = Some(page);
+            self.entered = self.enabled.then_some(now);
+            self.reindex(|t| {
+                matches!(t.id, Track::Top | Track::Bottom)
+                    || matches!(t.id,Track::Hover(a) if is_navigation(a))
+            });
+        }
         let t = self.entered.map_or(1., |s| {
             now.saturating_duration_since(s).as_secs_f32() / NORMAL
         });

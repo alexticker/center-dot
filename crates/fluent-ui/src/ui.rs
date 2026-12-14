@@ -15,6 +15,33 @@ pub struct Surface<'a> {
     pub dw: &'a IDWriteFactory,
     pub pal: &'a ThemePalette,
 }
+impl Surface<'_> {
+    pub fn label(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
+        draw_text(
+            self.rt,
+            self.dw,
+            text,
+            area,
+            size,
+            WEIGHT_NORMAL,
+            color,
+            ALIGN_LEFT,
+        );
+    }
+    pub fn centered(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
+        draw_text(
+            self.rt,
+            self.dw,
+            text,
+            area,
+            size,
+            WEIGHT_MEDIUM,
+            color,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        );
+    }
+}
+
 pub fn rgb(c: u32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
     crate::theme::rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 1.)
 }
@@ -49,28 +76,10 @@ impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'a, A, P> {
         self.right() - self.left
     }
     pub fn label(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
-        draw_text(
-            self.rt,
-            self.dw,
-            text,
-            area,
-            size,
-            WEIGHT_NORMAL,
-            color,
-            ALIGN_LEFT,
-        );
+        self.surface().label(text, area, size, color);
     }
     pub fn centered(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
-        draw_text(
-            self.rt,
-            self.dw,
-            text,
-            area,
-            size,
-            WEIGHT_MEDIUM,
-            color,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-        );
+        self.surface().centered(text, area, size, color);
     }
     pub fn section_title(&self, y: f32, title: &str) {
         self.label(

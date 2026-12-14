@@ -122,7 +122,8 @@ fn alpha_preview_preserves_checkerboard_and_rgb_channels_do_not_leak() {
         ui.color_preview(rect_f(0., 0., 60., 40.), color);
         color.set_channel(Alpha, 255);
         ui.color_preview(rect_f(80., 0., 60., 40.), color);
-        ui.color_button(48., "Border", color.argb() & 0xffffff, 1);
+        crate::Element::color_button("Border", color.argb() & 0xffffff, 1)
+            .present(ui, rect_f(0., 48., ui.width, ROW));
     });
     assert_eq!(frame.pixel(5, 5), 0xffffff);
     assert_eq!(frame.pixel(15, 5), 0xd0d0d0);
