@@ -7,7 +7,13 @@ pub(super) use native::Tool;
 
 use super::{Action, Gallery, View};
 use mica_fluent::{
-    draw::*, feedback::Progress, prelude::button, uia::Kind, widget, window::Context,
+    draw::*,
+    feedback::Progress,
+    layout::{Align, Track},
+    prelude::button,
+    uia::Kind,
+    widget,
+    window::Context,
 };
 use runner::{CASES, DIPS, Measurement, Outcome, SAMPLES_PER_CASE, SCALES};
 use std::sync::{
@@ -41,8 +47,6 @@ pub(super) struct Performance {
 }
 
 impl Performance {
-    pub(super) const HEIGHT: f32 = table::BOTTOM + native::HEIGHT + 28.;
-
     pub(super) fn scale(&mut self, i: usize) {
         if self.job.is_none() && i < SCALES.len() {
             self.selected = i;
@@ -138,8 +142,6 @@ impl Performance {
 
     pub(super) fn show(&self, env: &crate::Env) -> View<'_> {
         let pal = env.pal;
-        let x = env.left;
-        let w = env.content_width();
         let active = self.job.is_some();
         let rows = &self.reports[self.selected].rows;
         let profile = if cfg!(debug_assertions) {
@@ -168,33 +170,53 @@ impl Performance {
             )
         };
         let status = self.status();
-        View::overlay([
-            widget::caption(caption, 14., pal.text_secondary).at(rect_f(x, 58., w, 24.)),
-            View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal))
-                .at(rect_f(x, 96., w, 64.)),
-            widget::caption("Scale", 14., pal.text_primary).at(rect_f(x + 16., 112., 60., 32.)),
-            scale.at(rect_f(x + 80., 112., (w - 242.).clamp(195., 246.), 32.)),
-            button(if active { "Cancel" } else { "Run tests" })
-                .accent_if(!active)
-                .on_click(Action::Benchmark)
-                .at(rect_f(env.right() - 142., 112., 126., 32.)),
-            widget::caption(status.clone(), 14., pal.text_secondary)
-                .passive(Action::BenchStatus, status, Kind::Label)
-                .at(rect_f(x, 169., w, 30.)),
-            if active {
-                widget::progress_bar(
-                    "Tests completed",
-                    Action::BenchProgress,
-                    Progress::Percent((rows.len() * 100 / CASES.len()) as u8),
-                )
-                .at(rect_f(x, 201., w, 4.))
-            } else {
-                View::empty()
-            },
-            table::show(env, rows, active),
-            self.native.panel(env, table::BOTTOM + 12.),
+        let actions = View::row(
+            4.,
+            [
+                (
+                    Track::fixed(60.),
+                    widget::caption("Scale", 14., pal.text_primary),
+                ),
+                (
+                    Track::flex(1.),
+                    scale.sized(246., 32.).align(Align::Start, Align::Stretch),
+                ),
+                (
+                    Track::fixed(126.),
+                    button(if active { "Cancel" } else { "Run tests" })
+                        .accent_if(!active)
+                        .on_click(Action::Benchmark),
+                ),
+            ],
+        )
+        .inset([16.; 4]);
+        let card = View::overlay([
+            View::visual(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
+            actions,
         ])
-        .sized(w, Self::HEIGHT)
+        .sized(0., 64.);
+        let progress = if active {
+            widget::progress_bar(
+                "Tests completed",
+                Action::BenchProgress,
+                Progress::Percent((rows.len() * 100 / CASES.len()) as u8),
+            )
+        } else {
+            View::empty()
+        };
+        View::stack(
+            0.,
+            [
+                widget::caption(caption, 14., pal.text_secondary).sized(0., 24.),
+                card.inset([0., 8., 0., 9.]),
+                widget::caption(status.clone(), 14., pal.text_secondary)
+                    .passive(Action::BenchStatus, status, Kind::Label)
+                    .sized(0., 30.),
+                progress.sized(0., 4.).inset([0., 2., 0., 13.]),
+                table::show(env, rows, active),
+                self.native.panel(env).inset([0., 12., 0., 0.]),
+            ],
+        )
     }
 }
 

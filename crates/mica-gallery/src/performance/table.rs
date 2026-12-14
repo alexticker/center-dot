@@ -14,11 +14,8 @@ use windows::Win32::Graphics::{
     Direct2D::Common::D2D_RECT_F as Rect, DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
-const TOP: f32 = 218.;
 const HEADER: f32 = 36.;
 const ROW: f32 = 42.;
-const TABLE_HEIGHT: f32 = HEADER + CASES.len() as f32 * ROW;
-pub(super) const BOTTOM: f32 = TOP + TABLE_HEIGHT + 8. + 3. * 20.;
 
 fn description(case: Case) -> &'static str {
     match case {
@@ -128,14 +125,11 @@ fn measurement_label(title: &str, values: &[String; 3], delta: Option<&str>) -> 
 
 pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View<'static> {
     let pal = env.pal;
-    let x = env.left;
-    let width = env.content_width();
     let preview = !active && rows.is_empty();
     let longest = rows.iter().map(|m| m.median_ms).fold(0., f64::max);
     let mut table = vec![
-        View::canvas(move |s, _| {
-            draw_fluent_card(s.rt, rect_f(x, TOP, width, TABLE_HEIGHT), 0., false, s.pal);
-            let [title, median, p95, area, relative] = columns(rect_f(x, TOP, width, HEADER));
+        View::visual(move |s, r| {
+            let [title, median, p95, area, relative] = columns(r);
             let header = |text, r, align| {
                 draw_text(
                     s.rt,
@@ -165,22 +159,9 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
                 header("Time vs. full", relative, DWRITE_TEXT_ALIGNMENT_TRAILING);
             }
         })
-        .at(rect_f(x, TOP, width, TABLE_HEIGHT)),
+        .sized(0., HEADER),
     ];
     for (index, case) in CASES.into_iter().enumerate() {
-        let y = TOP + HEADER + index as f32 * ROW;
-        let r = rect_f(x, y, width, ROW);
-        let [title, median, p95, area, relative] = columns(r);
-        table.push(
-            View::canvas(move |s, _| {
-                fill_rect(
-                    s.rt,
-                    rect_f(x + 16., y, width - 32., 1.),
-                    pal.surface_border,
-                )
-            })
-            .at(r),
-        );
         let Some(result) = rows.get(index) else {
             let note = if preview {
                 description(case)
@@ -192,23 +173,29 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
                 "No result"
             };
             table.push(
-                View::overlay([
-                    widget::caption(case.title(), 14., pal.text_primary).at(title),
-                    widget::caption(note, 13., pal.text_secondary).at(Rect {
-                        right: relative.right,
-                        ..median
-                    }),
-                ])
+                View::row(
+                    10.,
+                    [
+                        (
+                            Track::fixed(120.),
+                            widget::caption(case.title(), 14., pal.text_primary),
+                        ),
+                        (
+                            Track::flex(1.),
+                            widget::caption(note, 13., pal.text_secondary),
+                        ),
+                    ],
+                )
+                .inset([16., 0., 16., 0.])
                 .passive(
                     Action::BenchRow(index),
                     format!("{}, {note}, no measurement", case.title()),
                     Kind::Label,
                 )
-                .at(r),
+                .sized(0., ROW),
             );
             continue;
         };
-        let (number, track) = median_slots(median);
         let delta = change(rows, index);
         let values = [
             format!("{:.3}", result.median_ms),
@@ -218,7 +205,9 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
         let label = measurement_label(case.title(), &values, delta.as_deref());
         let ms = result.median_ms;
         table.push(
-            View::canvas(move |s, _| {
+            View::visual(move |s, r| {
+                let [title, median, p95, area, relative] = columns(r);
+                let (number, track) = median_slots(median);
                 let aligned = |cell: Rect| Rect {
                     bottom: number.bottom,
                     ..cell
@@ -263,7 +252,7 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
                 }
             })
             .passive(Action::BenchRow(index), label, Kind::Label)
-            .at(r),
+            .sized(0., ROW),
         );
     }
     let lines = [
@@ -276,15 +265,25 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
         "Offscreen Direct2D timing excludes desktop composition and UI Automation.",
     ];
 
-    table.extend(lines.into_iter().enumerate().map(|(i, text)| {
-        widget::caption(text, 12., pal.text_secondary).at(rect_f(
-            x,
-            TOP + TABLE_HEIGHT + 8. + i as f32 * 20.,
-            width,
-            20.,
-        ))
-    }));
-    View::overlay(table)
+    let background = View::visual(move |s, r| {
+        draw_fluent_card(s.rt, r, 0., false, s.pal);
+        for i in 0..CASES.len() {
+            let y = r.top + HEADER + i as f32 * ROW;
+            fill_rect(
+                s.rt,
+                rect_f(r.left + 16., y, r.right - r.left - 32., 1.),
+                s.pal.surface_border,
+            )
+        }
+    });
+    let notes = lines.map(|text| widget::caption(text, 12., pal.text_secondary).sized(0., 20.));
+    View::stack(
+        8.,
+        [
+            View::overlay([background, View::stack(0., table)]),
+            View::stack(0., notes),
+        ],
+    )
 }
 #[cfg(test)]
 mod tests {

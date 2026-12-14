@@ -6,6 +6,7 @@ use super::{
 };
 use mica_fluent::{
     draw::*,
+    layout::Track,
     prelude::{button, checkbox},
     uia::Kind,
     widget,
@@ -13,7 +14,6 @@ use mica_fluent::{
 };
 use std::{collections::VecDeque, fmt::Write, path::PathBuf};
 
-pub(super) const HEIGHT: f32 = 384.;
 const PROFILE: &str = if cfg!(debug_assertions) {
     "debug"
 } else {
@@ -28,6 +28,7 @@ pub(crate) enum Tool {
     Inspector,
     Export,
     Report(usize),
+    Frame,
 }
 
 #[derive(Default)]
@@ -140,14 +141,14 @@ impl Performance {
 
     fn csv(&self) -> String {
         let mut output = String::from(
-            "version,build,source,scenario,width_px,height_px,dpi,samples,p50_ms,p95_ms,present_wait_p50_ms,area_pct,rects,backend,adapter,layer_budget_bytes,compose_motion,layer_bytes,peak_layer_bytes,built,measured,arranged,projected,painted,visited,fallback,warmup,cpu_submit_p50_ms,gpu_ms,requested\r\n",
+            "version,build,source,scenario,width_px,height_px,dpi,samples,p50_ms,p95_ms,present_wait_p50_ms,area_pct,rects,backend,adapter,layer_budget_bytes,compose_motion,layer_bytes,peak_layer_bytes,built,measured,arranged,projected,painted,visited,fallback,warmup,cpu_submit_p50_ms,gpu_ms,requested,frame_path,cached_commands\r\n",
         );
         let version = env!("CARGO_PKG_VERSION");
         for (scale, result) in SCALES.into_iter().zip(&self.reports) {
             for (case, m) in CASES.into_iter().zip(&result.rows) {
                 let _ = writeln!(
                     output,
-                    "{version},{PROFILE},offscreen,{},{},{},{},{SAMPLES_PER_CASE},{:.5},{:.5},,{:.3},,Software,,,,,,,,,,,,,{WARMUP},,,\r",
+                    "{version},{PROFILE},offscreen,{},{},{},{},{SAMPLES_PER_CASE},{:.5},{:.5},,{:.3},,Software,,,,,,,,,,,,,{WARMUP},,,,,\r",
                     case.title(),
                     DIPS.0 * scale as i32 / 100,
                     DIPS.1 * scale as i32 / 100,
@@ -171,7 +172,7 @@ impl Performance {
             let w = f.work;
             let _ = writeln!(
                 output,
-                "{version},{PROFILE},window,{:?},{},{},{},{},{p50:.5},{p95:.5},{wait},{area:.3},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},0,{submit:.5},,{:?}\r",
+                "{version},{PROFILE},window,{:?},{},{},{},{},{p50:.5},{p95:.5},{wait},{area:.3},{},{:?},{},{},{},{},{},{},{},{},{},{},{},{},0,{submit:.5},,{:?},{:?},{}\r",
                 f.actual,
                 f.size.0,
                 f.size.1,
@@ -191,7 +192,9 @@ impl Performance {
                 w.painted,
                 w.visited,
                 quote(f.fallback.as_deref().unwrap_or("")),
-                f.requested
+                f.requested,
+                w.path,
+                w.cached_commands
             );
         }
         output
@@ -215,9 +218,7 @@ impl Performance {
 }
 
 impl WindowSamples {
-    pub(super) fn panel(&self, env: &crate::Env, top: f32) -> View<'static> {
-        let x = env.left;
-        let width = env.content_width();
+    pub(super) fn panel(&self, env: &crate::Env) -> View<'static> {
         let pal = env.pal;
         let text = pal.text_primary;
         let id = Action::BenchTool;
@@ -227,52 +228,74 @@ impl WindowSamples {
         } else {
             &self.dc
         };
-        let panel = rect_f(x, top + 44., width, HEIGHT - 44.);
-        let mut controls = vec![
-            widget::caption("Window diagnostics", 18., text).at(rect_f(x, top, width - 268., 32.)),
-            button("Inspector  F12")
-                .on_click(id(Tool::Inspector))
-                .at(rect_f(env.right() - 256., top, 128., 32.)),
-            button("Export CSV").on_click(id(Tool::Export)).at(rect_f(
-                env.right() - 120.,
-                top,
-                120.,
-                32.,
-            )),
-            View::canvas(move |s, r| {
-                let key = mica_fluent::Key("bench.card", 0);
-                let mut version = 0u64;
-                for c in [s.pal.surface_bg, s.pal.surface_border] {
-                    for channel in [c.r, c.g, c.b, c.a] {
-                        version = version.rotate_left(7) ^ u64::from(channel.to_bits());
-                    }
+        let heading = View::row(
+            8.,
+            [
+                (
+                    Track::flex(1.),
+                    widget::caption("Window diagnostics", 18., text),
+                ),
+                (
+                    Track::fixed(128.),
+                    button("Inspector  F12").on_click(id(Tool::Inspector)),
+                ),
+                (
+                    Track::fixed(120.),
+                    button("Export CSV").on_click(id(Tool::Export)),
+                ),
+            ],
+        )
+        .sized(0., 32.);
+        let background = View::visual(move |s, r| {
+            let key = mica_fluent::Key("bench.card", 0);
+            let mut version = 0u64;
+            for c in [s.pal.surface_bg, s.pal.surface_border] {
+                for channel in [c.r, c.g, c.b, c.a] {
+                    version = version.rotate_left(7) ^ u64::from(channel.to_bits());
                 }
-                let _ = cached_layer(s.rt, key, version, r, |rt, local| {
-                    draw_fluent_card(rt, local, 0., false, s.pal)
-                });
-            })
-            .at(panel),
-            widget::caption("Backend", 14., text).at(rect_f(x + 16., top + 56., 96., 32.)),
-            widget::segments(
-                [
-                    ("Auto", mode(PresentMode::Auto)),
-                    ("DC", mode(PresentMode::Dc)),
-                    ("Composition", mode(PresentMode::Composition)),
-                ],
-                mode(self.options.mode),
-            )
-            .at(rect_f(env.right() - 352., top + 56., 336., 32.)),
-            checkbox("Layer cache")
-                .checked(self.options.layer_budget > 0)
-                .on_change(id(Tool::Layers))
-                .at(rect_f(x + 16., top + 98., 168., 32.)),
-            checkbox("Compositor animation")
-                .checked(self.options.compose_motion)
-                .on_change(id(Tool::Motion))
-                .at(rect_f(x + 188., top + 98., width - 204., 32.)),
-        ];
+            }
+            let _ = cached_layer(s.rt, key, version, r, |rt, local| {
+                draw_fluent_card(rt, local, 0., false, s.pal)
+            });
+        });
+        let backend = View::row(
+            6.,
+            [
+                (Track::flex(1.), widget::caption("Backend", 14., text)),
+                (
+                    Track::fixed(336.),
+                    widget::segments(
+                        [
+                            ("Auto", mode(PresentMode::Auto)),
+                            ("DC", mode(PresentMode::Dc)),
+                            ("Composition", mode(PresentMode::Composition)),
+                        ],
+                        mode(self.options.mode),
+                    ),
+                ),
+            ],
+        )
+        .sized(0., 32.);
+        let options = View::row(
+            4.,
+            [
+                (
+                    Track::fixed(168.),
+                    checkbox("Layer cache")
+                        .checked(self.options.layer_budget > 0)
+                        .on_change(id(Tool::Layers)),
+                ),
+                (
+                    Track::flex(1.),
+                    checkbox("Compositor animation")
+                        .checked(self.options.compose_motion)
+                        .on_change(id(Tool::Motion)),
+                ),
+            ],
+        )
+        .sized(0., 32.);
         let mut labels = vec![self.dc.label("DC"), self.composition.label("DXGI")];
-        if let Some(f) = &last.latest {
+        let frame = if let Some(f) = &last.latest {
             let s = f.work;
             labels.push(format!(
                 "{:?} · {:?}   {} × {} px at {} DPI    {}",
@@ -301,34 +324,43 @@ impl WindowSamples {
             labels.push(f.fallback.clone().unwrap_or_else(|| {
                 "Elapsed time includes presentation. GPU time unavailable.".into()
             }));
-        }
-        for (i, label) in labels.into_iter().enumerate() {
-            controls.push(
-                widget::caption(
-                    label.clone(),
-                    13.,
-                    if i < 2 { text } else { pal.text_secondary },
-                )
-                .passive(id(Tool::Report(i)), label, Kind::Label)
-                .at(rect_f(
-                    x + 16.,
-                    top + 138. + i as f32 * 28.,
-                    width - 32.,
-                    24.,
-                )),
+            let summary = format!(
+                "Frame   {:?}   ·   {} cached commands",
+                s.path, s.cached_commands
             );
-        }
+            widget::caption(summary.clone(), 13., pal.text_secondary)
+                .passive(id(Tool::Frame), summary, Kind::Label)
+                .sized(0., 24.)
+        } else {
+            View::empty()
+        };
+        let metrics = labels.into_iter().enumerate().map(|(i, label)| {
+            widget::caption(
+                label.clone(),
+                13.,
+                if i < 2 { text } else { pal.text_secondary },
+            )
+            .passive(id(Tool::Report(i)), label, Kind::Label)
+            .sized(0., 24.)
+        });
         let status = if self.status.is_empty() {
             "Window data shows the latest 101 samples per backend."
         } else {
             &self.status
         };
-        controls.push(
-            widget::caption(status.to_owned(), 12., pal.text_secondary)
-                .passive(id(Tool::Report(7)), status, Kind::Label)
-                .at(rect_f(x + 16., top + 340., width - 32., 28.)),
-        );
-        View::overlay(controls)
+        let body = View::stack(
+            10.,
+            [
+                backend,
+                options,
+                View::stack(4., metrics.chain([frame])),
+                widget::caption(status.to_owned(), 12., pal.text_secondary)
+                    .passive(id(Tool::Report(7)), status, Kind::Label)
+                    .sized(0., 28.),
+            ],
+        )
+        .inset([16., 12., 16., 16.]);
+        View::stack(12., [heading, View::overlay([background, body])])
     }
 }
 
@@ -343,11 +375,35 @@ mod tests {
             p95_ms: 2.,
             area_pct: 100.,
         });
+        performance.presented(&FrameReport {
+            requested: PresentMode::Auto,
+            actual: PresentMode::Dc,
+            backend: RenderBackend::Software,
+            adapter: "Test adapter".into(),
+            fallback: None,
+            dirty: Default::default(),
+            present_wait: Default::default(),
+            frame_time: std::time::Duration::from_millis(2),
+            layers: Default::default(),
+            work: mica_fluent::FrameStats {
+                path: mica_fluent::runtime::FramePath::Replay,
+                cached_commands: 23,
+                ..Default::default()
+            },
+            dpi: 96,
+            size: (960, 600),
+        });
         let csv = performance.csv();
         let mut rows = csv.lines();
-        let headers = rows.next().unwrap().split(',').count();
+        let header = rows.next().unwrap();
+        assert!(header.ends_with("frame_path,cached_commands"));
+        let headers = header.split(',').count();
         let row = rows.next().unwrap();
         assert!(row.contains("offscreen,Scroll · full,960,600,96,101"));
+        assert_eq!(row.split(',').count(), headers);
+        let row = rows.next().unwrap();
+        assert!(row.contains("window,Dc,960,600,96,1"));
+        assert!(row.ends_with("Auto,Replay,23"));
         assert_eq!(row.split(',').count(), headers);
         assert!(rows.next().is_none());
     }

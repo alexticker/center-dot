@@ -498,6 +498,90 @@ mod tests {
     }
 
     #[test]
+    fn every_example_fits_between_the_heading_and_its_source_disclosure() {
+        // Force the navigation pane open at the minimum supported width.
+        let mut f = Fixture::scene(Page::Details(0), (780, 800), 100, false).unwrap();
+        f.gallery.expanded = Some(true);
+        for (index, sample) in SAMPLES.iter().enumerate() {
+            f.gallery.page = Page::Details(index);
+            f.draw(f.client, 0.).unwrap();
+            // A virtualized row can be realized beyond the viewport. Validate
+            // its clipped hit target, the same one the user can interact with.
+            let hits: Vec<_> = (0..)
+                .map_while(|i| f.input.node_at(i))
+                .filter_map(|node| f.input.node_anchor(node))
+                .collect();
+            let source = hits
+                .iter()
+                .find(|h| h.action == Action::Demo(Command::Source))
+                .unwrap()
+                .area;
+            assert!(
+                source.left >= 258. && source.right <= 760. && source.bottom < 800.,
+                "{} source: {source:?}",
+                sample.title
+            );
+            let mut controls = 0;
+            for h in hits {
+                match h.action {
+                    Action::Demo(Command::Source | Command::Description) => continue,
+                    Action::Demo(_) => controls += 1,
+                    _ => continue,
+                }
+                let r = h.area;
+                assert!(
+                    r.left >= 258.
+                        && r.right <= 760.
+                        && r.top >= 184.
+                        && r.bottom <= source.top
+                        && r.left < r.right
+                        && r.top < r.bottom,
+                    "{} {:?}: {r:?}, source {source:?}",
+                    sample.title,
+                    h.action
+                );
+            }
+            assert!(controls > 0, "{}", sample.title);
+        }
+    }
+
+    #[test]
+    fn virtual_collections_follow_the_measured_tree_when_navigating_to_end() {
+        use crate::components::Command::{OpenFolder, OpenGrid, OpenList, Row, Tile};
+        let mut f = Fixture::scene(Page::More, (780, 518), 100, false).unwrap();
+        let height = 518. - crate::shell::TOP;
+        for (open, first, last) in [(OpenList, Row(0), Row(999)), (OpenGrid, Tile(0), Tile(999))] {
+            f.gallery.components.handle(open);
+            let mut expanded_top = f32::INFINITY;
+            for collapsed in [false, true] {
+                if collapsed {
+                    f.gallery.components.handle(OpenFolder);
+                }
+                f.draw(f.client, 0.).unwrap();
+                let slot = f.gallery.components.viewport.get();
+                assert!(slot.0 < expanded_top);
+                expanded_top = slot.0;
+                let (next, offset) = first.move_focus(35, 0., height, slot).unwrap();
+                assert_eq!(next, last);
+                f.draw(f.client, offset).unwrap();
+                let hit = (0..)
+                    .map_while(|i| f.input.get(i))
+                    .find(|h| h.action == Action::Extra(last))
+                    .expect("End realizes the final item");
+                assert!(
+                    hit.area.top >= crate::shell::TOP && hit.area.bottom <= 518.,
+                    "{last:?} {:?}",
+                    hit.area
+                );
+                let (next, offset) = last.move_focus(36, offset, height, slot).unwrap();
+                assert_eq!(next, first);
+                assert_eq!(offset, slot.0);
+            }
+            f.gallery.components.handle(OpenFolder);
+        }
+    }
+
+    #[test]
     fn percentiles_use_nearest_rank() {
         let mut times: Vec<_> = (1..=101).rev().map(f64::from).collect();
         let report = summarize(&mut times, 10.);
@@ -517,6 +601,16 @@ mod tests {
                 let before = f.snapshot();
                 let area = f.frame(case, i).unwrap();
                 assert!((0.01..80.).contains(&area));
+                if matches!(case, Case::Clicks { .. } | Case::Selection { .. }) {
+                    let stats = f.input.frame_stats();
+                    assert_eq!(
+                        stats.path,
+                        mica_fluent::runtime::FramePath::Replay,
+                        "{case:?} {stats:?}"
+                    );
+                    assert_eq!((stats.built, stats.arranged), (0, 0));
+                    assert!(stats.cached_commands > 0);
+                }
                 let local = f.snapshot();
                 assert_ne!(before.iter().zip(&local).filter(|(a, b)| a != b).count(), 0);
                 let offset = if i == 0 && matches!(case, Case::Directory { .. }) {
