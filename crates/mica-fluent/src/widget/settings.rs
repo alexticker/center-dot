@@ -22,8 +22,7 @@ pub fn described_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
         (title.into(), description.into(), content),
         move |(title, desc, child), c| {
             let card = SettingsCard::new(icon, title).description(desc);
-            let size = trailing(child, c.max_size().width, width, false);
-            Size::new(size.width, card.measured_height(c.max_size().width, size))
+            measure_card(card, child, c, width, false)
         },
         move |(title, desc, child), ui, r| {
             in_card(ui, r, |ui, r| {
@@ -64,21 +63,51 @@ pub(super) fn in_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     render(ui, r);
     (ui.left, ui.padding) = old;
 }
+fn trailing_width<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    child: &Element<'a, A, P>,
+    card_width: f32,
+    minimum: f32,
+    auto: bool,
+) -> f32 {
+    let available = (card_width - 2. * crate::tokens::CARD_PADDING).max(0.);
+    let mut width = minimum.max(0.);
+    if auto {
+        let natural = child.measure(Constraints::new(Size::default(), Size::new(available, 0.)));
+        width = width.max(natural.width);
+    }
+    width.min(available)
+}
 fn trailing<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     child: &Element<'a, A, P>,
     card_width: f32,
     minimum: f32,
     auto: bool,
 ) -> Size {
-    let available = (card_width - 2. * crate::tokens::CARD_PADDING).max(0.);
-    let mut width = minimum;
-    if auto {
-        let natural = child.measure(Constraints::new(Size::default(), Size::new(available, 0.)));
-        width = width.max(natural.width);
-    }
-    let width = width.min(available);
+    let width = trailing_width(child, card_width, minimum, auto);
     let height = child.height_for(width).max(crate::style::control_height());
     Size::new(width, height)
+}
+fn measure_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
+    card: SettingsCard<'_>,
+    child: &Element<'a, A, P>,
+    limits: Constraints,
+    minimum: f32,
+    auto: bool,
+) -> Size {
+    // A card fills its available row. The trailing control alone cannot
+    // determine the width at which the header wraps and content stacks.
+    let max = limits.max_size();
+    let width = if max.width.is_finite() {
+        max.width
+    } else {
+        card.preferred_width(trailing_width(child, max.width, minimum, auto))
+            .max(limits.min_size().width)
+    };
+    if max.height == 0. {
+        return Size::new(width, 0.);
+    }
+    let content = trailing(child, width, minimum, auto);
+    Size::new(width, card.measured_height(width, content))
 }
 fn make_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     card: SettingsCard<'a>,
@@ -88,10 +117,7 @@ fn make_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 ) -> Element<'a, A, P> {
     Element::with_content(
         control,
-        move |child, c| {
-            let size = trailing(child, c.max_size().width, minimum, auto);
-            Size::new(size.width, card.measured_height(c.max_size().width, size))
-        },
+        move |child, c| measure_card(card, child, c, minimum, auto),
         move |child, ui, r| {
             in_card(ui, r, |ui, r| {
                 let size = trailing(&child, ui.card_width(), minimum, auto);

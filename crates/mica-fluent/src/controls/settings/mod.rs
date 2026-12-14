@@ -69,6 +69,20 @@ impl<'a> SettingsCard<'a> {
             ICON_COLUMN
         }
     }
+    fn header_min() -> f32 {
+        HEADER_MIN * crate::style::text_scale().max(1.)
+    }
+    /// Preferred single-row size when the parent offers unbounded width.
+    pub(crate) fn preferred_width(&self, trailing: f32) -> f32 {
+        let mut header = label_width(self.title, BODY, WEIGHT_NORMAL);
+        if let Some(description) = self.description {
+            header = header.max(label_width(description, CAPTION, WEIGHT_NORMAL));
+        }
+        if trailing > 0. {
+            header = header.max(Self::header_min()) + CONTENT_GAP + trailing;
+        }
+        (2. * PADDING + self.icon_width() + header).min(1_000_000.)
+    }
     /// Includes the measured header and a second row if the content stacks.
     pub fn height_for(&self, width: f32, content_width: f32) -> f32 {
         self.parts((0., 0., width), content_width).bounds.bottom
@@ -106,9 +120,8 @@ impl<'a> SettingsCard<'a> {
             self.icon_width()
         };
         let available = inside - icon_width - nav;
-        let stacked = content.width > 0.
-            && available
-                < HEADER_MIN * crate::style::text_scale().max(1.) + CONTENT_GAP + content.width;
+        let stacked =
+            content.width > 0. && available < Self::header_min() + CONTENT_GAP + content.width;
         let header_width = if stacked || content.width <= 0. {
             available
         } else {

@@ -3,6 +3,54 @@
 use mica_fluent::{prelude::*, testing::TestApp, uia::Kind};
 
 #[test]
+fn centered_settings_cards_arrange_at_the_width_used_for_measuring() {
+    let mut app = TestApp::new(400., 360., |_| {
+        column()
+            .align_center()
+            .child(settings_card("Keyboard").content(button("Save").on_click(1u8)))
+            .child(button("Next").on_click(2))
+            .child(widget::described_setting(
+                "",
+                "Mouse",
+                "Pointer options",
+                64.,
+                button("Edit").on_click(3),
+            ))
+            .child(button("Done").on_click(4))
+            .into_element()
+    });
+    let nodes = app.semantics(|a| a.to_string());
+    for index in [0, 2] {
+        let action = nodes[index].bounds();
+        assert!(action.bottom <= nodes[index + 1].bounds().top);
+        assert_eq!(action.right, 400. - mica_fluent::tokens::CARD_PADDING);
+    }
+}
+
+#[test]
+fn adaptive_cards_defer_child_height_and_resolve_a_finite_intrinsic_width() {
+    use mica_fluent::layout::{Constraints, Size};
+
+    let visits = std::cell::Cell::new(0);
+    let mut card = Element::<u8>::empty().measured(|_| {
+        visits.set(visits.get() + 1);
+        Size::new(64., 40.)
+    });
+    for _ in 0..10 {
+        card = settings_card("Layout").content(card);
+    }
+    assert!(card.height_for(640.) >= 40.);
+    assert!(visits.get() <= 2, "{} measurements", visits.get());
+
+    let natural = card.measure(Constraints::new(
+        Size::default(),
+        Size::new(f32::INFINITY, f32::INFINITY),
+    ));
+    assert!(natural.width.is_finite() && natural.width > 64.);
+    assert_eq!(natural.height, card.height_for(natural.width));
+}
+
+#[test]
 fn nested_builders_reflow_cards_and_deliver_typed_actions() {
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Action {
