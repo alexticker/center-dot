@@ -2,8 +2,7 @@
 //! layout, input, and rendering share the same [Element] tree.
 use crate::{
     Element,
-    element::Rect,
-    layout::{Align, Constraints, Justify, Size},
+    layout::{Align, FlowLayout, Justify, arrange_taffy, taffy},
 };
 
 /// A component can return `impl IntoElement<'a, Action>` to hide its builder.
@@ -33,10 +32,7 @@ pub fn row<'a, A, P>() -> Flow<'a, A, P> {
 
 #[must_use = "add the flow to a parent or call into_element"]
 pub struct Flow<'a, A, P> {
-    vertical: bool,
-    align: Align,
-    justify: Justify,
-    gap: f32,
+    layout: FlowLayout,
     padding: f32,
     children: Vec<Element<'a, A, P>>,
 }
@@ -44,10 +40,10 @@ pub struct Flow<'a, A, P> {
 impl<'a, A, P> Flow<'a, A, P> {
     fn new(vertical: bool) -> Self {
         Self {
-            vertical,
-            align: Align::Stretch,
-            justify: Justify::Start,
-            gap: 0.,
+            layout: FlowLayout {
+                vertical,
+                ..FlowLayout::default()
+            },
             padding: 0.,
             children: Vec::new(),
         }
@@ -56,6 +52,16 @@ impl<'a, A, P> Flow<'a, A, P> {
     pub fn child(mut self, child: impl IntoElement<'a, A, P>) -> Self {
         self.children.push(child.into_element());
         self
+    }
+
+    /// Add a flex item with its own sizing, margins or alignment. Items added
+    /// with [Self::child] keep Mica's intrinsic sizing and collapse when empty.
+    pub fn item(mut self, style: taffy::Style, child: impl IntoElement<'a, A, P>) -> Self {
+        if style.display == taffy::Display::None {
+            return self;
+        }
+        self.layout.styles.push((self.children.len(), style));
+        self.child(child)
     }
 
     pub fn children<C: IntoElement<'a, A, P>>(
@@ -68,7 +74,7 @@ impl<'a, A, P> Flow<'a, A, P> {
     }
 
     pub fn gap(mut self, gap: f32) -> Self {
-        self.gap = gap.max(0.);
+        self.layout.gap = gap.max(0.);
         self
     }
 
@@ -79,13 +85,13 @@ impl<'a, A, P> Flow<'a, A, P> {
 
     /// Position or stretch each child along the cross axis.
     pub fn align(mut self, align: Align) -> Self {
-        self.align = align;
+        self.layout.align = align;
         self
     }
 
     /// Distribute extra space along the main axis, preserving the minimum gap.
     pub fn justify(mut self, justify: Justify) -> Self {
-        self.justify = justify;
+        self.layout.justify = justify;
         self
     }
 }
@@ -95,19 +101,17 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> IntoElement<'a, A, 
 {
     fn into_element(self) -> Element<'a, A, P> {
         let Self {
-            vertical,
-            align,
-            justify,
-            gap,
+            layout,
             padding,
             children,
         } = self;
         let flow = Element::panel(children, move |c, nodes| {
-            if vertical {
-                stack(c, nodes, gap, align, justify)
-            } else {
-                horizontal(c, nodes, gap, align, justify)
-            }
+            layout.arrange(
+                c,
+                nodes.len(),
+                |i| nodes[i].can_measure_children(),
+                |i, limits| nodes[i].measure(limits),
+            )
         });
         if padding > 0. {
             flow.inset([padding; 4])
@@ -117,115 +121,286 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> IntoElement<'a, A, 
     }
 }
 
-fn stack<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    c: Constraints,
-    nodes: &[Element<'a, A, P>],
-    gap: f32,
-    align: Align,
-    justify: Justify,
-) -> (Size, Vec<Rect>) {
-    let max = c.max_size();
-    let height = if max.height == 0. { 0. } else { f32::INFINITY };
-    let limits = Constraints::new(
-        Size::new(align.minimum(c.min_size().width), 0.),
-        Size::new(max.width, height),
-    );
-    let mut natural = Size::default();
-    let mut cells = Vec::with_capacity(nodes.len());
-    let mut count: usize = 0;
-    for child in nodes {
-        let size = child.measure(limits);
-        count += usize::from(size.height > 0.);
-        natural.width = natural.width.max(size.width);
-        natural.height += size.height;
-        cells.push(size.at(0., 0.));
-    }
-    natural.height += gap * count.saturating_sub(1) as f32;
-    let size = c.constrain(natural);
-    let (mut y, gap) = justify.spacing(size.height - natural.height, gap, count);
-    for cell in &mut cells {
-        if align == Align::Stretch {
-            cell.right = size.width;
-        } else {
-            cell.left = align.offset(size.width - cell.right);
-            cell.right += cell.left;
+impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
+    /// Arrange direct children with Taffy Flexbox or CSS Grid. Each style
+    /// belongs to its child slot. Nested elements still measure and arrange
+    /// their own contents, so grids and flows can contain arbitrary controls.
+    /// Each panel forms its own containing block for absolute or fixed slots.
+    /// A child occupies its slot's content box, inside padding and borders.
+    /// A panel or child with `Display::None` is unmounted, including its
+    /// focus targets, shortcuts and accessibility nodes.
+    /// Coordinates stay in logical pixels until rendering.
+    ///
+    /// ```
+    /// use mica_core::{Element, layout::taffy::prelude::*};
+    /// let grid = Style {
+    ///     display: Display::Grid,
+    ///     grid_template_columns: vec![length(72.), fr(1.)],
+    ///     gap: length(8.),
+    ///     ..Style::default()
+    /// };
+    /// let view = Element::<u8>::taffy(grid, [
+    ///     (Style::default(), Element::empty().sized(72., 32.)),
+    ///     (Style::default(), Element::empty().sized(32., 24.)),
+    /// ]);
+    /// assert_eq!(view.height_for(220.), 32.);
+    /// ```
+    pub fn taffy(
+        style: taffy::Style,
+        children: impl IntoIterator<Item = (taffy::Style, Self)>,
+    ) -> Self {
+        if style.display == taffy::Display::None {
+            return Self::empty();
         }
-        cell.top = y;
-        cell.bottom += y;
-        if cell.bottom > cell.top {
-            y = cell.bottom + gap;
-        }
+        // A zero-size box still participates in component preparation and
+        // absolute children may escape it. Omit hidden subtrees at declaration.
+        let (styles, children): (Vec<_>, Vec<_>) = children
+            .into_iter()
+            .filter(|(style, _)| style.display != taffy::Display::None)
+            .unzip();
+        Self::panel(children, move |limits, nodes| {
+            arrange_taffy(limits, &style, &styles, |i, c| nodes[i].measure(c))
+        })
     }
-    (size, cells)
 }
-
-fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
-    c: Constraints,
-    nodes: &[Element<'a, A, P>],
-    gap: f32,
-    align: Align,
-    justify: Justify,
-) -> (Size, Vec<Rect>) {
-    let max = c.max_size();
-    let limits = Constraints::new(Size::default(), max);
-    // Use the grid's zero-height width probe for nested layouts. Resolving
-    // wrapping at every tentative width doubles the work at each row depth.
-    let probe = Constraints::new(Size::default(), Size::new(max.width, 0.));
-    let can_shrink = nodes.len() > 1 && max.width.is_finite();
-    let defer = |node: &Element<'a, A, P>| can_shrink && node.can_measure_children();
-    let mut cells = Vec::with_capacity(nodes.len());
-    let mut required = 0.;
-    for node in nodes {
-        let size = node.measure(if defer(node) { probe } else { limits });
-        required += size.width;
-        cells.push(size.at(0., 0.));
-    }
-    let count = cells.iter().filter(|cell| cell.right > 0.).count();
-    let gaps = count.saturating_sub(1) as f32;
-    let gap = gap.min(max.width / gaps.max(1.));
-    let width = (required + gap * gaps).clamp(c.min_size().width, max.width);
-    let available = (width - gap * gaps).max(0.);
-    let scale = if required > available {
-        available / required
-    } else {
-        1.
-    };
-    let (mut x, gap) = justify.spacing(available - required, gap, count);
-    let mut height = c.min_size().height;
-    for (node, cell) in nodes.iter().zip(&mut cells) {
-        let w = (cell.right * scale).min((width - x).max(0.));
-        if max.height > 0.
-            && (align != Align::Stretch || height < max.height)
-            && (defer(node) || w < cell.right)
-        {
-            cell.bottom = node
-                .measure(Constraints::new(Size::new(w, 0.), Size::new(w, max.height)))
-                .height;
-        }
-        cell.left = x;
-        cell.right = (x + w).min(width);
-        if w > 0. {
-            x = (cell.right + gap).min(width);
-        }
-        height = height.max(cell.bottom);
-    }
-    for cell in &mut cells {
-        if align != Align::Stretch {
-            cell.top = align.offset(height - cell.bottom);
-            cell.bottom += cell.top;
-        } else {
-            cell.bottom = height;
-        }
-    }
-    (Size::new(width, height), cells)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::draw::rect_f;
+    use crate::layout::{Constraints, Size};
 
     type View = Element<'static, u8>;
+
+    #[test]
+    fn flex_items_redistribute_surplus_after_a_maximum_is_reached() {
+        use taffy::prelude::{Style, auto, length};
+        let first = Style {
+            flex_grow: 1.,
+            flex_basis: length(0.),
+            min_size: taffy::Size {
+                width: length(36.),
+                height: auto(),
+            },
+            max_size: taffy::Size {
+                width: length(60.),
+                height: auto(),
+            },
+            ..Style::default()
+        };
+        let second = Style {
+            flex_grow: 2.,
+            flex_basis: length(0.),
+            ..Style::default()
+        };
+        let row = row()
+            .gap(8.)
+            .child(View::empty().sized(24., 20.))
+            .item(first, View::empty().key("one"))
+            .item(second, View::empty().key("two"))
+            .into_element();
+        for (width, one, two) in [(100., 36., 24.), (190., 50., 100.), (280., 60., 180.)] {
+            let frame = rect_f(10., 4., width, 32.);
+            assert_eq!(
+                row.section("one".into(), frame),
+                Some(rect_f(42., 4., one, 32.))
+            );
+            assert_eq!(
+                row.section("two".into(), frame),
+                Some(rect_f(50. + one, 4., two, 32.))
+            );
+        }
+    }
+
+    #[test]
+    fn grid_has_fractional_tracks_spans_and_padding_at_nonzero_origins() {
+        use taffy::prelude::{Display, Style, fr, length, line, span};
+        let grid = Style {
+            display: Display::Grid,
+            grid_template_columns: vec![length(40.), fr(1.), fr(2.)],
+            grid_template_rows: vec![length(20.), fr(1.)],
+            padding: length(8.),
+            gap: length(4.),
+            ..Style::default()
+        };
+        let span = Style {
+            grid_column: taffy::Line {
+                start: line(2),
+                end: span(2),
+            },
+            grid_row: line(2),
+            ..Style::default()
+        };
+        let cell = Style {
+            grid_column: line(3),
+            grid_row: line(1),
+            ..Style::default()
+        };
+        let panel = View::taffy(
+            grid,
+            [
+                (span, View::empty().key("both")),
+                (cell, View::empty().key("last")),
+            ],
+        );
+        let frame = rect_f(12., 6., 244., 80.);
+        assert_eq!(
+            panel.section("both".into(), frame),
+            Some(rect_f(64., 38., 184., 40.))
+        );
+        assert_eq!(
+            panel.section("last".into(), frame),
+            Some(rect_f(128., 14., 120., 20.))
+        );
+    }
+
+    #[test]
+    fn percent_width_aspect_ratio_margin_and_absolute_insets_are_resolved_by_the_parent() {
+        use taffy::prelude::{AlignItems, Position, Style, auto, length, percent};
+        let parent = Style {
+            align_items: AlignItems::CENTER,
+            ..Style::default()
+        };
+        let image = Style {
+            size: taffy::Size {
+                width: percent(0.5),
+                height: auto(),
+            },
+            margin: length(4.),
+            aspect_ratio: Some(2.),
+            ..Style::default()
+        };
+        let badge = Style {
+            position: Position::Absolute,
+            inset: taffy::Rect {
+                top: length(4.),
+                right: length(6.),
+                left: auto(),
+                bottom: auto(),
+            },
+            size: length(10.),
+            ..Style::default()
+        };
+        let panel = View::taffy(
+            parent,
+            [
+                (image, View::empty().key("image")),
+                (badge, View::empty().key("badge")),
+            ],
+        );
+        let frame = rect_f(0., 0., 200., 80.);
+        assert_eq!(
+            panel.section("image".into(), frame),
+            Some(rect_f(4., 15., 100., 50.))
+        );
+        assert_eq!(
+            panel.section("badge".into(), frame),
+            Some(rect_f(184., 4., 10., 10.))
+        );
+    }
+
+    #[test]
+    fn flex_padding_and_borders_reduce_both_wrapping_width_and_arranged_content() {
+        use taffy::prelude::{Style, length};
+        let item = Style {
+            padding: length(4.),
+            border: length(2.),
+            min_size: length(0.),
+            ..Style::default()
+        };
+        let label = View::empty()
+            .measured(|c| Size::new(120., if c.max_size().width < 90. { 40. } else { 20. }))
+            .key("label");
+        let panel = row().item(item, label).into_element();
+        assert_eq!(panel.height_for(100.), 52.);
+        assert_eq!(
+            panel.section("label".into(), rect_f(8., 4., 100., 52.)),
+            Some(rect_f(14., 10., 88., 40.))
+        );
+    }
+
+    #[test]
+    fn a_styled_row_uses_the_final_width_to_measure_wrapped_text() {
+        use taffy::prelude::{Style, length};
+        let style = || Style {
+            min_size: length(0.),
+            ..Style::default()
+        };
+        let paragraph = View::empty()
+            .measured(|c| Size::new(120., if c.max_size().width < 100. { 40. } else { 20. }));
+        let row = View::taffy(
+            Style::default(),
+            [
+                (style(), paragraph),
+                (style(), View::empty().sized(80., 12.)),
+            ],
+        );
+        assert_eq!(
+            row.measure(Constraints::new(Size::default(), Size::new(150., 300.))),
+            Size::new(150., 40.)
+        );
+        assert_eq!(row.height_for(200.), 20.);
+    }
+
+    #[test]
+    fn large_columns_measure_ordinary_items_once() {
+        let visits = std::cell::Cell::new(0);
+        let items = column()
+            .gap(4.)
+            .children((0..4096).map(|_| {
+                Element::<u8>::empty().measured(|_| {
+                    visits.set(visits.get() + 1);
+                    Size::new(36., 16.)
+                })
+            }))
+            .into_element();
+        assert_eq!(items.height_for(240.), 4096. * 20. - 4.);
+        assert_eq!(visits.get(), 4096);
+    }
+
+    #[test]
+    fn nested_styled_flex_rows_only_probe_width_until_the_final_measurement() {
+        use taffy::prelude::{Style, length};
+        let visits = std::cell::Cell::new(0);
+        let mut child = Element::<u8>::empty().measured(|c| {
+            visits.set(visits.get() + 1);
+            Size::new(256., if c.max_size().width < 1. { 40. } else { 20. })
+        });
+        for _ in 0..9 {
+            let style = || Style {
+                min_size: length(0.),
+                ..Style::default()
+            };
+            child = Element::taffy(
+                Style::default(),
+                [
+                    (style(), child),
+                    (style(), Element::empty().sized(256., 8.)),
+                ],
+            );
+        }
+        assert_eq!(child.height_for(128.), 40.);
+        assert!(visits.get() <= 10, "{} leaf measurements", visits.get());
+    }
+
+    #[test]
+    fn nested_grid_cells_reuse_identical_intrinsic_measurements() {
+        use taffy::prelude::{Display, Style, fr};
+        let visits = std::cell::Cell::new(0);
+        let mut child = Element::<u8>::empty().measured(|_| {
+            visits.set(visits.get() + 1);
+            Size::new(96., 20.)
+        });
+        for _ in 0..7 {
+            let grid = Style {
+                display: Display::Grid,
+                grid_template_columns: vec![fr(1.)],
+                ..Style::default()
+            };
+            child = Element::taffy(grid, [(Style::default(), child)]);
+        }
+        assert_eq!(child.height_for(128.), 20.);
+        assert!(visits.get() <= 8, "{} leaf measurements", visits.get());
+    }
 
     #[test]
     fn flow_alignment_and_justification_skip_collapsed_items_on_both_axes() {
@@ -324,12 +499,18 @@ mod tests {
         let wrap = View::empty()
             .measured(|c| Size::new(120., if c.max_size().width >= 100. { 20. } else { 40. }));
         let children = [wrap, View::empty().sized(80., 20.)];
-        let (size, cells) = horizontal(
+        let layout = FlowLayout {
+            vertical: false,
+            gap: 10.,
+            align: Align::Center,
+            justify: Justify::Start,
+            styles: Vec::new(),
+        };
+        let (size, cells) = layout.arrange(
             Constraints::for_width(160.),
-            &children,
-            10.,
-            Align::Center,
-            Justify::Start,
+            children.len(),
+            |i| children[i].can_measure_children(),
+            |i, c| children[i].measure(c),
         );
         assert_eq!(size, Size::new(160., 40.));
         assert_eq!(

@@ -1,4 +1,8 @@
-use super::{Constraints, Rect, Size};
+use super::{
+    Constraints, Rect, Size,
+    engine::{Child, bounded, layout},
+};
+use taffy::{self as t, Style, prelude::length};
 
 /// Lay out children from left to right and break before a child that would
 /// exceed the available width. Each row is as tall as its tallest child.
@@ -6,23 +10,37 @@ use super::{Constraints, Rect, Size};
 /// The returned rectangles are relative to the container's top-left corner.
 pub fn wrap(limits: Constraints, gap: Size, children: &[Size]) -> (Size, Vec<Rect>) {
     let max = limits.max_size();
-    let mut x = 0.;
-    let mut y = 0.;
-    let mut size = Size::default();
-    let mut cells = Vec::with_capacity(children.len());
-    for child in children {
-        let width = child.width.min(max.width);
-        if x > 0. && x + width > max.width {
-            x = 0.;
-            y = (size.height + gap.height).min(max.height);
-        }
-        let cell = Size::new(width, child.height.min(max.height - y)).at(x, y);
-        size.width = size.width.max(cell.right);
-        size.height = size.height.max(cell.bottom);
-        cells.push(cell);
-        x = cell.right + gap.width;
+    let style = Style {
+        flex_wrap: t::FlexWrap::Wrap,
+        align_items: t::AlignItems::START,
+        align_content: t::AlignContent::START,
+        gap: t::Size {
+            width: length(gap.width),
+            height: length(gap.height),
+        },
+        ..bounded(limits)
+    };
+    let item = Style {
+        flex_shrink: 0.,
+        min_size: length(0.),
+        ..Style::default()
+    };
+    let items = children
+        .iter()
+        .map(|size| {
+            Child::intrinsic(
+                &item,
+                Size::new(size.width.min(max.width), size.height),
+                false,
+            )
+        })
+        .collect();
+    let (size, mut cells) = layout(limits, &style, items, &mut |i, c| c.constrain(children[i]));
+    for cell in &mut cells {
+        cell.top = cell.top.min(max.height);
+        cell.bottom = cell.bottom.min(max.height);
     }
-    (limits.constrain(size), cells)
+    (size, cells)
 }
 
 #[cfg(test)]

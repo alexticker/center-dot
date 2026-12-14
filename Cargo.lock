@@ -63,6 +63,7 @@ checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 name = "center-dot"
 version = "0.3.0"
 dependencies = [
+ "mica-core",
  "mica-fluent",
  "resvg",
  "semver",
@@ -244,6 +245,7 @@ name = "mica-core"
 version = "0.1.0"
 dependencies = [
  "ouroboros",
+ "taffy",
  "unicode-segmentation",
  "windows",
  "windows-core",
@@ -264,6 +266,7 @@ dependencies = [
 name = "mica-gallery"
 version = "0.1.0"
 dependencies = [
+ "mica-core",
  "mica-fluent",
  "windows",
  "windows-core",
@@ -505,6 +508,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
+name = "slotmap"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
+dependencies = [
+ "version_check",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -555,6 +567,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "taffy"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b"
+dependencies = [
+ "serde",
+ "slotmap",
+ "smallvec",
 ]
 
 [[package]]

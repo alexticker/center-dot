@@ -13,11 +13,16 @@
 //! assert_eq!(label.right, 272.);
 //! assert_eq!(control.left, 280.);
 //! ```
+mod engine;
 mod flow;
 mod grid;
 mod wrap;
+pub(crate) use engine::arrange_taffy;
+pub(crate) use flow::FlowLayout;
 pub use flow::{Align, Justify};
 pub use grid::{Constraints, Grid, GridCell, GridLayout, MeasuredGrid, Size};
+/// Native styles for [crate::Element::taffy] and [crate::element::builders::Flow::item].
+pub use taffy;
 pub use wrap::wrap;
 
 #[cfg(test)]
