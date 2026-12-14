@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-[`mica-fluent`](src/lib.rs) 为 Windows 桌面应用提供 Fluent 控件、主题和设计参数。[`mica-core`](../mica-core/src/lib.rs) 负责布局、响应式状态、Direct2D、DirectWrite 和 Windows UI Automation（UIA）。应用只需依赖 `mica-fluent`，通过一棵 [`Element`](../mica-core/src/element/mod.rs) 树声明整个窗口。
+[Mica Core](../mica-core/README.zh-CN.md) 提供声明树、布局、状态、窗口和测试宿主。[Mica Fluent](src/lib.rs) 提供封装后的组件和对应的 Fluent 样式。使用两层能力的应用需显式依赖两个包。
 
 ## 源码分工
 
@@ -15,7 +15,7 @@
 | [controls](src/controls/mod.rs) | 具体组件的测量、交互、语义和组合逻辑 |
 | [paint](src/paint/mod.rs) | 复用绘制方法，同一外观供静态控件与绑定控件使用 |
 | [theme](src/theme/mod.rs) | Fluent 配色、设计参数及随文字缩放变化的尺寸 |
-| [host](src/host/mod.rs) | 为[原生窗口](src/host/window.rs)、弹出菜单和[无窗口测试](src/host/testing.rs)提供 Fluent 默认资源 |
+| [Fluent](src/lib.rs) | 向 Core 宿主提供组件外观和测试色板 |
 
 新增组件时，先用引擎的公开协议实现控件，再从 `widget` 提供声明入口。只有可以脱离 Fluent 复用的机制才进入 [Mica Core](../mica-core/README.zh-CN.md)。[Gallery](../mica-gallery/src/main.rs) 是独立应用，和 CenterDot 一样只依赖组件库。
 
@@ -69,13 +69,15 @@ pwsh -File scripts/coverage.ps1 -IncludeDesktop
 
 ```toml
 [dependencies]
+mica-core = { path = "crates/mica-core" }
 mica-fluent = { path = "crates/mica-fluent" }
 ```
 
-Fluent 入口 `window::run` 配置[主题色板](src/theme/mod.rs)和工具提示绘制逻辑。[窗口宿主](../mica-core/src/platform/window/mod.rs)负责 Win32 消息、DPI 变化、绘制和 UIA。`view` 根据当前状态声明整个窗口，`event` 处理操作并更新状态。滚动页面在布局时自动测量内容高度。
+将 `Fluent::appearance()` 传入 [Core 窗口宿主](../mica-core/src/platform/window/mod.rs)，为组件指定色板和工具提示外观。宿主处理输入、DPI、渲染和自动化访问。
 
 ```rust
-use mica_fluent::{
+use mica_fluent::{Fluent, prelude::*};
+use mica_core::{
     prelude::*,
     window::{self, Application, Context, Event},
 };
@@ -110,17 +112,17 @@ impl Application for Counter {
 }
 
 fn main() {
-    window::run(Counter::default()).expect("Window creation failed");
+    window::run_with([Counter::default()], Fluent::appearance()).expect("Window creation failed");
 }
 ```
 
-使用 `window::run_many` 可同时启动多个同类型的窗口。在事件处理函数中，`ctx.open_window(other)` 可在同一 UI 线程上打开另一种类型的窗口。每个窗口都有独立的运行时和无障碍树。最后一个窗口关闭后，消息循环退出。
+使用 `window::run_with` 可同时启动多个同类型的窗口。在事件处理函数中，`ctx.open_window(other)` 可在同一 UI 线程上打开另一种类型的窗口。每个窗口都有独立的运行时和无障碍树。最后一个窗口关闭后，消息循环退出。
 
 ## 组合控件
 
-导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/builders/mod.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
+导入 `mica_core::prelude::*` 和 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/builders/mod.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
 
-[单选按钮和列表项](src/builders/selection.rs)的选中状态支持布尔值或绑定。例如，`radio_button("私有").selected(bind("private", move || private.get())).on_select(Action::Private)` 从模型读取选中状态。同级的重复控件需要不同的键。层级数据用 [`widget::tree`](src/widget/collections.rs)，虚拟网格用 [`widget::virtual_grid`](src/widget/collections.rs)，两者都会根据容器分配的宽度布局。
+`button(label).enabled(can_save).accent_if(primary).on_click(action)` 可分别接收常量、信号或派生属性。每个属性单独跟踪依赖，同一批修改只投影一次按钮。用 `Element::provide(ButtonStyle { accent: true }, || content())` 设置子树默认外观。显式传给构建器的选项优先。参见[属性测试](tests/properties.rs)和[局部样式](tests/incremental.rs)。
 
 ## 布局与滚动
 
@@ -139,7 +141,7 @@ fn main() {
 - 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/mod.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
 - [运行时](../mica-core/src/rendering/scene/mod.rs)在栈、网格、内边距、样式和滚动视口中都保留绑定。布局稳定时，只更新变化的输入目标，并按原顺序重绘与脏区相交的内容。结构或尺寸变化、鼠标捕获、环境改变，或脏区覆盖一次性绘制内容时，仍可能重新构建视图。
 - 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。父区域之外的子项也参与边界计算。若移动后的内容超出原脏区，运行时会补绘遗漏的区域。
-- [`Task<T, E>`](../mica-core/src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
+- 用 `scope.resource::<T, E>()` 创建随组件卸载的[异步资源](../mica-core/src/reactive/resource.rs)，在 UI 线程读取响应式状态。只有最近一次请求能提交结果。长任务应检查取消令牌。共享工作队列有容量上限，队满会返回 `Busy`。
 
 ## 交互示例
 
@@ -179,7 +181,8 @@ UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 
 测试滚动页面时，在声明中使用 `env.scroll`，通过 `app.set_fixed` 指定哪些控件位置固定。宿主会处理滚轮、滚动条拖动、翻页键、Tab 键和 UIA 滚入请求。可以用 `app.runtime().scroll_position()` 断言实际偏移。[宿主测试](src/tests/host.rs)还覆盖嵌套视口与窗口大小变化。
 
 ```rust
-use mica_fluent::{prelude::*, testing::TestApp};
+use mica_core::{prelude::*, testing::TestApp};
+use mica_fluent::prelude::*;
 
 #[test]
 fn updates_preserve_keyboard_focus() {

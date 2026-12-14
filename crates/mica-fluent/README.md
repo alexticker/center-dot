@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-[`mica-fluent`](src/lib.rs) provides Fluent controls, themes and design tokens for Windows desktop apps. [`mica-core`](../mica-core/src/lib.rs) handles layout, reactive state, Direct2D, DirectWrite and Windows UI Automation (UIA). Applications can depend on `mica-fluent` alone and declare the window as one [`Element`](../mica-core/src/element/mod.rs) tree.
+Use [Mica Core](../mica-core/README.md) for the declarative tree, layout, state, windows and tests. [Mica Fluent](src/lib.rs) adds the components and their Fluent styling. Applications using both layers declare both dependencies.
 
 ## Source layout
 
@@ -15,7 +15,7 @@ Fluent follows the [Core layout](../mica-core/README.md#source-layout). Only `li
 | [controls](src/controls/mod.rs) | Measurement, interaction, semantics and composition for individual controls |
 | [paint](src/paint/mod.rs) | Visuals shared by static and bound controls |
 | [theme](src/theme/mod.rs) | Fluent colors, design tokens and metrics that follow text scaling |
-| [host](src/host/mod.rs) | Fluent defaults for [native windows](src/host/window.rs), popups and [headless tests](src/host/testing.rs) |
+| [Fluent](src/lib.rs) | Appearance and test palette for Core hosts |
 
 Build controls with the engine's public protocols and expose their constructors through `widget`. Keep [Mica Core](../mica-core/README.md) independent of Fluent styling and application decisions. The [Gallery](../mica-gallery/src/main.rs) is a separate application. Like CenterDot, it uses Mica through the component library alone.
 
@@ -69,13 +69,15 @@ This package inherits workspace dependencies and is marked `publish = false`. Us
 
 ```toml
 [dependencies]
+mica-core = { path = "crates/mica-core" }
 mica-fluent = { path = "crates/mica-fluent" }
 ```
 
-The Fluent entry point `window::run` installs the [palette](src/theme/mod.rs) and tooltip painter. The [window host](../mica-core/src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. The root page measures its scrollable content during layout.
+Pass `Fluent::appearance()` to the [Core window host](../mica-core/src/platform/window/mod.rs) for the Fluent palette and tooltip painter. The host owns input, DPI, rendering and UI Automation.
 
 ```rust
-use mica_fluent::{
+use mica_fluent::{Fluent, prelude::*};
+use mica_core::{
     prelude::*,
     window::{self, Application, Context, Event},
 };
@@ -110,17 +112,17 @@ impl Application for Counter {
 }
 
 fn main() {
-    window::run(Counter::default()).expect("Window creation failed");
+    window::run_with([Counter::default()], Fluent::appearance()).expect("Window creation failed");
 }
 ```
 
-`window::run_many` starts several windows of the same application type. In an event handler, `ctx.open_window(other)` can open a different application type on the same UI thread. Each window has its own runtime and accessibility tree. The message loop exits when the last window closes.
+`window::run_with` starts several windows of the same application type. In an event handler, `ctx.open_window(other)` can open a different application type on the same UI thread. Each window has its own runtime and accessibility tree. The message loop exits when the last window closes.
 
 ## Composing controls
 
-Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/builders/mod.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
+Import `mica_core::prelude::*` and `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/builders/mod.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
 
-[Radio buttons and list rows](src/builders/selection.rs) accept either a boolean or a binding. For example, `radio_button("Private").selected(bind("private", move || private.get())).on_select(Action::Private)` keeps selection in the model. For repeated values, assign a distinct key to each sibling. Use [`widget::tree` and `widget::virtual_grid`](src/widget/collections.rs) for hierarchical and virtualized content. Both take their width from the layout slot.
+Use `button(label).enabled(can_save).accent_if(primary).on_click(action)` with values, signals or derived properties. Each reactive field follows only its own dependencies. The runtime coalesces writes before projecting the button. For a subtree default, use `Element::provide(ButtonStyle { accent: true }, || content())`. Explicit builder options win. See [property tests](tests/properties.rs) and [scoped defaults](tests/incremental.rs).
 
 ## Layout and scrolling
 
@@ -139,7 +141,7 @@ Create signals through `env.runtime` on the UI thread and keep them in your mode
 - Use `bind(key, read)` for button labels, slider values, toggle state and checkboxes, e.g. `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`. A checkbox value of `None` displays a mixed selection. See [`widget::button_enabled`, `widget::text_value` and `widget::progress_value`](src/widget/mod.rs) for further bindings and the [Gallery previews](../mica-gallery/src/samples/preview.rs) for usage.
 - The [runtime](../mica-core/src/rendering/scene/mod.rs) retains bindings under stacks, grids, padding, styles and viewports. When geometry stays stable, it reprojects only changed targets and replays intersecting visuals in paint order. Structural or layout changes, active capture, environment changes and overlap with one-shot paint callbacks can require a full view pass.
 - For application-owned fields, mark each dependent with `.invalidate_on(key)` and call `input.invalidate_keys([field, preview])`. The runtime tracks descendant bounds through scrolling, clipping and DPI. When content moves outside the last damage region, it schedules a follow-up paint for uncovered areas. Multiple regions can be repainted in one frame. A missing key returns `false` so the host can request a full repaint. See the [CenterDot field](../../src/ui/fields.rs) and [host](../../src/app/render.rs).
-- [`Task<T, E>`](../mica-core/src/reactive/task.rs) runs work outside the UI thread. Starting a new request cancels the previous token. Check `is_cancelled()` inside long tasks and use the window's repaint notifier to wake the UI. Read results on the UI thread with `take()`.
+- Start a scoped [resource](../mica-core/src/reactive/resource.rs) with `scope.resource::<T, E>()`. Read its reactive state on the UI thread. New loads supersede prior results. Long-running work should check its cancellation token. The shared worker queue is bounded and can report `Busy`.
 
 ## Interactive examples
 
@@ -179,7 +181,8 @@ Implement [`Retained`](../mica-core/src/rendering/mod.rs) once for both `Element
 For a scrolling page, use `env.scroll` in the declaration and pass the application's pinned-control predicate to `app.set_fixed`. The host routes wheel movement, thumb drags, page keys, Tab and UIA reveal requests. Assert the resulting offset through `app.runtime().scroll_position()`. The [host tests](src/tests/host.rs) also cover nested viewports and resize.
 
 ```rust
-use mica_fluent::{prelude::*, testing::TestApp};
+use mica_core::{prelude::*, testing::TestApp};
+use mica_fluent::prelude::*;
 
 #[test]
 fn updates_preserve_keyboard_focus() {

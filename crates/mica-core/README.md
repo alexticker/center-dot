@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-`mica-core` is a Windows UI runtime for Rust. The [Fluent component library](../mica-fluent/README.md) depends on this crate. CenterDot and the [Gallery](../mica-gallery/src/main.rs) can use the entire stack through `mica-fluent`.
+Mica Core provides a Windows UI runtime and [unstyled primitives](src/primitives/mod.rs). [Mica Fluent](../mica-fluent/README.md) implements themed components with these public contracts. CenterDot and the [Gallery](../mica-gallery/src/main.rs) depend on both crates.
 
 ## Source layout
 
@@ -42,9 +42,41 @@ Use `wrap_child` for a decorator that locates content within its assigned rectan
 
 `row()` and `column()` share [alignment and spacing rules](src/layout/flow.rs). Use `align(Align::Center)` across the flow and `justify(Justify::SpaceBetween)` to distribute extra space between visible children. On a single element, `align(Align::End, Align::Center)` places it at the right edge and centers it vertically. Section lookup, drawing and hit testing share the arranged rectangles.
 
-One `WindowRuntime` owns each window's [frame state](src/runtime/frame.rs). Controls borrow `WidgetContext` during presentation. The [declaration](src/element/retained.rs) owns measurement and subscriptions. The [scene](src/rendering/scene/mod.rs) handles clipping and replay. Static values and reactive bindings share the same `Retained` implementation. A fully static panel can paint without retaining a command list.
+One `WindowRuntime` owns each window's [frame state](src/runtime/frame.rs). Controls borrow `WidgetContext` during presentation. The [declaration](src/element/retained.rs) owns measurement and subscriptions. The [scene](src/rendering/scene/mod.rs) handles clipping and replay. Static values and reactive bindings share the same `Retained` implementation. Static interactive controls retain their projections for hover changes. A panel of plain decorations can skip the scene cache.
 
 Inspect `frame_stats().path` to distinguish a declaration, a replay and a rebuild with its reason. `cached_commands` counts the retained commands. Calling `invalidate`, `invalidate_node` or `invalidate_keys` marks application data as potentially changed, even when a signal fires in the same frame. The [regression tests](tests/subtree_damage.rs) check pixels, focus, clipping and update scope together.
+
+## Runtime contracts
+
+- [Control and Skin](src/primitives/mod.rs) separate behavior and automation from measurement and painting. The eight primitives are Button, Link, ListRow, Toggle, Radio, Slider, Label and Progress. A custom primitive can implement the same contracts.
+- [Prop](src/reactive/prop.rs) accepts constants, signals, memos and derived values. Use `map` and `zip` for independently tracked inputs. A leaf can use `property`, a decoration can use `decoration`, and structural changes can use `watch` or keyed `observe`.
+- [Templates and named slots](src/element/template.rs) let content borrow model data. Providers are type scoped. Pass a signal to [Context](src/element/context.rs) for mutable shared data. Register `on_mount` and `on_cleanup` in a component factory. Mount runs after presentation, and a standalone measurement never mounts a component.
+- [Taffy](src/layout/engine.rs) computes flex and grid placement. Use `row().item(style, child)` to customize a flex item or `Element::taffy(style, children)` for CSS Grid. The explicit `Track` API retains its own intrinsic sizing rules.
+- [Keyed memoization](src/element/retained/cache.rs) caches owned retained leaves. Pass model and inherited style revisions in the version. Structural changes still traverse the order and arrange rows. Use [ItemsRepeater](src/element/repeater.rs) to bound work by viewport size.
+- [Routed events](src/input/events/mod.rs) support capture, bubbling, command mapping, shortcuts and local focus traversal. Native and offscreen windows share the same dispatcher.
+- [Animation](src/animation/mod.rs) supports timed transitions, damped springs and repeating keyframes. Bind a target with `Element::animated_prop` or declare a `timeline`. Use `TestHost::tick` to advance active visuals only. [Tests](tests/motion.rs) cover reversals, reduced motion, clipping and idle shutdown. A full-client invalidation or overlap with immediate content can still trigger a declaration.
+- A [Resource](src/reactive/resource.rs) publishes the latest result on the UI thread. The built-in hosts drain completions. Custom hosts install a task waker and drain tasks on the UI thread. Cancellation is cooperative.
+
+## Drive a visual from a signal
+
+The signal below controls distance in DIPs. A new target during motion preserves the spring's current position and velocity. The visual reserves enough space for its full travel. The painter clamps overshoot to that space.
+
+```rust
+use mica_core::{draw::{fill_rect, rect_f}, prelude::*};
+
+fn meter(value: Signal<f32>) -> Element<'static, u8> {
+    Element::animated_prop(
+        "meter", value, Transition::spring(Spring::new(3., 0.85)),
+        |surface, area, width: f32| {
+            let width = width.clamp(0., (area.right - area.left).max(0.));
+            let bar = rect_f(area.left, area.top, width, area.bottom - area.top);
+            fill_rect(surface.rt, bar, surface.pal.accent);
+        },
+    ).sized(160., 4.)
+}
+```
+
+Use the host's runtime to create the signal. A stateful component must know its mounted parent before its content can be measured. Let a panel measure it or call `prepare(ui)` in a custom host. A declaration measured outside the host is for standalone inspection only.
 
 ## Verify incremental work
 
