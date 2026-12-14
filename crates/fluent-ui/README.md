@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-A Rust crate for Windows desktop apps using Direct2D, DirectWrite and Windows UI Automation (UIA). A window can mix per-frame controls and retained components. The app owns domain data, actions and translations.
+Build Windows desktop apps in Rust with Direct2D, DirectWrite and Windows UI Automation (UIA). Return the whole window as an [`Element`](src/element/mod.rs) tree. The application owns its data, actions and translations.
 
 ## Run the Gallery
 
@@ -12,13 +12,13 @@ Use a Windows desktop with Rust and the MSVC build tools. Run these commands fro
 cargo run -p fluent-ui --example gallery
 ```
 
-The [Gallery](examples/gallery/main.rs) opens with **Featured**, **Recent** and **Favorites**. Open a preview to interact with the control, then expand **Source code** to copy its Rust drawing function. **All controls** and the five categories support both grid and list layouts. Select the category in a detail page's heading to return to it.
+The [Gallery](examples/gallery/main.rs) opens with **Featured**, **Recent** and **Favorites**. Open a preview to interact with the control, then expand **Source code** to copy its Rust declaration. **All controls** and the five categories support both grid and list layouts. Select the category in a detail page's heading to return to it.
 
 Under **Examples**, try **Input form**, **Color picker** and [Lists and feedback](examples/gallery/components/view.rs) to see controls working together. **Performance** and **Settings** stay at the bottom of the navigation pane.
 
 - Press Ctrl+K or Ctrl+F to search by name, description or category. Use ↑ and ↓ to select a result, Enter to open it and Esc to leave search. Alt+← returns to the previous page and restores its scroll position.
 - Star a control to pin it to Favorites. Home also lists the last nine controls you opened. The Gallery stores both lists in `%LOCALAPPDATA%\FluentUiGallery\library.txt`.
-- To add a sample, register its metadata and Rust code in the [catalog](examples/gallery/samples/catalog.rs), draw its [preview](examples/gallery/samples/preview.rs) and handle actions in [Demo](examples/gallery/samples.rs).
+- To add a sample, register its metadata and Rust code in the [catalog](examples/gallery/samples/catalog.rs), compose its [preview](examples/gallery/samples/preview.rs) and handle actions in [Demo](examples/gallery/samples.rs).
 
 Regular tests run without opening windows. To run the [Gallery checks](tests/gallery-isolated.ps1) while using your desktop, use PowerShell 7.4 or later in an unlocked Windows session. The runner starts the UI Automation client and Gallery on a separate Win32 desktop. It verifies both threads before sending any UI actions and stops if the input desktop changes. It uses a temporary library for favorites and history.
 
@@ -31,7 +31,7 @@ pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/ex
 
 The checks exercise keyboard focus and mouse capture by dragging a slider through messages sent directly to the test window. `-AllSamples` also visits every control, expands its code and checks Back navigation. The observer reports foreground, focus, capture and pointer changes on your desktop. A change alone does not fail the run. Seeing a test process own foreground, focus or capture does. Sampling can miss brief changes. The two desktops share CPU and GPU resources.
 
-Use [gallery.ps1](tests/gallery.ps1) directly only on an idle desktop with Gallery closed. The native window tests also use the current desktop. Run those separately with `cargo test -p fluent-ui --lib platform::tests:: -- --ignored --test-threads=1`.
+Use [gallery.ps1](tests/gallery.ps1) directly only on an idle desktop with Gallery closed. To include native window tests on a private desktop, use `coverage.ps1 -IncludeDesktop` below.
 
 For a custom Cargo target directory, pass the executable path to the script with `-Binary`.
 
@@ -44,9 +44,9 @@ pwsh -File crates/fluent-ui/tests/coverage.ps1
 pwsh -File crates/fluent-ui/tests/coverage.ps1 -IncludeDesktop
 ```
 
-The first command runs without windows. It reports library unit tests alone, then adds Gallery tests. The second command also runs the isolated desktop checks for all samples, the native color dialog and the performance page. Keep the session unlocked for this run. Instrumentation affects timings.
+The first command runs without windows. It reports library unit tests alone, then adds Gallery tests. The second command also tests mouse capture, repainting, tray popup placement and UI Automation hit testing on a private desktop. It then checks all Gallery samples, the native color editor and the performance page. Keep the session unlocked for this run. Instrumentation affects timings.
 
-The per-file CSVs in `target/fluent-ui-coverage/<run>` count instrumented lines under `src/`. They exclude `tests.rs`, `tests/` and inline `#[cfg(test)]` items. Doc tests and ignored tests run separately. The raw LCOV exports retain test code and examples.
+The per-file CSVs in `target/fluent-ui-coverage/<run>` count instrumented lines under `src/`. They exclude `tests.rs`, `tests/` and inline `#[cfg(test)]` items. Doc tests, benchmarks and preview generation run separately. The raw LCOV exports retain test code and examples.
 
 ## Add a window
 
@@ -57,51 +57,37 @@ This package inherits workspace dependencies and is marked `publish = false`. Us
 fluent-ui = { path = "crates/fluent-ui" }
 ```
 
-The [single-window host](src/platform/window/mod.rs) handles Win32 messages, DPI, drawing and UIA. In this example, `paint` draws a heading every frame and mounts a counter once. The [Gallery Button sample](examples/gallery/samples/preview.rs) also uses `Ui::mount`.
+The [window host](src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. For scrollable pages, return the measured content extent from `content_height`.
 
 ```rust
 use fluent_ui::{
-    ScrollBar, Ui, draw::rect_f, layout::Track,
-    reactive::Signal, rendering::View,
+    Element, ViewContext, layout::Track,
     window::{self, Application, Context, Event},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Action { Add, Count }
-
-fn counter(count: Signal<u32>) -> View<Action> {
-    let label = View::text("")
-        .accessible(Action::Count, "Clicks")
-        .bind_text(move || count.get().to_string());
-    View::row(12., [
-        (Track::fixed(104.), View::button("Add", Action::Add).accent()),
-        (Track::flex(1.), label),
-    ])
-}
+enum Action { Add }
 
 #[derive(Default)]
-struct Demo { count: Option<Signal<u32>> }
+struct Counter(u32);
 
-impl Application for Demo {
+impl Application for Counter {
     type Action = Action;
     type Page = ();
     const TITLE: &'static str = "Counter";
-    const LEFT: f32 = 24.;
 
-    fn content_height(&self, _: f32) -> f32 { 112. }
-
-    fn paint(&mut self, ui: &mut Ui<'_, Action, ()>, _: ScrollBar, _: f32) {
-        ui.input.motion.begin((), Self::fixed);
-        ui.section_title(16., "Actions");
-        let count = self.count.get_or_insert_with(|| ui.input.reactive().signal(0));
-        let area = rect_f(ui.left, 56., ui.card_width(), 32.);
-        ui.mount("counter", area, || counter(count.clone()));
+    fn view(&mut self, env: ViewContext<Action>) -> Element<'_, Action> {
+        let count = Element::label(format!("Clicks {}", self.0), 20., env.pal.text_primary);
+        let add = Element::button("Add one", Action::Add, true);
+        Element::column(12., [
+            (Track::content(), count),
+            (Track::content(), add),
+        ]).inset([24.; 4])
     }
 
-    fn event(&mut self, ctx: &mut Context<Self>, event: Event<Action>) -> bool {
-        if let (Event::Activate(Action::Add), Some(n)) = (event, &self.count) {
-            ctx.repaint_from_bindings();
-            n.update(|v| *v = v.saturating_add(1));
+    fn event(&mut self, _: &mut Context<Self>, event: Event<Action>) -> bool {
+        if let Event::Activate(Action::Add) = event {
+            self.0 = self.0.saturating_add(1);
             return true;
         }
         false
@@ -109,19 +95,21 @@ impl Application for Demo {
 }
 
 fn main() {
-    window::run(Demo::default()).expect("Window creation failed");
+    window::run(Counter::default()).expect("Window creation failed");
 }
 ```
 
-## What changes between frames
+`window::run_many` starts several windows of the same application type. In an event handler, `ctx.open_window(other)` can open a different application type on the same UI thread. Each window has its own runtime and accessibility tree. The message loop exits when the last window closes.
 
-- **Identity.** Keep one [`WindowRuntime<A, P>`](src/input/mod.rs) per window. `Input` remains an alias. An action is a message, so multiple controls can send it. Wrap a reorderable row in `ui.keyed(Key("item", item.id), |ui| ... )` with a stable `u64` ID unique among siblings. For a custom hit target use `register_keyed`. Use a live [`NodeId`](src/core/mod.rs) with `focus_node` to target one instance. A removed node's handle expires at the end of the pass.
-- **Lifetime.** Call `Ui::mount` on every pass where the component belongs. Its builder runs once per parent and key. Omitting the component for a pass drops its subscriptions and local state. Keep values that must survive removal in the app. `Ui::retained` also accepts a constructor and a per-frame drawing closure for custom stateful controls. Changing the key or state type replaces the subtree. For data that changes, read a signal in a binding or pass the current value to the per-frame closure. Capturing a new value in the builder alone has no effect on an existing mount.
-- **Bindings.** Create signals from the window's [reactive runtime](src/reactive/mod.rs) on the UI thread. `get` tracks a dependency inside a binding, `peek` reads once, and `batch` coalesces updates. A `Scope` owns effects, bindings, derived values and cleanup callbacks. Equal outputs skip delivery.
-- **Rendering.** [`Scene::prepare`](src/rendering/mod.rs) reuses layout while the outer rectangle and collection structure stay unchanged. A label and a state binding on the same control update one cached command. [`View`](src/rendering/view.rs) composes rows, columns, buttons, hyperlinks, text, dividers, spacers, checkboxes, switches, radio groups, sliders, progress bars and rings. You can draw other controls alongside it with `Ui`.
+## Layout and updates
 
-- **Content measurement.** [`Grid::measure_with`](src/foundation/layout/grid/measure.rs) accepts a child measurement callback. Use `Track::content()` for intrinsic dimensions and `GridCell::span` for cells crossing rows or columns. It resolves widths before measuring wrapped height. Cyclic width-for-height dependencies and automatic layout scheduling remain outside this API.
-- **Keyed collections.** [`View::keyed_column` and `keyed_row`](src/rendering/view.rs) retain each item's identity and subscriptions across reordering. Supply unique, stable `u64` keys. Changing their order or membership relays out the scene and invalidates the collection bounds. Items share available space equally and stay mounted. For large lists use `virtual_list` or `virtual_grid`.
+- Use `Element::column`, `row`, `stack`, `grid` and `wrap` to compose a page. [Grid](src/foundation/layout/grid/measure.rs) resolves widths before measuring the height of wrapped text. `Track::content()` measures the child, `Track::flex(1.)` shares the extra space and `GridCell::span` spans multiple tracks. The layout engine does not solve cycles where width and height depend on each other.
+- Give a reorderable child a stable key with `.key(Key("item", id))`. Sibling keys must be unique. Multiple controls can send the same action. A live [`NodeId`](src/core/mod.rs) identifies a specific instance until removal.
+- The host calls `view` for each presentation. A returned tree can borrow from the model. Use [`Element::bound`](src/element/mod.rs) for a subtree driven by signals. Its builder runs once per parent and key. Set the slot size with a parent track or `.sized(width, height)`. Removing the subtree releases its subscriptions. Keep data that must survive removal in the model.
+- Create signals on the UI thread through `env.runtime`. Inside a binding, `get` tracks dependencies, `peek` reads once and `batch` coalesces updates. A [`Scope`](src/reactive/mod.rs) owns effects, bindings, derived values and cleanup callbacks. Capturing a new value in the builder alone has no effect on an existing mount.
+- [`Element::observe`](src/element/observe.rs) binds any subtree to a value in a stable slot. For a dynamic label that moves neighboring controls, wrap a model-owned scene in [`Element::scene`](src/element/layout.rs). Create the scene with the window's `env.runtime` and place it in a content track.
+- [`Scene::measure`](src/rendering/mod.rs) reports the desired size under the supplied constraints. `Scene::prepare` patches changed commands. Label changes reflow content tracks and wrapping panels. A fixed layout reuses its geometry for text changes. State updates such as a slider value keep the existing layout.
+- [`View::keyed_column` and `keyed_row`](src/rendering/view.rs) keep subscriptions and identity across reordering. Changes in membership or order repack the scene. All items stay mounted and get equal space. Use `Element::virtual_list` or `virtual_grid` for large data sets.
 
 ### Bind control state
 
@@ -157,15 +145,28 @@ assert_eq!(app.stats().layouts, 1);
 
 ## Partial repainting
 
-The [window host](src/platform/window/mod.rs) passes the Windows update rectangle to the [Direct2D canvas](src/draw/canvas.rs). The canvas clears, draws and copies pixels within that rectangle. Layout and caret positions stay in full-window DIPs. Retained scenes skip drawing commands outside the rectangle while projecting every control for input, animation and accessibility.
+The [window host](src/platform/window/mod.rs) sends the Windows update rectangle to the [Direct2D canvas](src/draw/canvas.rs). Local painting reduces rasterization and copying. The framework still visits controls to update input, animation and accessibility.
 
-- Hover, local animations and bindings use the last projected bounds. If a control paints beyond its hit target, call `input.set_paint_bounds(area)` after registration. Use `input.needs_paint(area)` to skip expensive bitmap work while keeping registration and state updates active.
-- Call `ctx.repaint_from_bindings()` when an event changes only bound values. Add `input.invalidate(area)` for any other known changes. The Gallery limits wheel updates to `Application::scroll_bounds` when the rest of the window stays unchanged. Layout, navigation and theme changes can require a full repaint. This is the default for application events.
-- In a custom host, pass `PAINTSTRUCT.rcPaint` and the same DPI to `D2dCanvas::render_region` and `input.begin_paint`. Create one `motion::FrameQueue` per window and call `input.schedule_frame(&frames)` after projection. Use `input.begin_offscreen` for a memory canvas.
+- Use `Element::canvas` for custom graphics and `Element::interactive` for an accessible click target. Both skip drawing outside their bounds. Include the full visual in the allocated rectangle.
+- Tracked bindings request a repaint automatically. An event that changes ordinary model fields without invalidating a binding defaults to a full repaint. If the same event changes bound values and untracked content elsewhere, call `ctx.refresh()` to request the full window. Reflow can also invalidate a containing scene or the whole window when its parent depends on the measured size.
+- The Gallery uses `Application::scroll_bounds` to limit wheel updates to the viewport. For a custom host, pass `PAINTSTRUCT.rcPaint` and matching DPI to `D2dCanvas::render_region` and `input.begin_paint`. Schedule animations with `input.schedule_frame(&frames)`.
+
+Create the signal once on the window runtime and store it in the model. This counter reserves a fixed slot. Calling `value.update(|n| *n += 1)` in response to action 1 repaints the button at its latest position.
+
+```rust
+use fluent_ui::{Element, reactive::Signal};
+
+fn counter(value: &Signal<u32>) -> Element<'static, u8> {
+    let read = value.clone();
+    Element::observe("counter", move || read.get(), |n| {
+        Element::button(format!("Clicks {n}"), 1, true)
+    }).sized(144., 32.)
+}
+```
 
 ## Single-line editing and IME
 
-Keep [`TextEdit`](src/primitives/text.rs) in application state. It powers `ui.text_box`, `SearchBox` and `NumberEdit`. These editors support Shift selection, Home and End, copy, cut, paste, undo and redo. The default buffer accepts 4096 Unicode scalars with 64 undo steps. Positions use UTF-8 byte offsets. Movement, deletion and selection respect extended grapheme clusters, including emoji sequences. Ctrl+Arrow uses Unicode word boundaries. Editing follows logical text order. Rich text, bidirectional visual navigation and TSF reconversion remain unsupported.
+Keep [`TextEdit`](src/primitives/text.rs) in application state. It powers `Element::text_box`, `SearchBox` and `NumberEdit`. These editors support Shift selection, Home and End, copy, cut, paste, undo and redo. The default buffer accepts 4096 Unicode scalars with 64 undo steps. Positions use UTF-8 byte offsets. Movement, deletion and selection respect extended grapheme clusters, including emoji sequences. Ctrl+Arrow uses Unicode word boundaries. Editing follows logical text order. Rich text, bidirectional visual navigation and TSF reconversion remain unsupported.
 
 Route `Event::Character`, `Key`, `PlaceCaret` and `Composition` to the focused editor's `insert`, `key_modifiers`, `place_caret` and `composition` methods. Repaint on preedit and cancellation. Update search results only when the committed text changes. [Gallery search](examples/gallery/routing.rs) preserves undo history across result-page transitions.
 
@@ -173,26 +174,26 @@ The built-in host uses [IMM32](src/platform/ime.rs) for inline composition and c
 
 ## Test without opening a window
 
-Append this test to the counter example. [`TestApp`](src/testing/mod.rs) mounts the scene in memory. Its input methods return actions for the test to handle. `commands` and `semantics` apply pending updates. The [desktop checks](tests/gallery.ps1) cover native UIA separately.
+[`TestApp`](src/testing/mod.rs) drives a retained `View` in memory. It returns actions for the test to handle. `commands` and `semantics` apply pending updates. This example checks focus and layout reuse after a keyboard action. The [desktop checks](tests/gallery.ps1) exercise native UIA separately.
 
 ```rust
 #[test]
-fn counter_updates_without_relayout() {
-    use fluent_ui::testing::TestApp;
+fn binding_preserves_keyboard_focus() {
+    use fluent_ui::{rendering::View, testing::TestApp};
 
-    let (mut app, count) = TestApp::with_state(240., 32., |rt| {
+    let (mut app, count) = TestApp::with_state(160., 32., |rt| {
         let count = rt.signal(0);
-        (counter(count.clone()), count)
+        let label = count.clone();
+        let button = View::button("", 1).bind_text(move || format!("Clicks {}", label.get()));
+        (button, count)
     });
     let add = app.node_at(0).unwrap();
     assert!(app.focus_node(add));
-    assert_eq!(app.enter(), Some(Action::Add));
+    assert_eq!(app.enter(), Some(1));
     count.update(|n| *n += 1);
-    assert_eq!(app.commands()[1].label, "1");
+    assert_eq!(app.commands()[0].label, "Clicks 1");
     assert_eq!(app.stats().layouts, 1);
     assert_eq!(app.focused_node(), Some(add));
-    let nodes = app.semantics(|a| format!("{a:?}"));
-    assert_eq!(nodes[1].name(), "Clicks: 1");
 }
 ```
 
@@ -244,27 +245,27 @@ The [snapshot probe](src/platform/uia/tests.rs) times focus updates on a stable 
 
 ## Integrate a custom host
 
-The [canvas](src/draw/canvas.rs) attempts to recreate a lost Direct2D target. If `render_region` returns `false`, skip UIA publication for that frame and call `take_recovery_redraw()`. Request one full repaint if it returns `true`. A successful presentation enables the next retry.
+[`D2dCanvas::for_window`](src/draw/canvas.rs) prefers hardware acceleration with software fallback. `D2dCanvas::new()` uses software for repeatable offscreen draws. If `render_region` returns `false`, skip UIA publication for that frame. Request one full repaint if `take_recovery_redraw()` returns `true`.
 
-1. Call `begin_frame(hwnd)` on the window runtime. Draw base content with [`Ui`](src/ui.rs) and any open layers in order from bottom to top. Call `ui.finish(fixed)` once to draw the combo flyout, retire missing controls and draw focus. Then call `publish` or `publish_with_help`. The built-in host already performs these steps.
+1. Keep one [`WindowRuntime`](src/input/mod.rs) per window. Build a `Frame` from `Surface`, the runtime, the client size and scale. Apply `.margins(left, padding)` and call `.show(bar, scroll, fixed, |env| ...)` with a closure that returns the whole `Element` tree. Publish UIA after a successful draw. See the [CenterDot host](../../src/app/render.rs).
 2. Route mouse events through `mouse`. Let the active editor handle keys before `navigate`. `begin_frame` connects reactive updates to Win32 invalidation. Call `detach_window` before destroying a window if its runtime will outlive it.
 3. Call [`uia::message`](src/platform/uia/mod.rs) before borrowing mutable application state. Handle queued requests on the UI thread with [`take_request`](src/input/semantics.rs), using the same automation ID mapping as publication. It checks the live target so a stale request cannot operate on a replacement control.
 
-For custom controls, the [interaction primitives](src/primitives/mod.rs) expose button, toggle and slider state independently of drawing. Use the [Fluent painters](src/fluent.rs) on `Surface` or supply your own visuals. The [display page](../../src/ui/display.rs) mixes a mounted Recenter button with existing controls.
+Use the [Gallery directory](examples/gallery/pages.rs) as a reference for custom cards. A single interactive element owns the accessible name and hit target. Its thumbnail draws with [`Surface`](src/ui.rs) and adds no extra tab stops.
 
 ## Components and limits
 
 | Area | APIs and behavior |
 | --- | --- |
-| Layout and clipping | [`Track`, `row`, `column`, `Stack`](src/foundation/layout.rs) and [`Grid`](src/foundation/layout/grid.rs) use device-independent pixels. [`ui.viewport(dx, dy, clip, paint)`](src/controls/navigation/mod.rs) clips in parent coordinates and translates child coordinates for drawing, hit testing and UIA. |
-| Layers | [`open_layer(anchor, policy)`](src/layers/mod.rs) opens an input scope for a live `NodeId`. Draw its contents with `ui.layer(anchor, ...)`. The top layer receives input. Escape closes both `Policy::FLYOUT` and `Policy::DIALOG`, while outside clicks dismiss only the flyout. Closing restores focus to a surviving anchor. |
-| Accessibility | [`ui.group_scope`](src/input/semantics.rs) creates a named [semantic container](src/accessibility/mod.rs) without a pointer target or tab stop. Lists, tabs, trees and choice groups expose selection relationships. Use `disabled_action` for discoverable disabled buttons. |
+| Layout and clipping | [`Track`, `row`, `column`, `Stack`](src/foundation/layout.rs) and [`Grid`](src/foundation/layout/grid.rs) use device-independent pixels. [`Element::viewport(dx, dy, clip)`](src/element/mod.rs) clips in parent coordinates and translates child coordinates for drawing, hit testing and UIA. |
+| Layers | The [top layer](src/layers/mod.rs) receives input. Escape closes both flyouts and dialogs. Outside clicks dismiss flyouts. Closing restores focus to the anchor if it still exists. |
+| Accessibility | [Semantic containers](src/accessibility/mod.rs) group controls without adding tab stops. Lists, tabs, trees and selection groups expose selection relationships. `Element::disabled_action` keeps a disabled button discoverable. |
 | Collections | [`virtual_list`](src/controls/collections/list.rs) and [`virtual_grid`](src/controls/collections/grid.rs) expose only materialized items, including overscan, to UIA. `tree_view` derives accessible parents from visible rows in depth-first order. `tree_item` draws a single row. The app owns expansion and selection. |
-| Settings and feedback | [Settings](src/controls/settings/mod.rs) includes adaptive cards, toggles and expanders. Use `SettingsCard::height_for` to calculate scroll extents. [Feedback](src/controls/feedback/mod.rs) includes badges, info bars, progress indicators and tooltips. |
+| Settings and feedback | [Settings](src/controls/settings/mod.rs) includes adaptive cards, toggles and expanders. Use `Element::adaptive_setting` to measure the trailing control, or [`Element::settings_group`](src/element/settings.rs) to place optional rows under a header. Measure the content tree with `height_for(width)` for scrolling. [Feedback](src/controls/feedback/mod.rs) includes badges, info bars, progress indicators and tooltips. |
 | Editing and color | [`NumberEdit`](src/controls/number.rs) keeps an integer draft. Enter commits, Esc cancels and Tab commits before navigation. [`dialog::prompt`](src/platform/dialog.rs) uses a native single-line edit with IME support. [`ColorPicker`](src/controls/color/picker.rs) is inline. `color::choose` opens the system dialog. |
 | Commands | [CommandItem](src/controls/commands.rs) carries a label, icon, enabled state and action for `command_toggle`, `drop_down_button`, `split_button` and `command_bar`. Give each command within a menu a distinct action. Extra toolbar commands move into the overflow menu. |
 | Switching views | [selector_bar and icon_selector](src/controls/navigation/selector.rs) support left and right arrow navigation and UIA selection. The first uses text tabs. The second uses compact icons with separate accessible names. |
-| Menus and dialogs | The host handles [`Ui::combo_box`](src/controls/combo.rs). `Application::tooltip` supplies hints and UIA help text. [`Popup`](src/platform/popup.rs) positions native tray menus. Use `Context::modal` to defer a native dialog until the event handler returns. |
+| Menus and dialogs | [`Element::combo_box`](src/controls/combo.rs) uses [input routing](src/input/routing.rs). Its flyout state belongs to the trigger node. `Application::tooltip` supplies hints and UIA help text. [`Popup`](src/platform/popup.rs) positions native tray menus. Use `Context::modal` to defer a native dialog until the event handler returns. |
 
 [lib.rs](src/lib.rs) lists public modules. [Drawing and resource caches](src/draw/mod.rs) are shared by the [control families](src/controls/mod.rs). Existing `fluent_ui::extras` imports still work. New code can import `collections`, `feedback` and `navigation` directly.
 
