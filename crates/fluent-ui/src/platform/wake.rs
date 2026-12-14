@@ -28,6 +28,13 @@ impl WindowWake {
     /// Only a redraw request crosses threads. Detachment and invalidation
     /// synchronize so a late completion cannot target a recycled window.
     pub(crate) fn notifier(&self) -> impl Fn() + Send + 'static + use<> {
+        self.notifier_with(|hwnd| invalidate(hwnd, Damage::Full))
+    }
+
+    fn notifier_with<F: Fn(HWND) + Send + 'static>(
+        &self,
+        notify: F,
+    ) -> impl Fn() + Send + 'static + use<F> {
         let slot = self
             .notifier
             .get_or_init(|| Arc::new(Mutex::new(Some(self.hwnd.0 as usize))))
@@ -35,7 +42,7 @@ impl WindowWake {
         move || {
             let current = slot.lock().unwrap();
             if let Some(hwnd) = *current {
-                invalidate(HWND(hwnd as _), Damage::Full);
+                notify(HWND(hwnd as _));
             }
         }
     }
@@ -57,5 +64,46 @@ impl Drop for WindowWake {
             *slot.lock().unwrap() = None;
         }
         self.graph.clear_waker();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_can_only_notify_the_host_it_was_created_for() {
+        let graph = Runtime::new();
+        let mut slot = None;
+        // Use addresses as distinct opaque tokens. Only the recording callback
+        // receives them. No signal is fired and no native window is contacted.
+        let tokens = [0u8, 1];
+        let [a, b] = tokens
+            .each_ref()
+            .map(|t| HWND(std::ptr::from_ref(t).cast_mut().cast()));
+        let (send, received) = std::sync::mpsc::channel();
+        let record = move |h: HWND| send.send(h.0 as usize).unwrap();
+        WindowWake::attach(&mut slot, &graph, a);
+        let old = slot.as_ref().unwrap().notifier_with(record.clone());
+        WindowWake::attach(&mut slot, &graph, a);
+        old();
+        WindowWake::attach(&mut slot, &graph, b);
+        let current = slot.as_ref().unwrap().notifier_with(record.clone());
+        let current = std::thread::spawn(move || {
+            old();
+            current();
+            current
+        })
+        .join()
+        .unwrap();
+        drop(slot.take());
+        // Even a recycled handle has a fresh notification lifetime.
+        WindowWake::attach(&mut slot, &graph, b);
+        current();
+        slot.as_ref().unwrap().notifier_with(record)();
+        assert_eq!(
+            received.try_iter().collect::<Vec<_>>(),
+            [a.0 as usize, b.0 as usize, b.0 as usize]
+        );
     }
 }
