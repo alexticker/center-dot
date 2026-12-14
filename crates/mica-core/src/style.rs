@@ -88,6 +88,29 @@ impl Resources {
     }
 }
 
+impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+    /// Project a subtree or a deferred layer with the same text resources.
+    /// The focus ring and any nested layers are drawn after this scope ends.
+    pub(crate) fn with_palette(
+        &mut self,
+        pal: &ThemePalette,
+        project: impl FnOnce(&mut Ui<'_, A, P>),
+    ) {
+        let first = self.input.cursor();
+        let first_route = self.input.route_count();
+        let mut local = Ui {
+            pal,
+            input: self.input,
+            ..*self
+        };
+        with_text_scale(pal.text_scale, || project(&mut local));
+        if !pal.high_contrast && pal.focus_outer != self.pal.focus_outer {
+            self.input.record_focus_color(first, pal.focus_outer);
+        }
+        self.input.record_route_theme(first_route, pal);
+    }
+}
+
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// Scope a partial resource dictionary to this subtree only.
     pub fn style(self, resources: Resources) -> Self {
@@ -107,16 +130,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             },
             move |child, ui, area| {
                 let pal = resources.resolve(*ui.pal);
-                let first = ui.input.cursor();
-                let mut local = Ui {
-                    pal: &pal,
-                    input: ui.input,
-                    ..*ui
-                };
-                with_text_scale(pal.text_scale, || child.present(&mut local, area));
-                if !pal.high_contrast && resources.states.focus.is_some() {
-                    ui.input.record_focus_color(first, pal.focus_outer);
-                }
+                ui.with_palette(&pal, |local| child.present(local, area));
             },
         )
     }

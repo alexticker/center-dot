@@ -2,8 +2,8 @@
 //! Only controls with custom input handling register here. Plain targets do
 //! not carry a callback or allocate a state object.
 use super::{Input, Navigation, NodeId};
-use crate::Ui;
-use std::{any::TypeId, ops::Range};
+use crate::{Ui, theme::ThemePalette};
+use std::{any::TypeId, ops::Range, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub enum ControlEvent<A> {
@@ -24,6 +24,7 @@ pub trait Behavior<A, P>: Default + 'static {
 
 type Handler<A, P> = fn(&mut Input<A, P>, NodeId, ControlEvent<A>) -> Navigation<A>;
 
+#[derive(Clone)]
 pub(super) struct Route<A, P> {
     pub(super) index: usize,
     owner: NodeId,
@@ -32,6 +33,7 @@ pub(super) struct Route<A, P> {
     event: Handler<A, P>,
     paint: fn(&mut Ui<'_, A, P>, NodeId),
     nonmodal: bool,
+    palette: Option<Rc<ThemePalette>>,
 }
 
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
@@ -59,6 +61,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             event: B::event,
             paint: B::paint_layer,
             nonmodal: B::NONMODAL,
+            palette: None,
         });
         if self.tree.state::<B>(owner).is_none() {
             self.tree.put_state(owner, Box::<B>::default());
@@ -67,6 +70,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
     pub fn behavior_mut<B: Behavior<A, P>>(&mut self, owner: NodeId) -> &mut B {
         self.tree.state_mut(owner).expect("registered behavior")
+    }
+    pub(crate) fn route_count(&self) -> usize {
+        self.routes.len()
+    }
+    /// Nested scopes finish first. Allocate once for siblings that defer
+    /// painting, and leave routes with a closer palette untouched.
+    pub(crate) fn record_route_theme(&mut self, start: usize, palette: &ThemePalette) {
+        let mut shared = None;
+        for route in self.routes.iter_mut().skip(start) {
+            if route.palette.is_none() {
+                route.palette = Some(Rc::clone(shared.get_or_insert_with(|| Rc::new(*palette))));
+            }
+        }
     }
     fn route(&self, owner: NodeId) -> Option<&Route<A, P>> {
         self.routes.iter().find(|r| r.owner == owner)
@@ -120,12 +136,20 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+    fn paint_route(&mut self, route: Route<A, P>) {
+        if let Some(palette) = route.palette {
+            self.with_palette(&palette, |ui| (route.paint)(ui, route.owner));
+        } else {
+            (route.paint)(self, route.owner);
+        }
+    }
+
     pub(crate) fn finish_layers(&mut self) {
         if self.input.top_layer().is_none() {
             for i in 0..self.input.routes.len() {
                 let route = &self.input.routes[i];
                 if route.nonmodal {
-                    (route.paint)(self, route.owner);
+                    self.paint_route(route.clone());
                 }
             }
         }
@@ -135,8 +159,102 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
                 && let Some(route) = self.input.route(owner)
                 && route.kind == kind
             {
-                (route.paint)(self, owner);
+                self.paint_route(route.clone());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Element,
+        accessibility::Kind,
+        draw::{fill_rect, rect_f},
+        layers::Policy,
+        rgb,
+        style::{ControlColors, Resources, text_size},
+        testing::TestApp,
+    };
+
+    #[derive(Default)]
+    struct Popup<const NONMODAL: bool>;
+
+    impl<const FLOAT: bool> Behavior<u8, ()> for Popup<FLOAT> {
+        const NONMODAL: bool = FLOAT;
+
+        fn event(_: &mut Input<u8>, _: NodeId, _: ControlEvent<u8>) -> Navigation<u8> {
+            Navigation::Pass
+        }
+
+        fn paint_layer(ui: &mut Ui<'_, u8, ()>, owner: NodeId) {
+            let column = ui.input.command(owner).unwrap();
+            let area = rect_f(8. + f32::from(column) * 40., 64., 24., text_size(10.));
+            fill_rect(ui.rt, area, ui.pal.accent);
+            if !FLOAT {
+                ui.layer(owner, |ui| {
+                    ui.input
+                        .register(area, 3, || ("Close".into(), Kind::Button));
+                    ui.input.focus_action(3);
+                });
+            }
+        }
+    }
+
+    fn trigger<const FLOAT: bool>(command: u8) -> Element<'static, u8> {
+        Element::widget(move |ui, area| {
+            let owner = ui
+                .input
+                .button_base(area, command, || ("Show".into(), Kind::Button))
+                .node;
+            ui.input.bind_behavior::<Popup<FLOAT>>(owner, None);
+            if !FLOAT {
+                ui.input.open_control_layer(owner, Policy::FLYOUT);
+            }
+        })
+        .sized(30., 16.)
+    }
+
+    #[test]
+    fn nonmodal_layers_use_the_nearest_palette_and_restore_the_window_scale() {
+        let app = TestApp::new(128., 100., |_| {
+            let group = Element::stack(
+                0.,
+                [
+                    trigger::<true>(0).style(Resources {
+                        accent: Some(rgb(0xaa0000)),
+                        ..Default::default()
+                    }),
+                    trigger::<true>(1),
+                ],
+            )
+            .style(Resources {
+                accent: Some(rgb(0x00aa00)),
+                text_scale: Some(2.),
+                ..Default::default()
+            });
+            Element::stack(0., [group, trigger::<true>(2)])
+        });
+        assert_eq!(app.pixel(16, 80), 0xaa0000);
+        assert_eq!(app.pixel(56, 80), 0x00aa00);
+        assert_ne!(app.pixel(96, 80), app.pixel(96, 70));
+    }
+
+    #[test]
+    fn a_modal_layer_inherits_its_trigger_theme_including_new_focus_targets() {
+        let app = TestApp::new(128., 100., |_| {
+            trigger::<false>(0).style(Resources {
+                accent: Some(rgb(0x005522)),
+                text_scale: Some(2.),
+                states: ControlColors {
+                    focus: Some(rgb(0xaa0033)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        });
+        assert_eq!(app.pixel(16, 80), 0x005522);
+        assert_eq!(app.pixel(16, 62), 0xaa0033);
     }
 }
