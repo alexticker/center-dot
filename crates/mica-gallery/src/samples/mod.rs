@@ -1,6 +1,8 @@
 //! Live control detail pages. The host owns navigation and scrolling.
 mod advanced;
 mod catalog;
+#[cfg(test)]
+mod compile;
 mod preview;
 mod source;
 
