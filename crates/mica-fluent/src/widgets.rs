@@ -272,13 +272,18 @@ pub fn draw_fluent_slider(
         }
     };
     rail(left, thumb_x, accent);
-    rail(thumb_x, right, pal.slider_track);
+    rail(thumb_x, right, pal.control_strong_border);
 
     let centered = |r: f32| rect_f(thumb_x - r, cy - r, r * 2., r * 2.);
     let outer = centered(SLIDER_THUMB_OUTER);
-    fill_rounded_rect(rt, outer, SLIDER_THUMB_RADIUS, pal.thumb_outer);
+    let thumb = if pal.high_contrast {
+        pal.control_strong_border
+    } else {
+        pal.control_solid
+    };
+    fill_rounded_rect(rt, outer, SLIDER_THUMB_RADIUS, thumb);
     if !pal.high_contrast {
-        border(rt, outer, SLIDER_THUMB_RADIUS, pal.thumb_border);
+        border(rt, outer, SLIDER_THUMB_RADIUS, pal.control_border);
     }
     let radius = slider_inner_radius(hover, press);
     let dot = if pal.high_contrast {

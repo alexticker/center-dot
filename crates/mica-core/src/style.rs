@@ -81,7 +81,7 @@ impl Resources {
             parent.control_hover = states.hovered.unwrap_or(parent.control_hover);
             parent.control_pressed = states.pressed.unwrap_or(parent.control_pressed);
             parent.control_disabled = states.disabled.unwrap_or(parent.control_disabled);
-            parent.nav_selected_bg = states.selected.unwrap_or(parent.nav_selected_bg);
+            parent.selected_bg = states.selected.unwrap_or(parent.selected_bg);
             parent.focus_outer = states.focus.unwrap_or(parent.focus_outer);
         }
         parent

@@ -61,7 +61,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'
                 .input
                 .register(r, page, || (title.to_owned(), Kind::Choice(active == page)));
             if active == page {
-                fill_rounded_rect(self.rt, r, 5., self.pal.nav_selected_bg);
+                fill_rounded_rect(self.rt, r, 5., self.pal.selected_bg);
             } else if hover > 0. {
                 let mut ink = self.pal.subtle_hover;
                 ink.a *= hover;

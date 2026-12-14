@@ -1,7 +1,7 @@
 //! Native dialogs for saving, renaming and deleting a custom preset.
 use super::APP;
 use crate::ui::Page;
-use mica_fluent::dialog::{Prompt, prompt_validated};
+use mica_fluent::dialog::{Prompt, prompt_with_palette};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW},
@@ -10,7 +10,7 @@ use windows_core::{HSTRING, w};
 
 // Snapshot the owner state before entering the reentrant native modal loop.
 pub(super) fn edit(owner: HWND, index: Option<usize>) {
-    let Some((initial, title, label, accept, cancel, error, dark)) = APP.with_borrow(|app| {
+    let Some((initial, title, label, accept, cancel, error, palette)) = APP.with_borrow(|app| {
         let app = app.as_ref()?;
         let c = &app.cfg;
         let initial = match index {
@@ -29,7 +29,7 @@ pub(super) fn edit(owner: HWND, index: Option<usize>) {
             c.tr("保存", "Save"),
             c.tr("取消", "Cancel"),
             c.tr("请输入不重复的预设名称", "Enter a unique preset name"),
-            app.palette.is_dark,
+            app.palette,
         ))
     }) else {
         return;
@@ -42,7 +42,7 @@ pub(super) fn edit(owner: HWND, index: Option<usize>) {
         cancel,
         limit: 24,
     };
-    prompt_validated(owner, options, dark, |name| {
+    prompt_with_palette(owner, options, palette, |name| {
         APP.with_borrow_mut(|app| {
             let Some(app) = app.as_mut() else {
                 return Ok(());

@@ -112,7 +112,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SelectorControls<A, P> for Ui<'_,
             } else if down {
                 p.control_pressed
             } else if selected {
-                p.nav_selected_bg
+                p.selected_bg
             } else {
                 let mut ink = p.subtle_hover;
                 ink.a *= over;

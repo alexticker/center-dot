@@ -191,7 +191,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
             let mut top = -23.;
             for (height, length) in [(10., 42.), (18., 76.), (12., 60.)] {
                 let bg = if height == 18. {
-                    p.nav_selected_bg
+                    p.selected_bg
                 } else {
                     backdrop
                 };
@@ -223,7 +223,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
                 rt,
                 rect_f(x - 60., y + 1., 120., 22.),
                 3.,
-                p.nav_selected_bg,
+                p.selected_bg,
             );
             ui.label("TabView", rect_f(x - 55., y + 1., 100., 22.), 12., fg);
         }
@@ -297,7 +297,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
                         rt,
                         rect_f(x - 59., y + dy - 7., 118., 14.),
                         3.,
-                        p.nav_selected_bg,
+                        p.selected_bg,
                     );
                     fill_rounded_rect(rt, rect_f(x - 59., y + dy - 5., 2., 10.), 1., accent);
                 }
@@ -376,7 +376,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
                         rt,
                         rect_f(x - 75., y - 16., 74., 32.),
                         4.,
-                        p.nav_selected_bg,
+                        p.selected_bg,
                     );
                 }
                 line(-50., 13., 26., accent);

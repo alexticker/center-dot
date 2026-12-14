@@ -162,8 +162,18 @@ pub fn prompt_validated(
     dark: bool,
     validate: impl Fn(&str) -> Result<(), String>,
 ) -> Option<String> {
+    prompt_with_palette(owner, options, theme::current_palette(dark), validate)
+}
+
+/// Use the owner's colors for native controls. GDI needs opaque fills.
+/// Windows retains control of all colors in high contrast mode.
+pub fn prompt_with_palette(
+    owner: HWND,
+    options: Prompt<'_>,
+    pal: ThemePalette,
+    validate: impl Fn(&str) -> Result<(), String>,
+) -> Option<String> {
     let module = unsafe { GetModuleHandleW(None) }.ok()?;
-    let pal = theme::current_palette(dark);
     let state = State {
         options,
         validate: &validate,
@@ -171,7 +181,7 @@ pub fn prompt_validated(
         result: Cell::new(None),
         pal,
         background: Brush(unsafe { CreateSolidBrush(rgb(pal.window_bg)) }),
-        field: Brush(unsafe { CreateSolidBrush(rgb(pal.thumb_outer)) }),
+        field: Brush(unsafe { CreateSolidBrush(rgb(pal.control_solid)) }),
     };
     let template = template();
     // Both pointers remain live until the synchronous modal loop returns.
@@ -279,7 +289,7 @@ impl State<'_> {
     }
     fn color(&self, w: WPARAM, field: bool) -> isize {
         let (brush, bg) = if field {
-            (&self.field, self.pal.thumb_outer)
+            (&self.field, self.pal.control_solid)
         } else {
             (&self.background, self.pal.window_bg)
         };
@@ -332,6 +342,15 @@ unsafe extern "system" fn dialog_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_edit_fields_have_readable_text_in_both_themes() {
+        for dark in [false, true] {
+            let palette = ThemePalette::standard(dark, crate::rgb(0x005fb8));
+            assert_eq!(palette.control_solid.a, 1.);
+            assert_ne!(rgb(palette.text_primary), rgb(palette.control_solid));
+        }
+    }
 
     #[test]
     fn resource_headers_and_controls_match_win32_alignment() {

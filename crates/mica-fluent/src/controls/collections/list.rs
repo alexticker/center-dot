@@ -121,7 +121,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> ListControls<A, P> for Ui<'_, A, 
         }
         let p = self.pal;
         let mut bg = if selected {
-            p.nav_selected_bg
+            p.selected_bg
         } else {
             p.subtle_hover
         };

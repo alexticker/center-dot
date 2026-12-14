@@ -90,7 +90,7 @@ fn row<'a>(
                     if p.high_contrast {
                         p.accent
                     } else {
-                        p.nav_selected_bg
+                        p.selected_bg
                     }
                 } else {
                     p.subtle_hover

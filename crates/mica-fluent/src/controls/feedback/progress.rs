@@ -99,7 +99,7 @@ impl ProgressPaint for Surface<'_> {
         fill_rect(
             self.rt,
             rect_f(r.left, mid - 0.5, width, 1.),
-            self.pal.slider_track,
+            self.pal.control_strong_border,
         );
         // The comet enters and exits fully outside the track before it repeats.
         let x = if busy && animated {
