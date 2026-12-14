@@ -3,7 +3,7 @@
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 /// A lifetime-checked handle. Never persist it in a config or use it as a list key.
@@ -229,9 +229,9 @@ impl<A: Copy + PartialEq> Tree<A> {
         } else {
             // Allocate generations across windows so accidentally mixing their
             // handles cannot identify a different element.
-            static NEXT: AtomicU32 = AtomicU32::new(1);
-            let generation = NEXT
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            // Check before narrowing so an exhausted generation never wraps to a live ID.
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let generation = u32::try_from(NEXT.fetch_add(1, Ordering::Relaxed))
                 .expect("element identities exhausted");
             let slot = self.free.pop().unwrap_or_else(|| {
                 self.slots.push(None);
