@@ -57,7 +57,7 @@ pwsh -File crates/fluent-ui/tests/coverage.ps1 -IncludeDesktop
 fluent-ui = { path = "crates/fluent-ui" }
 ```
 
-[窗口宿主](src/platform/window/mod.rs)负责 Win32 消息、DPI 变化、绘制和 UIA。`view` 根据当前状态声明整个窗口，`event` 处理操作并更新状态。需要滚动的页面可用 `content_height` 返回内容的测量高度。
+[窗口宿主](src/platform/window/mod.rs)负责 Win32 消息、DPI 变化、绘制和 UIA。`view` 根据当前状态声明整个窗口，`event` 处理操作并更新状态。滚动页面在布局时自动测量内容高度。
 
 ```rust
 use fluent_ui::{
@@ -101,173 +101,135 @@ fn main() {
 
 使用 `window::run_many` 可同时启动多个同类型的窗口。在事件处理函数中，`ctx.open_window(other)` 可在同一 UI 线程上打开另一种类型的窗口。每个窗口都有独立的运行时和无障碍树。最后一个窗口关闭后，消息循环退出。
 
-## 布局与更新
+## 迁移现有应用
 
-- 用 `Element::column`、`row`、`stack`、`grid` 和 `wrap` 组合页面。[Grid](src/foundation/layout/grid/measure.rs) 先确定宽度，再测量文本换行后的高度。`Track::content()` 按内容分配空间，`Track::flex(1.)` 按权重分配剩余空间，`GridCell::span` 支持跨行和跨列。布局引擎不处理宽高相互依赖的循环。
-- 对可重排的子项使用 `.key(Key("item", id))`，键应稳定并且在同级内唯一。多个控件可以发送相同的操作。通过 [`NodeId`](src/core/mod.rs) 可定位到特定实例，控件移除后句柄失效。
-- 每次呈现时，宿主调用 `view` 获取可借用应用数据的声明树。使用 [`Element::bound`](src/element/mod.rs) 挂载由信号驱动的子树。构建函数在同一父节点和键下只调用一次。通过父布局的轨道或 `.sized(width, height)` 指定空间。移除子树会释放订阅，需要继续保留的数据由应用持有。
-- 在 UI 线程上通过 `env.runtime` 创建信号。绑定中的 `get` 跟踪依赖，`peek` 仅读取当前值，`batch` 合并更新。[`Scope`](src/reactive/mod.rs) 管理副作用、绑定、派生值和清理回调。只改变构建函数捕获的值不会更新已挂载的组件。
-- [`Element::observe`](src/element/observe.rs) 可在稳定的布局区域内将任意子树绑定到某个值。若动态标签需要推动相邻控件，请通过窗口的 `env.runtime` 创建场景，保存在应用中，再用 [`Element::scene`](src/element/layout.rs) 放进按内容测量的轨道。
-- [`Scene::measure`](src/rendering/mod.rs) 根据约束返回理想尺寸，`Scene::prepare` 更新变化的指令。标签变化会重新排布按内容定尺寸的轨道和换行容器。固定布局中的文本变化和滑块数值等状态更新会复用原有几何信息。
-- [`View::keyed_column` 和 `keyed_row`](src/rendering/view.rs) 在重排时保留订阅和控件身份。增删或重排会重新整理整个场景的指令。各项等分空间并全部保持挂载。大集合请使用 `Element::virtual_list` 或 `virtual_grid`。
+应用、自定义控件和测试宿主都返回 [`Element`](src/element/mod.rs)。升级时需要同步修改以下调用点。
 
-### 绑定控件状态
+| 原有接口 | 当前写法 |
+| --- | --- |
+| `rendering::View`、`Scene`、`Element::bound`、`Element::scene` | 直接返回 `Element`。派生子树用 [`Element::observe`](src/element/observe.rs)，单个控件用[属性绑定](src/element/live.rs)。绘制指令只在库内部使用。 |
+| `View::keyed_column`、`keyed_row` | 垂直集合用 `Element::keyed_stack`，传入 `Signal<Vec<u64>>`。其他方向可在 `observe` 中按 ID 创建带键的子项，放进 `row`、`grid` 或 `wrap`。 |
+| `Application::page_top`、`content_height`、`ViewContext::bar` | 删除重复的高度计算，使用 `body.scrolling(page, fixed, header_height, env.scroll, chrome)` 或 `body.page(page, fixed, &env, title, rail, header)`。 |
+| `Frame::show(bar, scroll, …)` | 调用 `frame.show(scroll, fixed, view)`。呈现后读取 `input.scroll_position()`，处理输入时调用 `input.scrollbar(client_height, scroll)`。 |
+| `Event::PlaceCaret { action, x, extend }` | 多行编辑增加 `y` 坐标。单行模式可以用 `..` 忽略。支持无障碍编辑和虚拟集合时还要处理 `TextSelection` 与 `Realize`。 |
+| 测试构建器返回绘制指令 | 向 [`TestApp`](src/testing/mod.rs) 返回元素，通过 `semantics`、`snapshot`、`last_damage` 和 `stats` 验证结果。 |
 
-[Gallery 的 CheckBox 示例](examples/gallery/samples/preview.rs) 用 `bind_checked` 绑定子选项，用 `bind_check_state` 绑定“全选”复选框。返回 `None` 表示部分选中。标签可单独用 `bind_text` 更新。应用收到操作消息后负责更新信号。
+## 布局与滚动
 
-下面的独立示例让滑块、只读进度条和按钮共用一个信号。`bind_enabled` 用于普通按钮。禁用后，按钮仍在无障碍树中，按 Tab 时会跳过它。
+- 用设备独立像素（DIP）定义[面板](src/element/layout.rs)。`stack` 按照子项的自然高度排列。`row`、`column` 支持 `Track::content()`、`Track::fixed(n)` 和 `Track::flex(weight)`。[Grid](src/foundation/layout/grid/measure.rs) 先分配列宽，再测量换行后的高度，并支持跨行、跨列。布局引擎暂不处理宽高相互依赖的循环。
+- `inset` 设置内边距，`overlay` 叠放子项，`at` 指定绝对位置。叠放容器会测量绝对位置子项的最远边缘。自绘画布的尺寸由父容器分配，也可以通过 `sized` 或 `measured` 声明。
+- [Gallery](examples/gallery/main.rs) 把正文放在固定标题栏下方。[CenterDot](../../src/ui/mod.rs) 的设置页使用固定预览，正文坐标包含顶部预留区域。宿主根据本次布局限制滚动位置。切换页面时可保存实际偏移，返回时恢复。
+- 展开根页面栈或网格中的某组内容时，可调用 `input.request_reveal(key)`，让该组在下次布局时滚入视口。[嵌套滚动](src/input/scroll.rs)使用 `Element::scroll_view(&offset, child, height)`，模型持有 `input::ScrollOffset`。滚轮优先交给最内层容器，剩余移动量传给父级。滚动条拖动、焦点定位和命中测试共用布局投影。
+- [`Element::style`](src/style.rs) 在子树内设置主题色、文字和卡片颜色、内边距、文字缩放与控件状态色。高对比度模式优先保留系统配色。[设置卡片](src/controls/settings/mod.rs)支持说明换行和控件下移。可用 `SettingsCard::height_for(width, trailing_width)` 获取测量高度。
 
-```rust
-use fluent_ui::{layout::Track, rendering::View, testing::TestApp, Pointer, input::Phase};
+## 数据与局部更新
 
-let (mut app, value) = TestApp::with_state(200., 80., |rt| {
-    let value = rt.signal(0);
-    let (slider, progress, ready) = (value.clone(), value.clone(), value.clone());
-    let view = View::column(0., [
-        (Track::fixed(36.), View::slider("Level", 1, (0, 100), 0)
-            .bind_value(move || slider.get())),
-        (Track::fixed(12.), View::progress("Level", 2, 0)
-            .bind_value(move || progress.get())),
-        (Track::fixed(32.), View::button("Apply", 3)
-            .bind_enabled(move || ready.get() > 0)),
-    ]);
-    (view, value)
-});
-assert_eq!(app.click(12., 64.), None);
-if let Pointer::Set(1, level) = app.pointer(Phase::Down, 100., 16.) {
-    value.set(level);
-}
-app.pointer(Phase::Up, 100., 16.);
-assert_eq!(value.get(), 50);
-assert_eq!(app.click(12., 64.), Some(3));
-assert_eq!(app.stats().layouts, 1);
-```
+在 UI 线程通过 `env.runtime` 创建信号，保存在应用模型中。绑定中调用 `get()` 会订阅变化，`peek()` 仅读取当前值。多次相关写入可放进 `batch`。[作用域](src/reactive/mod.rs)管理副作用、派生值与清理回调。[选择器](src/reactive/selector.rs)只通知选中状态发生变化的项。单选用 `scope.selector(current).is(id)`，多选用 `scope.set_selector(set).contains(id)`，整个集合共用一个选择器。
 
-## 局部重绘
+- 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](src/core/mod.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
+- `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
+- 单个属性可以使用 `button_text`、`button_enabled`、`text_value`、`check_state`、`toggle_value`、`slider_value` 或 `progress_value`。`check_state` 返回 `None` 显示部分选中。参见 [Button 与 CheckBox 示例](examples/gallery/samples/preview.rs)。
+- 根节点为绑定行组成的栈时，运行时可只更新属性发生变化的行，复用其余几何信息与输入目标。结构变化、文字高度变化、鼠标捕获和环境变化都可能触发完整布局。普通组合树局部重绘时仍可能执行 `view` 和输入投影。可以用帧统计确认实际工作量。
+- 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。
+- [`Task<T, E>`](src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
 
-[窗口宿主](src/platform/window/mod.rs)将 Windows 的更新矩形传给 [Direct2D 画布](src/draw/canvas.rs)。局部重绘减少光栅化和像素复制，框架仍会遍历控件，更新输入、动画和无障碍信息。
+## 交互示例
 
-- 使用 `Element::canvas` 绘制自定义图形，使用 `Element::interactive` 声明可点击且带无障碍信息的控件。两个方法都会跳过更新矩形之外的绘制，分配的区域应包含全部视觉内容。
-- 绑定变化会自动请求局部重绘。只修改普通业务字段、没有触发绑定失效的事件默认刷新全窗。如果一次事件同时修改绑定值和其他未被覆盖的内容，请调用 `ctx.refresh()` 请求全窗刷新。重新布局时会扩大到容器范围，如果父级依赖测量结果，还可能刷新整个窗口。
-- Gallery 用 `Application::scroll_bounds` 将滚轮更新限制在视口内。自定义宿主将 `PAINTSTRUCT.rcPaint` 和相同的 DPI 传给 `D2dCanvas::render_region` 和 `input.begin_paint`，用 `input.schedule_frame(&frames)` 调度动画。
+在 Gallery 中按控件名搜索即可打开[示例](examples/gallery/samples/advanced.rs)，体验交互并查看声明代码。
 
-在窗口运行时中创建一次信号并存入应用状态。下面的计数器给按钮分配固定空间。处理操作 1 时调用 `value.update(|n| *n += 1)`，窗口会重绘按钮最近一次布局所在的区域。
+| 控件 | 模型和事件 |
+| --- | --- |
+| [ItemsRepeater](src/controls/repeater.rs) | 在模型中保存 `ItemsRepeater::new(count, estimated_height)`。向 `Element::items_repeater` 提供稳定 ID 函数和子项构建器。`set_columns` 按每行最高单元格确定行高。尺寸变化调用 `invalidate(index)`，增删重排调用 `remap(count, locate)`。`navigate` 和 `reveal` 支持键盘及无障碍定位。 |
+| [AutoSuggestBox](src/controls/suggest.rs) | 文本提交后发起查询，声明下一帧前调用 `poll`。按键先交给 `key`，再处理编辑器输入。处理 `Retry`、`Chosen` 和鼠标选择。失焦时调用 `dismiss` 取消请求。本地数据可通过 `set_results` 提供。 |
+| [多行 TextBox](src/primitives/text.rs) | 用 `TextEdit::multiline` 配合 `Element::text_box`。`place_caret_at(x, y, extend)` 支持换行后的二维命中。示例中可以切换只读模式。 |
+| [TeachingTip](src/controls/teaching.rs) | 分别声明触发按钮、可选操作和关闭按钮的动作。提示会避开窗口边界，跟随裁剪后的目标。目标移出视口或卸载后提示关闭，触发按钮仍在时恢复其焦点。 |
 
-```rust
-use fluent_ui::{Element, reactive::Signal};
+ItemsRepeater 示例可以跳到百万行的最后一项，在开头插入或移除数据，并切换列表与网格。未访问项先使用估计高度。[稀疏高度块](src/controls/repeater.rs)与双精度偏移在重新测量时保留首个可见项的 ID 和行内位置。常规呈现时仍会为视口与预取范围调用子项构建器，长期状态应按 ID 存在模型中。固定行高可用直接计算索引的 `virtual_list` 与 `virtual_grid`。
 
-fn counter(value: &Signal<u32>) -> Element<'static, u8> {
-    let read = value.clone();
-    Element::observe("counter", move || read.get(), |n| {
-        Element::button(format!("Clicks {n}"), 1, true)
-    }).sized(144., 32.)
-}
-```
+UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 顺序枚举。应用在 `Event::Realize(key, index)` 中调用 `repeater.reveal(index)`。集合成员或顺序改变后旧的虚拟项句柄失效。固定行高的辅助控件仅公开已实例化的项。
 
-## 单行编辑与输入法
+### 编辑和无障碍
 
-[`TextEdit`](src/primitives/text.rs) 由应用持有，`Element::text_box`、`SearchBox` 和 `NumberEdit` 共用其编辑逻辑。支持 Shift 扩选、Home 和 End、复制、剪切、粘贴、撤销与重做。默认可输入 4096 个 Unicode 标量，最多保留 64 步撤销。光标和选区使用 UTF-8 字节偏移，移动、删除和选择按扩展字素簇处理，能保留组合字符和多码点表情的完整性。Ctrl 加方向键按 Unicode 单词边界移动。目前按文本逻辑顺序编辑，尚未覆盖富文本、双向文本的视觉导航和 TSF 重转换。
+[`TextInputClient`](src/primitives/text.rs) 使用 UTF-8 字节偏移与客户区 DIP，进入系统无障碍接口时再转换为屏幕像素。选择和删除遵循字素簇边界。纯文本框默认最多 4096 个 Unicode 标量，搜索框为 128 个。多行文本把 CRLF 归一为 LF。暂不支持富文本、多选区和双向文字的视觉顺序导航。
 
-将焦点编辑器的 `Event::Character`、`Key`、`PlaceCaret` 和 `Composition` 分别交给 `insert`、`key_modifiers`、`place_caret` 和 `composition`。搜索只在提交文本改变时重新过滤。组字更新和取消仍需刷新显示。[Gallery 搜索示例](examples/gallery/routing.rs)保留了结果页切换前后的撤销历史。
+将 `Character`、`Key`、`PlaceCaret`、`TextSelection` 和 `Composition` 转发给当前编辑器。预编辑和取消时重绘，提交后更新搜索结果。宿主使用 [IMM32](src/platform/ime.rs) 处理组词和候选窗定位。实现 `Application::editing` 可以在控件刚激活时接受输入。[UIA 提供程序](src/platform/uia/mod.rs)通过 TextPattern 支持选区、移动、查找、范围矩形与滚动。[语义分组](src/accessibility/mod.rs)描述列表、选项卡、树和选择关系。
 
-内置宿主用 [IMM32](src/platform/ime.rs) 接收预编辑文本并定位候选窗。若激活编辑器后可能在第一帧之前收到组字消息，实现 `Application::editing` 返回当前编辑状态。自定义宿主可参考 [CenterDot 的消息处理](../../src/app/messages.rs)和[光标定位](../../src/app/render.rs)。无窗口测试直接传递 `Composition`，用 `TextEdit::input` 注入粘贴内容和复制回调。
+### 扩展控件
+
+[`Element::custom`](src/element/custom.rs) 接受状态、测量与展示回调。通过控件上下文注册按钮、开关、滑块或只读语义目标。把绘制放在 `paint` 回调里，运行时可以跳过与脏区无交集的绘图。`Element::custom_panel` 接受子项和布局函数，返回理想尺寸与各项槽位。纯视觉内容可用 `Element::canvas`。
+
+内置组件还包括[命令](src/controls/commands.rs)、[选择与导航](src/controls/navigation/mod.rs)、[反馈](src/controls/feedback/mod.rs)、[整数编辑](src/controls/number.rs)和[内嵌拾色器](src/controls/color/picker.rs)。`color::choose` 可打开系统选色器。用 `Context::modal` 延后打开原生对话框，用 [`Popup`](src/platform/popup.rs) 定位托盘菜单。公开模块见[库入口](src/lib.rs)。
+
+需要在固定区域保留内部状态时，用 `Element::component(key, create, build)`。创建回调接收响应式作用域，可以在其中登记清理函数和创建异步任务。构建回调可以借用状态到当前帧绘制完成。更换键或状态类型后，运行时会释放旧作用域。如果父容器需要读取组件的理想高度，请显式指定尺寸。
+
+[外部集成示例](tests/custom_elements.rs)仅通过公开接口实现滑块、滚动面板和虚拟集合，也验证了替换组件和关闭窗口时的资源清理。
 
 ## 无窗口测试
 
-[`TestApp`](src/testing/mod.rs) 在内存中驱动保留式 `View`。输入方法返回操作消息，由测试代码处理。`commands` 和 `semantics` 会先应用待处理的更新。以下示例验证键盘激活后的焦点和布局复用。原生 UIA 另由[桌面测试](tests/gallery.ps1)验证。
+[`TestApp::with_model`](src/testing/mod.rs) 使用软件 Direct2D 目标运行真实元素树，接收应用模型、声明和事件函数。静态示例可用 `TestApp::new`。指针操作可分发事件给模型，键盘辅助函数返回导航结果供断言。可以通过 `theme`、`resize`、`advance` 和 `set_clipboard` 控制测试环境。
+
+测试滚动页面时，在声明中使用 `env.scroll`，通过 `app.set_fixed` 指定哪些控件位置固定。宿主会处理滚轮、滚动条拖动、翻页键、Tab 键和 UIA 滚入请求。可以用 `app.runtime().scroll_position()` 断言实际偏移。[宿主测试](src/testing/tests.rs)还覆盖嵌套视口与窗口大小变化。
 
 ```rust
-#[test]
-fn binding_preserves_keyboard_focus() {
-    use fluent_ui::{rendering::View, testing::TestApp};
+use fluent_ui::{Element, testing::TestApp};
 
-    let (mut app, count) = TestApp::with_state(160., 32., |rt| {
-        let count = rt.signal(0);
-        let label = count.clone();
-        let button = View::button("", 1).bind_text(move || format!("Clicks {}", label.get()));
-        (button, count)
-    });
-    let add = app.node_at(0).unwrap();
-    assert!(app.focus_node(add));
+#[test]
+fn updates_preserve_keyboard_focus() {
+    let mut app = TestApp::<u8, _>::with_model(
+        280., 120., None,
+        |model, env| {
+            let n = model.get_or_insert_with(|| env.runtime.signal(0_u32)).clone();
+            Element::stack(8., [
+                Element::button_text("count", 1, true, move || format!("Count {}", n.get())),
+                Element::button("Reset", 2, false),
+            ])
+        },
+        |_, _| false,
+    );
+    let first = app.tab().unwrap();
     assert_eq!(app.enter(), Some(1));
-    count.update(|n| *n += 1);
-    assert_eq!(app.commands()[0].label, "Clicks 1");
-    assert_eq!(app.stats().layouts, 1);
-    assert_eq!(app.focused_node(), Some(add));
+    app.model.as_ref().unwrap().set(1);
+    let nodes = app.semantics(|id| id.to_string());
+    assert_eq!(nodes[0].name(), "Count 1");
+    assert_eq!(app.focused_node(), Some(first));
 }
 ```
 
-使用 `click`、`tab`、`shift_tab` 和 `resize` 验证指针操作、焦点和布局。`stats()` 统计布局次数和更新的指令数，`passes()` 统计输入信息重建次数。测试宿主不会创建绘制目标或 COM 提供程序。
+用 `snapshot` 和 `assert_matches` 比较局部更新后的帧与全新构建的完整帧。对于同一窗口的前后两帧，`after.changes_since(&before)` 通过原生 UIA 的快照比较逻辑返回结构、焦点和属性变化。可以用 `app.find` 按自动化 ID 查找节点，再用 `app.request` 验证并分发无障碍操作。
 
-## Gallery 性能测试
+[控件集成测试](src/controls/tests/advanced.rs)在内存中验证真实命中、无障碍名称、弹层定位和捕获项回收。原生焦点、输入法及 COM 行为需另做集成测试。
 
-从工作区根目录运行 `cargo run --release -p fluent-ui --example gallery`，打开 **Performance**，选择 **100%**、**150%** 或 **225%**，点击 **Run tests**。后台线程在独立的内存位图中测量七种场景。可以随时取消，当前帧结束后停止。各缩放档的最近一次报告保留到关闭 Gallery。
+## 渲染和诊断
 
-[基准程序](examples/gallery/performance/runner.rs)使用实际 Gallery 页面，逻辑尺寸固定为 960 × 600 DIP。每项预热 8 帧，再记录 101 帧。**Median** 和 **P95** 分别为单次更新耗时的中位数和第 95 百分位数，按排序后向上取整的名次计算，单位为毫秒。**Repainted** 是平均重绘面积占客户区的比例。各行的条形共用同一耗时刻度。**Time vs. full** 表示局部重绘相对同一场景全量重绘的中位耗时变化，负值表示更快。
+[窗口呈现](src/draw/presenter.rs)分别记录请求的呈现模式和实际后端。`D2dCanvas::for_window()` 优先使用硬件光栅化，失败后回退软件模式。`Auto` 当前默认使用 DC 呈现。可在启动前将 `FLUENT_UI_BACKEND` 设为 `composition` 或 `dc`，也可向 `Context::set_presentation` 传入 `Presentation`。DXGI 和 DirectComposition 需要主动启用，呈现出错可回退到 DC。图层缓存默认预算为 16 MiB。将 `layer_budget` 设为零可关闭缓存，将 `compose_motion` 设为 false 可单独关闭合成动画。
 
-- **Scroll** 让全部控件页向下滚动 48 DIP 再回到原位，对比全窗重绘和滚动区域重绘。
-- **Settings** 测量设置页完整绘制一帧的耗时。
-- **Counter** 和 **CheckBox** 分别修改计数和勾选状态。全窗与局部测试执行相同的状态变更，局部范围由运行时计算。另有回归测试逐像素核对正反两次更新的结果。
+自定义窗口每个窗口持有一个 `WindowRuntime`。将客户区更新区域传给 `D2dCanvas::render_window`，用 `begin_paint_regions` 开始对应的输入投影。用绘制目标、运行时、DIP 尺寸和缩放比例构造 `Frame::new`，每帧调用一次 `show`。成功绘制后再发布无障碍树。若 `take_recovery_redraw()` 返回 true，请求完整重绘。可参考 [CenterDot 宿主](../../src/app/render.rs)。
 
-计时包括状态变更、布局、输入信息更新、软件 Direct2D 绘制和 GDI 刷新。目标位图使用不透明浅色背景，关闭动画和 UIA。结果不包含桌面合成或游戏渲染。对比不同版本时，请使用相同构建配置和相近系统负载。
+开启 `Application::INSPECTOR` 后，F12 用于切换检查器。Gallery 中按 F7 可固定采样点，F8 显示脏区，F9 高亮布局边界。调试帧会整窗重绘，单独排除在正常窗口耗时统计之外。[`FrameStats`](src/diagnostics.rs) 记录构建、测量、排列、遍历、输入投影及绘制数量。
 
-在工作区根目录执行下面的命令，可无窗口测完三个缩放档。
+## 性能测试
+
+运行 `cargo run --release --locked -p fluent-ui --example gallery`，打开 **Performance** 页。可以比较实际窗口的 DC 与 Composition 样本并导出 CSV。每组最多记录最近 101 帧。CPU 经过时间包含呈现等待，无法直接推算 GPU 执行时间。
+
+选择 100%、150% 或 225% 后点击 **Run tests**，运行单独的[离屏基准](examples/gallery/performance/runner.rs)。九种场景覆盖滚动、设置页、计数器、CheckBox 选中状态与两处相距很远的脏区。每项在 960 × 600 DIP 的画布上预热 8 帧，采集 101 帧。在相同 DPI 和负载下比较中位数、P95 与重绘面积。离屏软件渲染不包含桌面合成耗时。测量结果和适用范围见[性能说明](PERFORMANCE.md)。
+
+在工作区根目录运行离屏矩阵与单项测试。
 
 ```powershell
 cargo test --release --locked -p fluent-ui --example gallery gallery_frame_cost -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p fluent-ui --test runtime_perf -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p fluent-ui --lib stable_snapshot_cost -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p center-dot --bin center-dot ui::tests::settings_frame_cost -- --ignored --nocapture --test-threads=1
 ```
 
-可选的 UI 自动化测试会在独立桌面打开 Gallery，运行 150% 档并验证切换缩放后能恢复结果。
-
-```powershell
-cargo build --release --locked -p fluent-ui --example gallery
-pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/examples/gallery.exe -PerformanceOnly
-```
-
-无需打开窗口即可导出浅色、深色、窄窗口和性能报告等 BMP 预览。Release 构建会为报告实际运行 100% 缩放档的七项测量。
+下面的命令可以无窗口导出 BMP 预览，并在独立桌面执行 150% 下的 UIA 测试。
 
 ```powershell
 $env:GALLERY_PREVIEWS = Join-Path $env:TEMP 'fluent-ui-previews'
 cargo test --release --locked -p fluent-ui --example gallery gallery_previews -- --ignored
+cargo build --release --locked -p fluent-ui --example gallery
+pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/examples/gallery.exe -PerformanceOnly
 ```
-
-## 运行时和设置页基准
-
-在工作区根目录运行以下基准。每项预热后取 101 组样本，报告中位耗时和第 95 百分位数。默认测试会跳过这些测量。
-
-```powershell
-cargo test --release --locked -p fluent-ui --lib stable_snapshot_cost -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p fluent-ui --test runtime_perf -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p center-dot --bin center-dot ui::tests::settings_frame_cost -- --ignored --nocapture --test-threads=1
-```
-
-[快照基准](src/platform/uia/tests.rs)测量向结构稳定的 UIA 树发布新焦点的耗时，不计构造输入节点和 COM 通信。[运行时基准](tests/runtime_perf.rs)测量输入投影、按节点查找操作、Tab 导航、动画采样、布局缓存和文本绑定，不绘制像素。[设置页基准](../../src/ui/tests.rs)使用软件 Direct2D 和不透明内存 DC 绘制 CenterDot 的四个页面，逻辑尺寸为 760 × 612 DIP。这些基准都不包含桌面合成、UIA 客户端和准星浮窗。场景复用布局时，窗口仍可能整帧重绘。
-
-## 接入自定义宿主
-
-[`D2dCanvas::for_window`](src/draw/canvas.rs) 优先使用硬件加速，必要时回退到软件绘制。`D2dCanvas::new()` 使用软件绘制，便于重复离屏测试。若 `render_region` 返回 `false`，跳过该帧的 UIA 发布。只在 `take_recovery_redraw()` 返回 `true` 时请求一次全窗重绘。
-
-1. 每个窗口保留一份 [`WindowRuntime`](src/input/mod.rs)。用 `Surface`、运行时、客户区尺寸和缩放比例构建 `Frame`。调用 `.margins(left, padding)` 设置边距，再通过 `.show(bar, scroll, fixed, |env| ...)` 返回完整的 `Element` 树。绘制成功后发布 UIA。可参考 [CenterDot 宿主](../../src/app/render.rs)。
-2. 通过 `mouse` 处理鼠标事件。先让当前编辑器处理按键，再把剩余按键交给 `navigate`。`begin_frame` 会自动将响应式更新接到窗口重绘。如果运行时的生命周期比窗口长，在销毁窗口前调用 `detach_window`。
-3. 在可变借用应用状态前调用 [`uia::message`](src/platform/uia/mod.rs)。在 UI 线程上通过 [`take_request`](src/input/semantics.rs) 处理排队的请求，并使用与发布时相同的自动化 ID 映射。它会核对当前控件身份，防止过期请求误操作替换后的控件。
-
-自定义卡片可参考 [Gallery 目录](examples/gallery/pages.rs)。每个卡片仅用一个交互元素声明无障碍名称和命中区域。缩略图通过 [`Surface`](src/ui.rs) 绘制，不增加 Tab 停靠点。
-
-## 组件和适用范围
-
-| 类别 | 接口和行为 |
-| --- | --- |
-| 布局与裁剪 | [`Track`、`row`、`column`、`Stack`](src/foundation/layout.rs) 和 [`Grid`](src/foundation/layout/grid.rs) 使用设备无关像素（DIP）。[`Element::viewport(dx, dy, clip)`](src/element/mod.rs) 以父坐标裁剪并平移子坐标，绘制、命中测试和 UIA 共用这套变换。 |
-| 浮层 | [顶层浮层](src/layers/mod.rs)接收输入。按 Esc 可关闭浮出控件和对话框，点击外部可关闭浮出控件。关闭后焦点返回仍然存在的锚点。 |
-| 无障碍 | [语义容器](src/accessibility/mod.rs)可将控件分组，不增加 Tab 停靠点。列表、页签、树和选择组向 UIA 提供选中关系。`Element::disabled_action` 可让无障碍工具识别禁用按钮。 |
-| 集合 | [`virtual_list`](src/controls/collections/list.rs) 和 [`virtual_grid`](src/controls/collections/grid.rs) 仅将已生成的项提供给 UIA，包括预绘区域。`tree_view` 从按深度优先排列的可见行推导无障碍父子关系。`tree_item` 绘制单行。应用管理展开和选中状态。 |
-| 设置与反馈 | [设置组件](src/controls/settings/mod.rs)包括自适应卡片、开关和展开器。用 `Element::adaptive_setting` 自动测量行尾控件，或用 [`Element::settings_group`](src/element/settings.rs) 将可选子项排在标题下。调用整棵内容树的 `height_for(width)` 计算滚动范围。[反馈组件](src/controls/feedback/mod.rs)包括徽章、信息栏、进度指示器和工具提示。 |
-| 编辑与颜色 | [`NumberEdit`](src/controls/number.rs) 保存整数草稿。Enter 提交，Esc 取消，Tab 先提交再移动焦点。[`dialog::prompt`](src/platform/dialog.rs) 使用支持输入法的原生单行编辑框。[`ColorPicker`](src/controls/color/picker.rs) 可内嵌在页面中，`color::choose` 打开系统选色对话框。 |
-| 命令 | [CommandItem](src/controls/commands.rs) 提供标签、图标、启用状态和操作。用 `command_toggle`、`drop_down_button`、`split_button` 或 `command_bar` 组合命令。一个菜单里的操作必须各不相同。溢出命令自动移入菜单。 |
-| 视图切换 | [selector_bar 和 icon_selector](src/controls/navigation/selector.rs) 支持左右方向键和 UIA 选择。前者显示文本页签，后者为紧凑的图标组，仍需为每项提供无障碍名称。 |
-| 菜单与对话框 | [`Element::combo_box`](src/controls/combo.rs) 通过[输入路由](src/input/routing.rs)接收操作，浮层状态随触发控件一起释放。`Application::tooltip` 同时提供提示和 UIA 帮助文本。[`Popup`](src/platform/popup.rs) 定位原生托盘菜单。使用 `Context::modal` 可在事件处理函数返回后再打开原生对话框。 |
-
-[库入口](src/lib.rs) 列出了公开模块。[各类控件](src/controls/mod.rs)共用[绘制函数和资源缓存](src/draw/mod.rs)。原有 `fluent_ui::extras` 导入仍可使用，新代码可直接从 `collections`、`feedback` 和 `navigation` 导入。
 
 ## 设计参考
 

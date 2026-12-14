@@ -57,7 +57,7 @@ This package inherits workspace dependencies and is marked `publish = false`. Us
 fluent-ui = { path = "crates/fluent-ui" }
 ```
 
-The [window host](src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. For scrollable pages, return the measured content extent from `content_height`.
+The [window host](src/platform/window/mod.rs) handles Win32 messages, DPI changes, rendering and UIA. `view` describes the window from the current model. `event` updates the model. The root page measures its scrollable content during layout.
 
 ```rust
 use fluent_ui::{
@@ -101,173 +101,135 @@ fn main() {
 
 `window::run_many` starts several windows of the same application type. In an event handler, `ctx.open_window(other)` can open a different application type on the same UI thread. Each window has its own runtime and accessibility tree. The message loop exits when the last window closes.
 
-## Layout and updates
+## Migrating an existing application
 
-- Use `Element::column`, `row`, `stack`, `grid` and `wrap` to compose a page. [Grid](src/foundation/layout/grid/measure.rs) resolves widths before measuring the height of wrapped text. `Track::content()` measures the child, `Track::flex(1.)` shares the extra space and `GridCell::span` spans multiple tracks. The layout engine does not solve cycles where width and height depend on each other.
-- Give a reorderable child a stable key with `.key(Key("item", id))`. Sibling keys must be unique. Multiple controls can send the same action. A live [`NodeId`](src/core/mod.rs) identifies a specific instance until removal.
-- The host calls `view` for each presentation. A returned tree can borrow from the model. Use [`Element::bound`](src/element/mod.rs) for a subtree driven by signals. Its builder runs once per parent and key. Set the slot size with a parent track or `.sized(width, height)`. Removing the subtree releases its subscriptions. Keep data that must survive removal in the model.
-- Create signals on the UI thread through `env.runtime`. Inside a binding, `get` tracks dependencies, `peek` reads once and `batch` coalesces updates. A [`Scope`](src/reactive/mod.rs) owns effects, bindings, derived values and cleanup callbacks. Capturing a new value in the builder alone has no effect on an existing mount.
-- [`Element::observe`](src/element/observe.rs) binds any subtree to a value in a stable slot. For a dynamic label that moves neighboring controls, wrap a model-owned scene in [`Element::scene`](src/element/layout.rs). Create the scene with the window's `env.runtime` and place it in a content track.
-- [`Scene::measure`](src/rendering/mod.rs) reports the desired size under the supplied constraints. `Scene::prepare` patches changed commands. Label changes reflow content tracks and wrapping panels. A fixed layout reuses its geometry for text changes. State updates such as a slider value keep the existing layout.
-- [`View::keyed_column` and `keyed_row`](src/rendering/view.rs) keep subscriptions and identity across reordering. Changes in membership or order repack the scene. All items stay mounted and get equal space. Use `Element::virtual_list` or `virtual_grid` for large data sets.
+The application, custom controls and test host all return [`Element`](src/element/mod.rs). Update the call sites together.
 
-### Bind control state
+| Previous API | Current API |
+| --- | --- |
+| `rendering::View`, `Scene`, `Element::bound` or `Element::scene` | Return `Element` directly. Use [`Element::observe`](src/element/observe.rs) for a derived subtree and [value bindings](src/element/live.rs) for individual controls. The command renderer is internal. |
+| `View::keyed_column` or `keyed_row` | Supply `Signal<Vec<u64>>` to `Element::keyed_stack` for a vertical collection. For other layouts map the IDs to keyed children in an observed `row`, `grid` or `wrap`. |
+| `Application::page_top`, `content_height`, `ViewContext::bar` | Remove the extra extent calculations. Use `body.scrolling(page, fixed, header_height, env.scroll, chrome)` or `body.page(page, fixed, &env, title, rail, header)`. |
+| `Frame::show(bar, scroll, …)` | Call `frame.show(scroll, fixed, view)`. Read `input.scroll_position()` after presentation and `input.scrollbar(client_height, scroll)` for input routing. |
+| `Event::PlaceCaret { action, x, extend }` | Handle `y` for multiline text or use `..` in a single-line pattern. Route `TextSelection` and `Realize` for accessible editors and virtual collections. |
+| Test builders returning retained commands | Return elements to [`TestApp`](src/testing/mod.rs). Use `semantics`, `snapshot`, `last_damage` and `stats` to check observable results. |
 
-The [Gallery CheckBox sample](examples/gallery/samples/preview.rs) uses `bind_checked` for the options and `bind_check_state` for their parent. Returning `None` shows a mixed selection. Use `bind_text` independently to change a label. The host applies actions to its signals.
+## Layout and scrolling
 
-This standalone example shares one signal across a slider, a read-only progress bar and a button. `bind_enabled` applies to push buttons. Disabled buttons stay accessible and leave the tab order.
+- Compose [panels](src/element/layout.rs) in device-independent pixels (DIPs). `stack` places children at their natural heights. `row` and `column` accept `Track::content()`, `Track::fixed(n)` and `Track::flex(weight)`. [Grid](src/foundation/layout/grid/measure.rs) resolves columns before measuring wrapped content and supports spans. Cyclic width and height dependencies remain unsupported.
+- Use `inset` for padding, `overlay` for overlapping children, and `at` for absolute coordinates. An overlay measures the furthest edges of absolute slots. A custom canvas has no intrinsic size until its parent or its own `sized` or `measured` declaration supplies one.
+- [Gallery](examples/gallery/main.rs) places its body below fixed chrome. [CenterDot](../../src/ui/mod.rs) uses a settings page with a pinned preview. Its body uses window coordinates and includes the header inset. The host clamps the requested scroll position when layout changes. Save the resulting offset when navigating away.
+- Use `input.request_reveal(key)` to bring a keyed section of a root stack or grid into view after expanding it. [Nested scrolling](src/input/scroll.rs) uses `Element::scroll_view(&offset, child, height)` with an `input::ScrollOffset` kept in the model. Wheel movement reaches the innermost viewport first. Its unused distance passes up to the parent. Thumb drag, focus reveal and hit testing share the projected bounds.
+- [`Element::style`](src/style.rs) scopes accent, foreground, card fill, padding, text scale and control state colors. High contrast preserves the system colors. [Settings cards](src/controls/settings/mod.rs) can wrap descriptions and move controls below their labels. `SettingsCard::height_for(width, trailing_width)` exposes their measured height.
 
-```rust
-use fluent_ui::{layout::Track, rendering::View, testing::TestApp, Pointer, input::Phase};
+## Data and local updates
 
-let (mut app, value) = TestApp::with_state(200., 80., |rt| {
-    let value = rt.signal(0);
-    let (slider, progress, ready) = (value.clone(), value.clone(), value.clone());
-    let view = View::column(0., [
-        (Track::fixed(36.), View::slider("Level", 1, (0, 100), 0)
-            .bind_value(move || slider.get())),
-        (Track::fixed(12.), View::progress("Level", 2, 0)
-            .bind_value(move || progress.get())),
-        (Track::fixed(32.), View::button("Apply", 3)
-            .bind_enabled(move || ready.get() > 0)),
-    ]);
-    (view, value)
-});
-assert_eq!(app.click(12., 64.), None);
-if let Pointer::Set(1, level) = app.pointer(Phase::Down, 100., 16.) {
-    value.set(level);
-}
-app.pointer(Phase::Up, 100., 16.);
-assert_eq!(value.get(), 50);
-assert_eq!(app.click(12., 64.), Some(3));
-assert_eq!(app.stats().layouts, 1);
-```
+Create signals through `env.runtime` on the UI thread and keep them in your model. A tracked `get()` subscribes to changes. `peek()` reads the current value once. Use `batch` for related writes. A [`Scope`](src/reactive/mod.rs) owns effects, derived values and cleanup. [Selectors](src/reactive/selector.rs) notify only rows whose membership changes. Use `scope.selector(current).is(id)` for single selection or `scope.set_selector(set).contains(id)` for multiple selection, keeping one selector per collection.
 
-## Partial repainting
+- Give movable siblings stable, unique keys. A [`NodeId`](src/core/mod.rs) identifies a live instance, even when multiple controls share an action. Removing the node retires its subscriptions. Store drafts that should survive removal outside the view.
+- Use `Element::observe(key, read, build)` to derive a measured child. The child is built once per declaration, even when the parent measures it more than once. Keep `read` pure because measurement and subscription can both read the value. A fresh declaration reconnects the current captures.
+- Bind an individual property with `button_text`, `button_enabled`, `text_value`, `check_state`, `toggle_value`, `slider_value` or `progress_value`. A `check_state` callback returning `None` displays a mixed selection. See the [Button and CheckBox previews](examples/gallery/samples/preview.rs).
+- A root stack of bound rows can update changed values and reuse unaffected geometry and input targets. Structural changes, changed text height, active capture and changes to the environment can trigger a full pass. Mixed trees can still run `view` and project input during a partial repaint. A small dirty rectangle alone does not guarantee a small layout pass.
+- For application-owned fields, mark each dependent with `.invalidate_on(key)` and call `input.invalidate_keys([field, preview])`. The runtime maps dependencies through scrolling, clipping and DPI. Multiple regions can be repainted in one frame. A missing key returns `false` so the host can request a full repaint. See the [CenterDot field](../../src/ui/fields.rs) and [host](../../src/app/render.rs).
+- [`Task<T, E>`](src/reactive/task.rs) runs work outside the UI thread. Starting a new request cancels the previous token. Check `is_cancelled()` inside long tasks and use the window's repaint notifier to wake the UI. Read results on the UI thread with `take()`.
 
-The [window host](src/platform/window/mod.rs) sends the Windows update rectangle to the [Direct2D canvas](src/draw/canvas.rs). Local painting reduces rasterization and copying. The framework still visits controls to update input, animation and accessibility.
+## Interactive examples
 
-- Use `Element::canvas` for custom graphics and `Element::interactive` for an accessible click target. Both skip drawing outside their bounds. Include the full visual in the allocated rectangle.
-- Tracked bindings request a repaint automatically. An event that changes ordinary model fields without invalidating a binding defaults to a full repaint. If the same event changes bound values and untracked content elsewhere, call `ctx.refresh()` to request the full window. Reflow can also invalidate a containing scene or the whole window when its parent depends on the measured size.
-- The Gallery uses `Application::scroll_bounds` to limit wheel updates to the viewport. For a custom host, pass `PAINTSTRUCT.rcPaint` and matching DPI to `D2dCanvas::render_region` and `input.begin_paint`. Schedule animations with `input.schedule_frame(&frames)`.
+Search for these names in the Gallery. Each [example](examples/gallery/samples/advanced.rs) includes an interactive preview and a source snippet.
 
-Create the signal once on the window runtime and store it in the model. This counter reserves a fixed slot. Calling `value.update(|n| *n += 1)` in response to action 1 repaints the button at its latest position.
+| Control | Model and events |
+| --- | --- |
+| [ItemsRepeater](src/controls/repeater.rs) | Keep `ItemsRepeater::new(count, estimated_height)` in the model. Give `Element::items_repeater` a stable ID function and an item builder. `set_columns` uses the tallest cell in each row. Call `invalidate(index)` for a size change and `remap(count, locate)` after edits or reordering. `navigate` and `reveal` handle keyboard and UIA navigation. |
+| [AutoSuggestBox](src/controls/suggest.rs) | Start a search after a committed edit. Call `poll` before building the next view. Pass keys to `key` before the editor. Handle `Retry`, `Chosen` and pointer selection. `dismiss` cancels the request on blur. `set_results` supplies local suggestions. |
+| [Multiline TextBox](src/primitives/text.rs) | Use `TextEdit::multiline` with `Element::text_box`. `place_caret_at(x, y, extend)` maps the pointer into wrapped text. The sample also switches to read-only mode. |
+| [TeachingTip](src/controls/teaching.rs) | Supply distinct actions for the trigger, optional action and close button. The tip avoids the window edge, follows its clipped target and closes when the target disappears. Dismissal restores the live trigger's focus. |
 
-```rust
-use fluent_ui::{Element, reactive::Signal};
+The repeater sample lets you jump to the last of a million rows, insert or remove an item at the start and switch between list and grid. Unvisited rows use estimates. [Sparse height blocks](src/controls/repeater.rs) and 64-bit offsets preserve the first visible ID and its in-row offset across remeasurement. The item builder still runs for the viewport and overscan on a normal presentation. Keep long-lived item state keyed in the model. For fixed pitches, `virtual_list` and `virtual_grid` use direct indexing.
 
-fn counter(value: &Signal<u32>) -> Element<'static, u8> {
-    let read = value.clone();
-    Element::observe("counter", move || read.get(), |n| {
-        Element::button(format!("Clicks {n}"), 1, true)
-    }).sized(144., 32.)
-}
-```
+UIA clients can find a virtual item by `item/{index}` or enumerate it through ItemContainer. Handle `Event::Realize(key, index)` by calling `repeater.reveal(index)`. A membership or ordering change invalidates old virtual handles. The fixed-pitch helpers expose their materialized items.
 
-## Single-line editing and IME
+### Editing and accessibility
 
-Keep [`TextEdit`](src/primitives/text.rs) in application state. It powers `Element::text_box`, `SearchBox` and `NumberEdit`. These editors support Shift selection, Home and End, copy, cut, paste, undo and redo. The default buffer accepts 4096 Unicode scalars with 64 undo steps. Positions use UTF-8 byte offsets. Movement, deletion and selection respect extended grapheme clusters, including emoji sequences. Ctrl+Arrow uses Unicode word boundaries. Editing follows logical text order. Rich text, bidirectional visual navigation and TSF reconversion remain unsupported.
+[`TextInputClient`](src/primitives/text.rs) uses UTF-8 byte offsets and client DIPs. The native accessibility boundary converts to screen pixels. Text selection and deletion respect grapheme clusters. The default plain-text editor accepts 4,096 Unicode scalars, with a 128-scalar limit for search. Multiline input converts CRLF to LF. Rich text, multiple selections and visual bidirectional navigation remain unsupported.
 
-Route `Event::Character`, `Key`, `PlaceCaret` and `Composition` to the focused editor's `insert`, `key_modifiers`, `place_caret` and `composition` methods. Repaint on preedit and cancellation. Update search results only when the committed text changes. [Gallery search](examples/gallery/routing.rs) preserves undo history across result-page transitions.
+Route `Character`, `Key`, `PlaceCaret`, `TextSelection` and `Composition` to the focused editor. Redraw on preedit and cancellation. Update search results on commit. The host uses [IMM32](src/platform/ime.rs) for composition and candidate placement. Override `Application::editing` to accept input immediately after activation. The [UIA provider](src/platform/uia/mod.rs) exposes TextPattern for selection, movement, search, bounds and scrolling. [Semantic groups](src/accessibility/mod.rs) organize lists, tabs, trees and selection relationships.
 
-The built-in host uses [IMM32](src/platform/ime.rs) for inline composition and candidate positioning. Override `Application::editing` to accept input before the first paint after activation. For custom hosts, see the [CenterDot message loop](../../src/app/messages.rs) and [caret placement](../../src/app/render.rs). Headless tests can supply `Composition` directly and inject paste text and a copy callback into `TextEdit::input`.
+### Extending the library
 
-## Test without opening a window
+[`Element::custom`](src/element/custom.rs) accepts state, measurement and presentation callbacks. Register a button, toggle, slider or passive semantic target through the supplied control context. Put drawing inside `paint` so a clean tile can skip rasterization. `Element::custom_panel` accepts child elements and a layout function returning desired size and child slots. For a noninteractive visual use `Element::canvas`.
 
-[`TestApp`](src/testing/mod.rs) drives a retained `View` in memory. It returns actions for the test to handle. `commands` and `semantics` apply pending updates. This example checks focus and layout reuse after a keyboard action. The [desktop checks](tests/gallery.ps1) exercise native UIA separately.
+Other built-ins include [commands](src/controls/commands.rs), [selection and navigation](src/controls/navigation/mod.rs), [feedback](src/controls/feedback/mod.rs), [integer editing](src/controls/number.rs) and the [inline color picker](src/controls/color/picker.rs). `color::choose` opens the system dialog. Use `Context::modal` for deferred native dialogs and [`Popup`](src/platform/popup.rs) for tray menus. See [library exports](src/lib.rs).
+
+Use `Element::component(key, create, build)` for a stateful component in a stable slot. The creation callback receives a reactive scope. Register cleanup and create tasks there. The builder can borrow its state until the current frame is painted. Replacing the key or state type disposes the old scope. Assign an explicit size when a parent needs the component's preferred height.
+
+The [external integration examples](tests/custom_elements.rs) build a slider, a scrolling panel and a virtual collection using only the public API. They also check component cleanup at replacement and window shutdown.
+
+## Windowless tests
+
+[`TestApp::with_model`](src/testing/mod.rs) runs a real element tree against a software Direct2D target. Supply a model, a declaration and an event function. `TestApp::new` works for simple static examples. Pointer actions can dispatch events to the model. Keyboard helpers return navigation outcomes for assertions. `theme`, `resize`, `advance` and `set_clipboard` let tests control the environment.
+
+For a scrolling page, use `env.scroll` in the declaration and pass the application's pinned-control predicate to `app.set_fixed`. The host routes wheel movement, thumb drags, page keys, Tab and UIA reveal requests. Assert the resulting offset through `app.runtime().scroll_position()`. The [host tests](src/testing/tests.rs) also cover nested viewports and resize.
 
 ```rust
+use fluent_ui::{Element, testing::TestApp};
+
 #[test]
-fn binding_preserves_keyboard_focus() {
-    use fluent_ui::{rendering::View, testing::TestApp};
-
-    let (mut app, count) = TestApp::with_state(160., 32., |rt| {
-        let count = rt.signal(0);
-        let label = count.clone();
-        let button = View::button("", 1).bind_text(move || format!("Clicks {}", label.get()));
-        (button, count)
-    });
-    let add = app.node_at(0).unwrap();
-    assert!(app.focus_node(add));
+fn updates_preserve_keyboard_focus() {
+    let mut app = TestApp::<u8, _>::with_model(
+        280., 120., None,
+        |model, env| {
+            let n = model.get_or_insert_with(|| env.runtime.signal(0_u32)).clone();
+            Element::stack(8., [
+                Element::button_text("count", 1, true, move || format!("Count {}", n.get())),
+                Element::button("Reset", 2, false),
+            ])
+        },
+        |_, _| false,
+    );
+    let first = app.tab().unwrap();
     assert_eq!(app.enter(), Some(1));
-    count.update(|n| *n += 1);
-    assert_eq!(app.commands()[0].label, "Clicks 1");
-    assert_eq!(app.stats().layouts, 1);
-    assert_eq!(app.focused_node(), Some(add));
+    app.model.as_ref().unwrap().set(1);
+    let nodes = app.semantics(|id| id.to_string());
+    assert_eq!(nodes[0].name(), "Count 1");
+    assert_eq!(app.focused_node(), Some(first));
 }
 ```
 
-Use `click`, `tab`, `shift_tab` and `resize` to test pointer input, focus and layout. `stats()` counts layout passes and patched commands. `passes()` counts input rebuilds. The harness creates no drawing target or COM providers.
+Use `snapshot` and `assert_matches` to compare a partial frame with a freshly built full frame. For two frames of the same window, `after.changes_since(&before)` uses the native UIA differ to report structure, focus and property changes. Use `app.find` with an automation ID to obtain a live node and `app.request` to dispatch a validated provider action.
 
-## Gallery performance tests
+The [control integration tests](src/controls/tests/advanced.rs) exercise real hit testing, accessible names, popup placement and captured-item recycling without opening a window. Native focus, IME and COM behavior require separate integration checks.
 
-Run `cargo run --release -p fluent-ui --example gallery`, open **Performance**, choose **100%**, **150%** or **225%**, then select **Run tests**. A worker thread measures seven scenarios on a private memory bitmap. You can cancel between frames. The page keeps the latest report for each scale until you close the Gallery.
+## Rendering and diagnostics
 
-The [benchmark](examples/gallery/performance/runner.rs) renders the actual Gallery at 960 × 600 DIPs. Each case warms up for 8 frames, then records 101 frames. **Median** and **P95** are elapsed milliseconds per update using nearest-rank percentiles. **Repainted** is the mean fraction of the client rectangle repainted. All bars share a time scale. **Time vs. full** compares each partial update with a full redraw of the same scenario. A negative value means the partial update took less time. Lower timing values mean less time spent per update.
+[Window presentation](src/draw/presenter.rs) separates the requested mode from the actual backend. `D2dCanvas::for_window()` prefers hardware rasterization and falls back to software. `Auto` currently selects the DC presentation path. Choose `composition` or `dc` through `FLUENT_UI_BACKEND` before launch, or call `Context::set_presentation` with a `Presentation`. DXGI and DirectComposition are opt-in. Presentation failures can fall back to DC. The layer cache defaults to 16 MiB. Set `layer_budget` to zero to disable it or `compose_motion` to false to disable compositor animation independently.
 
-- **Scroll** moves the All controls page by 48 DIPs and back. Compare repainting the full window with repainting the scroll viewport.
-- **Settings** measures a full frame of the settings page.
-- **Counter** and **CheckBox** update live bindings. The full and local cases apply the same changes. Local bounds come from the runtime. A separate regression test compares pixels after both directions of each update.
+For a custom host, keep one `WindowRuntime` per window. Pass the client update regions to `D2dCanvas::render_window` and begin the corresponding input pass with `begin_paint_regions`. Construct `Frame::new` from the surface, runtime, DIP size and scale. Call `show` once. Publish accessibility only after a successful draw. If `take_recovery_redraw()` returns true, request a full repaint. [CenterDot](../../src/app/render.rs) demonstrates the sequence.
 
-Timing includes the state change, layout and input projection, software Direct2D rendering, and a GDI flush. The opaque target uses a fixed light palette with animations and UIA disabled. These measurements exclude desktop composition and game rendering. Compare results from the same build profile and a similar system load.
+Enable `Application::INSPECTOR` to reserve F12. In Gallery, F12 toggles the inspector, F7 pins its sample point, F8 shows damage and F9 highlights bounds. Debug frames repaint the window and are excluded from normal window timing. [FrameStats](src/diagnostics.rs) reports construction, measurement, arrangement, traversal, projection and painting.
 
-Run the complete matrix without a window from the workspace root.
+## Performance tests
+
+Run `cargo run --release --locked -p fluent-ui --example gallery` and open **Performance**. Compare the live DC and Composition samples and export their CSV. The rolling samples cover up to 101 frames per group. CPU elapsed time includes presentation waits. GPU execution time is unavailable.
+
+Choose 100%, 150% or 225% and select **Run tests** for the separate [offscreen matrix](examples/gallery/performance/runner.rs). Nine scenarios cover scrolling, the settings page, a counter, CheckBox selection and two distant dirty regions. Each uses eight warm-up frames and 101 samples at 960 × 600 DIPs. Compare median, P95 and repainted area at equal DPI and load. This software path excludes desktop composition. See [performance notes](PERFORMANCE.md) for measurements and limitations.
+
+Run the offscreen matrix and individual probes from the workspace root.
 
 ```powershell
 cargo test --release --locked -p fluent-ui --example gallery gallery_frame_cost -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p fluent-ui --test runtime_perf -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p fluent-ui --lib stable_snapshot_cost -- --ignored --nocapture --test-threads=1
+cargo test --release --locked -p center-dot --bin center-dot ui::tests::settings_frame_cost -- --ignored --nocapture --test-threads=1
 ```
 
-The isolated UI Automation test exercises the live performance page at 150% and verifies report retention.
-
-```powershell
-cargo build --release --locked -p fluent-ui --example gallery
-pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/examples/gallery.exe -PerformanceOnly
-```
-
-Export light, dark, narrow and report previews to BMP files without opening a window. A release build measures all seven scenarios at 100% for the report.
+Export BMP previews without a window or run the isolated UIA check at 150%.
 
 ```powershell
 $env:GALLERY_PREVIEWS = Join-Path $env:TEMP 'fluent-ui-previews'
 cargo test --release --locked -p fluent-ui --example gallery gallery_previews -- --ignored
+cargo build --release --locked -p fluent-ui --example gallery
+pwsh -File crates/fluent-ui/tests/gallery-isolated.ps1 -Binary target/release/examples/gallery.exe -PerformanceOnly
 ```
-
-## Runtime and settings microbenchmarks
-
-Run these probes from the workspace root. Each warms up before measuring 101 samples and reporting median and P95 times. The default test run skips these probes.
-
-```powershell
-cargo test --release --locked -p fluent-ui --lib stable_snapshot_cost -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p fluent-ui --test runtime_perf -- --ignored --nocapture --test-threads=1
-cargo test --release --locked -p center-dot --bin center-dot ui::tests::settings_frame_cost -- --ignored --nocapture --test-threads=1
-```
-
-The [snapshot probe](src/platform/uia/tests.rs) times focus updates on a stable UIA tree, excluding input construction and COM calls. The [runtime probe](tests/runtime_perf.rs) measures input projection, node lookup, Tab navigation, animation sampling, layout reuse and text bindings without drawing. The [settings probe](../../src/ui/tests.rs) renders the four CenterDot pages at 760 × 612 DIPs using software Direct2D and an opaque memory DC. These probes exclude desktop composition, a UIA client or the overlay. A scene can reuse its layout and still repaint the full window.
-
-## Integrate a custom host
-
-[`D2dCanvas::for_window`](src/draw/canvas.rs) prefers hardware acceleration with software fallback. `D2dCanvas::new()` uses software for repeatable offscreen draws. If `render_region` returns `false`, skip UIA publication for that frame. Request one full repaint if `take_recovery_redraw()` returns `true`.
-
-1. Keep one [`WindowRuntime`](src/input/mod.rs) per window. Build a `Frame` from `Surface`, the runtime, the client size and scale. Apply `.margins(left, padding)` and call `.show(bar, scroll, fixed, |env| ...)` with a closure that returns the whole `Element` tree. Publish UIA after a successful draw. See the [CenterDot host](../../src/app/render.rs).
-2. Route mouse events through `mouse`. Let the active editor handle keys before `navigate`. `begin_frame` connects reactive updates to Win32 invalidation. Call `detach_window` before destroying a window if its runtime will outlive it.
-3. Call [`uia::message`](src/platform/uia/mod.rs) before borrowing mutable application state. Handle queued requests on the UI thread with [`take_request`](src/input/semantics.rs), using the same automation ID mapping as publication. It checks the live target so a stale request cannot operate on a replacement control.
-
-Use the [Gallery directory](examples/gallery/pages.rs) as a reference for custom cards. A single interactive element owns the accessible name and hit target. Its thumbnail draws with [`Surface`](src/ui.rs) and adds no extra tab stops.
-
-## Components and limits
-
-| Area | APIs and behavior |
-| --- | --- |
-| Layout and clipping | [`Track`, `row`, `column`, `Stack`](src/foundation/layout.rs) and [`Grid`](src/foundation/layout/grid.rs) use device-independent pixels. [`Element::viewport(dx, dy, clip)`](src/element/mod.rs) clips in parent coordinates and translates child coordinates for drawing, hit testing and UIA. |
-| Layers | The [top layer](src/layers/mod.rs) receives input. Escape closes both flyouts and dialogs. Outside clicks dismiss flyouts. Closing restores focus to the anchor if it still exists. |
-| Accessibility | [Semantic containers](src/accessibility/mod.rs) group controls without adding tab stops. Lists, tabs, trees and selection groups expose selection relationships. `Element::disabled_action` keeps a disabled button discoverable. |
-| Collections | [`virtual_list`](src/controls/collections/list.rs) and [`virtual_grid`](src/controls/collections/grid.rs) expose only materialized items, including overscan, to UIA. `tree_view` derives accessible parents from visible rows in depth-first order. `tree_item` draws a single row. The app owns expansion and selection. |
-| Settings and feedback | [Settings](src/controls/settings/mod.rs) includes adaptive cards, toggles and expanders. Use `Element::adaptive_setting` to measure the trailing control, or [`Element::settings_group`](src/element/settings.rs) to place optional rows under a header. Measure the content tree with `height_for(width)` for scrolling. [Feedback](src/controls/feedback/mod.rs) includes badges, info bars, progress indicators and tooltips. |
-| Editing and color | [`NumberEdit`](src/controls/number.rs) keeps an integer draft. Enter commits, Esc cancels and Tab commits before navigation. [`dialog::prompt`](src/platform/dialog.rs) uses a native single-line edit with IME support. [`ColorPicker`](src/controls/color/picker.rs) is inline. `color::choose` opens the system dialog. |
-| Commands | [CommandItem](src/controls/commands.rs) carries a label, icon, enabled state and action for `command_toggle`, `drop_down_button`, `split_button` and `command_bar`. Give each command within a menu a distinct action. Extra toolbar commands move into the overflow menu. |
-| Switching views | [selector_bar and icon_selector](src/controls/navigation/selector.rs) support left and right arrow navigation and UIA selection. The first uses text tabs. The second uses compact icons with separate accessible names. |
-| Menus and dialogs | [`Element::combo_box`](src/controls/combo.rs) uses [input routing](src/input/routing.rs). Its flyout state belongs to the trigger node. `Application::tooltip` supplies hints and UIA help text. [`Popup`](src/platform/popup.rs) positions native tray menus. Use `Context::modal` to defer a native dialog until the event handler returns. |
-
-[lib.rs](src/lib.rs) lists public modules. [Drawing and resource caches](src/draw/mod.rs) are shared by the [control families](src/controls/mod.rs). Existing `fluent_ui::extras` imports still work. New code can import `collections`, `feedback` and `navigation` directly.
 
 ## Design references
 
