@@ -49,6 +49,14 @@ where
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
+    // A panel or a measured wrapper may recursively measure another row.
+    // Simple leaves can report both dimensions in one pass.
+    pub(crate) fn can_measure_children(&self) -> bool {
+        self.slot.is_none()
+            && self.measure.is_none()
+            && matches!(self.content, Content::Panel { .. } | Content::Measured(_))
+    }
+
     pub fn with_content<T: 'a>(
         child: T,
         measure: impl Fn(&T, Constraints) -> Size + 'a,

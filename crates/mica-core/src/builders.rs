@@ -96,10 +96,9 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> IntoElement<'a, A, 
         let flow = match (vertical, center) {
             (true, false) => Element::stack(gap, children),
             (true, true) => Element::custom_panel(children, move |c, nodes| {
-                let limits = Constraints::new(
-                    Size::default(),
-                    Size::new(c.max_size().width, f32::INFINITY),
-                );
+                let max = c.max_size();
+                let height = if max.height == 0. { 0. } else { f32::INFINITY };
+                let limits = Constraints::new(Size::default(), Size::new(max.width, height));
                 let mut stack = Stack::new(0., gap);
                 let mut width = 0f32;
                 let mut cells = Vec::with_capacity(nodes.len());
@@ -135,10 +134,15 @@ fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
 ) -> (Size, Vec<Rect>) {
     let max = c.max_size();
     let limits = Constraints::new(Size::default(), max);
+    // Use the grid's zero-height width probe for nested layouts. Resolving
+    // wrapping at every tentative width doubles the work at each row depth.
+    let probe = Constraints::new(Size::default(), Size::new(max.width, 0.));
+    let can_shrink = nodes.len() > 1 && max.width.is_finite();
+    let defer = |node: &Element<'a, A, P>| can_shrink && node.can_measure_children();
     let mut cells = Vec::with_capacity(nodes.len());
     let mut required = 0.;
     for node in nodes {
-        let size = node.measure(limits);
+        let size = node.measure(if defer(node) { probe } else { limits });
         required += size.width;
         cells.push(size.at(0., 0.));
     }
@@ -155,7 +159,7 @@ fn horizontal<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     let mut height = c.min_size().height;
     for (node, cell) in nodes.iter().zip(&mut cells) {
         let w = (cell.right * scale).min((width - x).max(0.));
-        if w < cell.right {
+        if max.height > 0. && (center || height < max.height) && (defer(node) || w < cell.right) {
             cell.bottom = node
                 .measure(Constraints::new(Size::new(w, 0.), Size::new(w, max.height)))
                 .height;
@@ -182,6 +186,23 @@ mod tests {
     use crate::draw::rect_f;
 
     type View = Element<'static, u8>;
+
+    #[test]
+    fn nested_shrinking_rows_defer_height_until_width_is_known() {
+        let visits = std::cell::Cell::new(0);
+        let mut child = Element::<u8>::empty().measured(|c| {
+            visits.set(visits.get() + 1);
+            Size::new(256., if c.max_size().width < 1. { 40. } else { 20. })
+        });
+        for _ in 0..10 {
+            child = row()
+                .child(column().align_center().child(child))
+                .child(Element::empty().sized(256., 8.))
+                .into_element();
+        }
+        assert_eq!(child.height_for(128.), 40.);
+        assert!(visits.get() <= 11, "{} leaf measurements", visits.get());
+    }
 
     #[test]
     fn narrow_row_remeasures_wrapping_content_and_centers_the_shorter_child() {
