@@ -176,6 +176,50 @@ impl Popup {
 mod tests {
     use super::*;
     const MENU: Popup = Popup::menu(206, 3, 1, 3, 1);
+
+    #[test]
+    fn fractional_dpi_flips_only_past_the_last_fitting_pixel() {
+        // 125% DPI, with the monitor left of and above the primary display.
+        // The 206 x 126 DIP menu rounds to 258 x 158 physical pixels.
+        let work = RECT {
+            left: -1280,
+            top: -720,
+            right: 0,
+            bottom: 0,
+        };
+        let mut icon = RECT {
+            left: -298,
+            right: -268,
+            top: -547,
+            bottom: -517,
+        };
+        let (above, up) = MENU.position(icon, work, 120);
+        assert!(up);
+        assert_eq!(
+            above,
+            RECT {
+                left: -268,
+                right: -10,
+                top: -710,
+                bottom: -552
+            }
+        );
+        icon.left += 1;
+        icon.right += 1;
+        icon.top -= 1;
+        icon.bottom -= 1;
+        let (below, up) = MENU.position(icon, work, 120);
+        assert!(!up);
+        assert_eq!(
+            below,
+            RECT {
+                left: -555,
+                right: -297,
+                top: -513,
+                bottom: -355
+            }
+        );
+    }
     #[test]
     fn opens_at_a_corner_and_flips_only_when_needed() {
         let work = RECT {
