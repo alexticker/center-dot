@@ -325,6 +325,50 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Element, testing::TestApp};
+
+    fn column(spectrum: &mut Spectrum) -> Element<'_, u32> {
+        let picker = Element::color_picker(ColorPicker {
+            color: PickerColor::from_argb(0xff336699),
+            hsv: false,
+            spectrum,
+            labels: Default::default(),
+            actions: PickerActions {
+                spectrum: 1,
+                hex: 2,
+                mode: |v| 3 + u32::from(v),
+                channel: |ch| 10 + ch as u32,
+                swatch: |v| v,
+            },
+            swatches: &[
+                0x884422, 0x007711, 0x443355, 0x662288, 0xff8844, 0x008833, 0x0066dd, 0x778811,
+            ],
+        });
+        Element::stack(8., [picker, Element::button("Apply", 99, true)])
+    }
+
+    #[test]
+    fn natural_height_includes_all_channels_and_the_next_button() {
+        let mut spectrum = Spectrum::default();
+        assert_eq!(column(&mut spectrum).height_for(600.), 536.);
+        let mut app = TestApp::with_model(600., 900., spectrum, |s, _| column(s), |_, _| false);
+        let last = |app: &TestApp<u32, Spectrum>| {
+            (0..).map_while(|i| app.runtime().get(i)).last().unwrap()
+        };
+        assert_eq!(last(&app).area.top, 504.);
+        assert_eq!(app.click(80., 520.), Some(99));
+        app.resize(248., 900.);
+        let narrow = column(&mut app.model).height_for(248.);
+        assert!(narrow > 536.);
+        assert_eq!(last(&app).area.bottom, narrow);
+        let scaled = crate::style::with_text_scale(2., || column(&mut app.model).height_for(248.));
+        assert!(scaled > narrow);
+        let mut palette = crate::theme::ThemePalette::standard(false, crate::rgb(0x0066cc));
+        palette.text_scale = 2.;
+        app.theme(palette, 144);
+        assert_eq!(last(&app).area.bottom, scaled);
+    }
+
     #[test]
     fn spectrum_edges() {
         let mut s = Spectrum::default();

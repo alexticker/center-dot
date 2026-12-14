@@ -392,6 +392,53 @@ mod tests {
     }
 
     #[test]
+    fn scaled_headers_and_trailing_buttons_use_the_same_layout_for_uia_and_clicks() {
+        use crate::{Element, style::with_text_scale, testing::TestApp, theme::ThemePalette};
+        const TITLE: &str = "应用程序的显示语言和区域 Language";
+        const DETAILS: &str =
+            "Choose how dates and times are shown in the application. 更改将在下次启动后生效。";
+        let mut app = TestApp::new(320., 740., |_| {
+            Element::stack(
+                8.,
+                [
+                    Element::described_setting(
+                        "i",
+                        TITLE,
+                        DETAILS,
+                        120.,
+                        Element::button("Edit", 1, false),
+                    ),
+                    Element::button("Save", 2, false),
+                ],
+            )
+        });
+        let mut previous = 0.;
+        for scale in [1., 1.5, 2.] {
+            let p = with_text_scale(scale, || {
+                SettingsCard::new("i", TITLE)
+                    .description(DETAILS)
+                    .parts((0., 0., 320.), 120.)
+            });
+            assert!(p.bounds.bottom > previous);
+            previous = p.bounds.bottom;
+            assert!(p.header.bottom <= p.description.top && p.description.bottom <= p.trailing.top);
+            for dpi in [96, 144, 192] {
+                let mut palette = ThemePalette::standard(dpi == 144, crate::rgb(0x005fb8));
+                palette.high_contrast = dpi == 192;
+                palette.text_scale = scale;
+                app.theme(palette, dpi);
+                let nodes = app.semantics(|id| id.to_string());
+                assert_eq!(nodes[0].bounds(), p.trailing);
+                assert_eq!(nodes[1].bounds().top, p.bounds.bottom + 8.);
+                assert_eq!(
+                    app.click(p.trailing.left + 4., p.trailing.top + 4.),
+                    Some(1)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn content_stacks_on_narrow_cards_and_stays_inside() {
         let card = SettingsCard::new("i", "Keyboard");
         for width in [0., 100., 148., 320., 400., 464., 537., 538., 544., 800.] {
