@@ -146,9 +146,9 @@ fn main() {
 
 在 UI 线程通过 `env.runtime` 创建信号，保存在应用模型中。绑定中调用 `get()` 会订阅变化，`peek()` 仅读取当前值。多次相关写入可放进 `batch`。[作用域](../mica-core/src/reactive/mod.rs)管理副作用、派生值与清理回调。[选择器](../mica-core/src/reactive/selector.rs)只通知选中状态发生变化的项。单选用 `scope.selector(current).is(id)`，多选用 `scope.set_selector(set).contains(id)`，整个集合共用一个选择器。
 
-- 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
+- 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree/mod.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
 - `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
-- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/bindings.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
+- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/bindings/mod.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
 - 根节点为绑定行组成的栈时，运行时可只更新属性发生变化的行，复用其余几何信息与输入目标。结构变化、文字高度变化、鼠标捕获和环境变化都可能触发完整布局。普通组合树局部重绘时仍可能执行 `view` 和输入投影。可以用帧统计确认实际工作量。
 - 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
@@ -224,7 +224,7 @@ fn updates_preserve_keyboard_focus() {
 
 ## 渲染和诊断
 
-[窗口呈现](../mica-core/src/draw/presenter.rs)分别记录请求的呈现模式和实际后端。`D2dCanvas::for_window()` 优先使用硬件光栅化，失败后回退软件模式。`Auto` 当前默认使用 DC 呈现。可在启动前将 `MICA_BACKEND` 设为 `composition` 或 `dc`，也可向 `Context::set_presentation` 传入 `Presentation`。DXGI 和 DirectComposition 需要主动启用，呈现出错可回退到 DC。图层缓存默认预算为 16 MiB。将 `layer_budget` 设为零可关闭缓存，将 `compose_motion` 设为 false 可单独关闭合成动画。
+[窗口呈现](../mica-core/src/draw/presenter/mod.rs)分别记录请求的呈现模式和实际后端。`D2dCanvas::for_window()` 优先使用硬件光栅化，失败后回退软件模式。`Auto` 当前默认使用 DC 呈现。可在启动前将 `MICA_BACKEND` 设为 `composition` 或 `dc`，也可向 `Context::set_presentation` 传入 `Presentation`。DXGI 和 DirectComposition 需要主动启用，呈现出错可回退到 DC。图层缓存默认预算为 16 MiB。将 `layer_budget` 设为零可关闭缓存，将 `compose_motion` 设为 false 可单独关闭合成动画。
 
 自定义宿主为每个窗口保留一个 `WindowRuntime`，用 `theme::current_palette(dark)` 获取 Fluent 配色。将客户区更新区域传给 `D2dCanvas::render_window`，用 `begin_paint_regions` 开始对应的输入投影。用绘制目标、运行时、DIP 尺寸和缩放比例构造 `Frame::new`，每帧调用一次 `show`。成功绘制后再发布无障碍树。若 `take_recovery_redraw()` 返回 true，请求完整重绘。可参考 [CenterDot 宿主](../../src/app/render.rs)。
 
