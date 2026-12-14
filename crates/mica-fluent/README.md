@@ -10,7 +10,8 @@ Fluent follows the [Core layout](../mica-core/README.md#source-layout). Only `li
 
 | Entry point | Responsibility |
 |---|---|
-| [widget](src/widget/mod.rs) | Declarative builders, property bindings and page composition through `Element` or `IntoElement` |
+| [builders](src/builders/mod.rs) | Fluent property builders, bindings and typed actions |
+| [widget](src/widget/mod.rs) | Element constructors, compound controls and page composition |
 | [controls](src/controls/mod.rs) | Measurement, interaction, semantics and composition for individual controls |
 | [paint](src/paint/mod.rs) | Visuals shared by static and bound controls |
 | [theme](src/theme/mod.rs) | Fluent colors, design tokens and metrics that follow text scaling |
@@ -32,7 +33,7 @@ Under **Examples**, try **Input form**, **Color picker** and [Lists and feedback
 
 - Press Ctrl+K or Ctrl+F to search by name, description or category. Use ↑ and ↓ to select a result, Enter to open it and Esc to leave search. Alt+← returns to the previous page and restores its scroll position.
 - Star a control to pin it to Favorites. Home also lists the last nine controls you opened. The Gallery stores both lists in `%LOCALAPPDATA%\FluentUiGallery\library.txt`.
-- To add a sample, register its metadata and Rust code in the [catalog](../mica-gallery/src/samples/catalog.rs), compose its [preview](../mica-gallery/src/samples/preview.rs) and handle actions in [Demo](../mica-gallery/src/samples.rs).
+- To add a sample, register its metadata and Rust code in the [catalog](../mica-gallery/src/samples/catalog.rs), compose its [preview](../mica-gallery/src/samples/preview.rs) and handle actions in [Demo](../mica-gallery/src/samples/mod.rs).
 
 Regular tests run without opening windows. To run the [Gallery checks](../mica-gallery/tests/gallery-isolated.ps1) while using your desktop, use PowerShell 7.4 or later in an unlocked Windows session. The runner starts the UI Automation client and Gallery on a separate Win32 desktop. It verifies both threads before sending any UI actions and stops if the input desktop changes. It uses a temporary library for favorites and history.
 
@@ -115,32 +116,17 @@ fn main() {
 
 `window::run_many` starts several windows of the same application type. In an event handler, `ctx.open_window(other)` can open a different application type on the same UI thread. Each window has its own runtime and accessibility tree. The message loop exits when the last window closes.
 
-## Migrating an existing application
+## Composing controls
 
-Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/widget/builders.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
+Import `mica_fluent::prelude::*` for [flow layouts](../mica-core/src/element/builders.rs), [Fluent builders](src/builders/mod.rs) and the `widget` module. A component function can return `impl IntoElement<'_, Action>` and pass directly to `.child()` or `.children()`. Call `.into_element()` on a root builder to return the `Element` expected by `view`.
 
-| Previous API | Current API |
-| --- | --- |
-| `Application::LEFT`, `card_width()` | Native windows now use the full client area. Set margins in the page and read `content_width()`. |
-| `core::Tree`, `fluent::FluentPaint` | Use `runtime::Tree` and `paint::FluentPaint`. |
-| `Resources::card`, `card_bg`, `card_bg_hover`, `card_border`, `nav_selected_bg` | Use `Resources::surface`, `surface_bg`, `surface_hover`, `surface_border` and `selected_bg`. |
-| `slider_track`, `thumb_outer`, `thumb_border` | The Fluent painter uses `control_strong_border`, `control_solid` and `control_border`. In high contrast the thumb uses the strong border color. |
-| `Element::button(label, action, true)` | `button(label).accent().on_click(action)` |
-| `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
-| `Element::slider(...)` | `slider().name("Volume").range(0, 100).value(volume).on_change(Action::Volume)` |
-| `Element::text_box(id, hint, edit)` | `widget::text_box(id, hint, edit)`. Find other specialized controls in [`widget`](src/widget/mod.rs). |
-| `rendering::View`, `Scene`, `Element::scene` | Return `Element` directly. Use [`Element::observe`](../mica-core/src/element/observe.rs) for derived subtrees and [`bind`](src/widget/builders.rs) for individual properties. |
-| `View::keyed_column` or `keyed_row` | Supply `Signal<Vec<u64>>` to `Element::keyed_stack` for a vertical collection. For other layouts map the IDs to keyed children in an observed `row`, `grid` or `wrap`. |
-| `Application::page_top`, `content_height`, `ViewContext::bar` | Remove the extra extent calculations. Use `body.scrolling(page, fixed, header_height, env.scroll, chrome)` or `body.page(page, fixed, &env, title, rail, header)`. |
-| `Frame::show(bar, scroll, …)` | Call `frame.show(scroll, fixed, view)`. Read `input.scroll_position()` after presentation and `input.scrollbar(client_height, scroll)` for input routing. |
-| `Event::PlaceCaret { action, x, extend }` | Handle `y` for multiline text or use `..` in a single-line pattern. Route `TextSelection` and `Realize` for accessible editors and virtual collections. |
-| Test builders returning retained commands | Return elements to [`TestApp`](../mica-core/src/testing/mod.rs). Use `semantics`, `snapshot`, `last_damage` and `stats` to check observable results. |
+[Radio buttons and list rows](src/builders/selection.rs) accept either a boolean or a binding. For example, `radio_button("Private").selected(bind("private", move || private.get())).on_select(Action::Private)` keeps selection in the model. For repeated values, assign a distinct key to each sibling. Use [`widget::tree` and `widget::virtual_grid`](src/widget/collections.rs) for hierarchical and virtualized content. Both take their width from the layout slot.
 
 ## Layout and scrolling
 
-- [Layouts](../mica-core/src/element/layout.rs) use device-independent pixels (DIPs). `column()` stacks children at their natural heights. `row()` uses preferred widths, shrinking them proportionally and remeasuring wrapped content in tight spaces. `.align_center()` centers children on the cross axis. For explicit tracks use `Element::row` or `Element::column` with `Track::content()`, `Track::fixed(n)` and `Track::flex(weight)`. [Grid](../mica-core/src/layout/grid/measure.rs) resolves columns before measuring wrapped content and supports spans. Cyclic width and height dependencies remain unsupported.
+- [Layouts](../mica-core/src/element/layout.rs) use device-independent pixels (DIPs). `column()` stacks children at their natural heights. `row()` uses preferred widths, shrinking them proportionally and remeasuring wrapped content in tight spaces. `.align(Align::Center)` centers children on the cross axis. `.justify(Justify::SpaceBetween)` distributes spare space along the flow. For a single child use `.align(Align::End, Align::Center)` to position it inside its slot. For explicit tracks use `Element::row` or `Element::column` with `Track::content()`, `Track::fixed(n)` and `Track::flex(weight)`. [Grid](../mica-core/src/layout/grid/measure.rs) resolves columns before measuring wrapped content and supports spans. Cyclic width and height dependencies remain unsupported.
 - Use `inset` for padding, `overlay` for overlapping children, and `at` for absolute coordinates. An overlay measures the furthest edges of absolute slots. A custom canvas has no intrinsic size until its parent or its own `sized` or `measured` declaration supplies one.
-- [Gallery](../mica-gallery/src/main.rs) places its body below fixed chrome. [CenterDot](../../src/ui/mod.rs) uses a settings page with a pinned preview. Its body uses window coordinates and includes the header inset. The host clamps the requested scroll position when layout changes. Save the resulting offset when navigating away.
+- [Gallery](../mica-gallery/src/main.rs) uses `PageExt::scrolling` under fixed chrome. [CenterDot](../../src/ui/mod.rs) uses `PageExt::page` with a pinned preview. The page measures its header and places the body in local coordinates. Declare the content from the origin and let the page handle header offsets, scroll extent and reveal requests.
 - Use `input.request_reveal(key)` to bring a keyed section of a root stack or grid into view after expanding it. [Nested scrolling](../mica-core/src/input/scroll.rs) uses `Element::scroll_view(&offset, child, height)` with an `input::ScrollOffset` kept in the model. Wheel movement reaches the innermost viewport first. Its unused distance passes up to the parent. Thumb drag, focus reveal and hit testing share the projected bounds.
 - [`Element::style`](../mica-core/src/style/mod.rs) scopes accent, foreground, card fill, padding, text scale and control state colors. High contrast preserves the system colors. [Settings cards](src/controls/settings/mod.rs) can wrap descriptions and move controls below their labels. `SettingsCard::height_for(width, trailing_width)` exposes their measured height.
 
@@ -150,8 +136,8 @@ Create signals through `env.runtime` on the UI thread and keep them in your mode
 
 - Give movable siblings stable, unique keys. A [`NodeId`](../mica-core/src/runtime/tree/mod.rs) identifies a live instance, even when multiple controls share an action. Removing the node retires its subscriptions. Store drafts that should survive removal outside the view.
 - Use `Element::observe(key, read, build)` to derive a measured child. The child is built once per declaration, even when the parent measures it more than once. Keep `read` pure because measurement and subscription can both read the value. A fresh declaration reconnects the current captures.
-- Use `bind(key, read)` for button labels, slider values, toggle state and checkboxes, e.g. `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`. A checkbox value of `None` displays a mixed selection. See [`widget::button_enabled`, `widget::text_value` and `widget::progress_value`](src/widget/bindings/mod.rs) for further bindings and the [Gallery previews](../mica-gallery/src/samples/preview.rs) for usage.
-- The [runtime](../mica-core/src/element/live/scene.rs) retains bindings under stacks, grids, padding, styles and viewports. When geometry stays stable, it reprojects only changed targets and replays intersecting visuals in paint order. Structural or layout changes, active capture, environment changes and overlap with one-shot paint callbacks can require a full view pass.
+- Use `bind(key, read)` for button labels, slider values, toggle state and checkboxes, e.g. `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`. A checkbox value of `None` displays a mixed selection. See [`widget::button_enabled`, `widget::text_value` and `widget::progress_value`](src/widget/mod.rs) for further bindings and the [Gallery previews](../mica-gallery/src/samples/preview.rs) for usage.
+- The [runtime](../mica-core/src/rendering/scene/mod.rs) retains bindings under stacks, grids, padding, styles and viewports. When geometry stays stable, it reprojects only changed targets and replays intersecting visuals in paint order. Structural or layout changes, active capture, environment changes and overlap with one-shot paint callbacks can require a full view pass.
 - For application-owned fields, mark each dependent with `.invalidate_on(key)` and call `input.invalidate_keys([field, preview])`. The runtime tracks descendant bounds through scrolling, clipping and DPI. When content moves outside the last damage region, it schedules a follow-up paint for uncovered areas. Multiple regions can be repainted in one frame. A missing key returns `false` so the host can request a full repaint. See the [CenterDot field](../../src/ui/fields.rs) and [host](../../src/app/render.rs).
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) runs work outside the UI thread. Starting a new request cancels the previous token. Check `is_cancelled()` inside long tasks and use the window's repaint notifier to wake the UI. Read results on the UI thread with `take()`.
 
@@ -178,13 +164,13 @@ Route `Character`, `Key`, `PlaceCaret`, `TextSelection` and `Composition` to the
 
 ### Extending the library
 
-[`Element::custom`](../mica-core/src/element/custom.rs) accepts state, measurement and presentation callbacks. Register a button, toggle, slider or passive semantic target through the supplied control context. Put drawing inside `paint` so a clean tile can skip rasterization. `Element::custom_panel` accepts child elements and a layout function returning desired size and child slots. For a noninteractive visual use `Element::canvas`.
+[`Element::custom`](../mica-core/src/element/custom.rs) accepts state, measurement and presentation callbacks. Register a button, toggle, slider or passive semantic target through the supplied control context. Put drawing inside `paint` so a clean tile can skip rasterization. `Element::custom_panel` accepts child elements and a layout function returning desired size and child slots. For a noninteractive visual use `Element::canvas`. For replayable decorations, capture owned data in `Element::visual`. Use `Element::control` to measure and present a borrowed control with multiple input targets.
 
 Other built-ins include [commands](src/controls/commands.rs), [selection and navigation](src/controls/navigation/mod.rs), [feedback](src/controls/feedback/mod.rs), [integer editing](src/controls/number.rs) and the [inline color picker](src/controls/color/picker.rs). `color::choose` opens the system dialog. Use `Context::modal` for deferred native dialogs and [`Popup`](../mica-core/src/platform/popup.rs) for tray menus. See [library exports](src/lib.rs).
 
 Use [`Element::component(key, create, build)`](../mica-core/src/element/component.rs) for stateful content. The builder runs once per declaration and may borrow the mounted state through layout and presentation. Parents measure the child's intrinsic size. Register cleanup and tasks with the creation scope. A key or state type change retires that scope.
 
-Implement [`Retained`](../mica-core/src/rendering/mod.rs) and call `Element::bound(key, action, read)` to give a custom control incremental updates. The control provides measurement, semantics, interaction state and painting. Use `MIN_SIZE` to suppress paint, hit testing and accessibility together when the slot is too small. When a property change preserves size, `same_layout` lets the engine skip measurement. [Engine integration tests](../mica-core/tests/custom_elements.rs) demonstrate a custom slider and focus cleanup when replacing a control type. [Fluent integration tests](tests/custom_elements.rs) cover scrolling panels, virtual collections and component cleanup.
+Implement [`Retained`](../mica-core/src/rendering/mod.rs) once for both `Element::retained(action, value)` and `Element::bound(key, action, read)`. Only the latter subscribes to signals. The control provides measurement, semantics, interaction state and painting. Use `MIN_SIZE` to suppress paint, hit testing and accessibility together when the slot is too small. When a property change preserves size, `same_layout` lets the engine skip measurement. [Engine integration tests](../mica-core/tests/custom_elements.rs) demonstrate a custom slider and focus cleanup when replacing a control type. [Fluent integration tests](tests/custom_elements.rs) cover scrolling panels, virtual collections and component cleanup.
 
 ## Windowless tests
 
@@ -230,7 +216,7 @@ The [control integration tests](src/controls/tests/advanced.rs) exercise real hi
 
 For a custom host, keep one `WindowRuntime` per window and resolve Fluent colors with `theme::current_palette(dark)`. Pass the client update regions to `D2dCanvas::render_window` and begin the corresponding input pass with `begin_paint_regions`. Construct `Frame::new` from the surface, runtime, DIP size and scale. Call `show` once. Publish accessibility only after a successful draw. If `take_recovery_redraw()` returns true, request a full repaint. [CenterDot](../../src/app/render.rs) demonstrates the sequence.
 
-Enable `Application::INSPECTOR` to reserve F12. In Gallery, F12 toggles the inspector, F7 pins its sample point, F8 shows damage and F9 highlights bounds. Debug frames repaint the window and are excluded from normal window timing. [FrameStats](../mica-core/src/runtime/diagnostics.rs) reports construction, measurement, arrangement, traversal, projection and painting.
+Enable `Application::INSPECTOR` to reserve F12. In Gallery, F12 toggles the inspector, F7 pins its sample point, F8 shows damage and F9 highlights bounds. Debug frames repaint the window and are excluded from normal window timing. [FrameStats](../mica-core/src/runtime/diagnostics.rs) reports construction, measurement, arrangement, traversal, projection and painting. Inspect `path` to see whether Mica declared a view, replayed the cached scene or rebuilt the view and why. Gallery’s offscreen results and CSV include `frame_path` and `cached_commands`.
 
 ## Performance tests
 

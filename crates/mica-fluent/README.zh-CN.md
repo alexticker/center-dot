@@ -10,7 +10,8 @@
 
 | 入口 | 职责 |
 |---|---|
-| [widget](src/widget/mod.rs) | 对外的声明式构建器、属性绑定和页面组合，统一返回 `Element` 或 `IntoElement` |
+| [builders](src/builders/mod.rs) | 链式设置属性、信号绑定与类型化操作 |
+| [widget](src/widget/mod.rs) | 元素构造函数、复合控件与页面组合 |
 | [controls](src/controls/mod.rs) | 具体组件的测量、交互、语义和组合逻辑 |
 | [paint](src/paint/mod.rs) | 复用绘制方法，同一外观供静态控件与绑定控件使用 |
 | [theme](src/theme/mod.rs) | Fluent 配色、设计参数及随文字缩放变化的尺寸 |
@@ -32,7 +33,7 @@ cargo run -p mica-gallery
 
 - 按 Ctrl+K 或 Ctrl+F 搜索名称、描述和分类。用 ↑ 和 ↓ 选择结果，Enter 打开，Esc 退出搜索。Alt+← 返回上一页并恢复滚动位置。
 - 点击星标将控件加入收藏。首页还会列出最近打开的九个控件。两份列表保存在 `%LOCALAPPDATA%\FluentUiGallery\library.txt`。
-- 新增示例时，在[目录](../mica-gallery/src/samples/catalog.rs)登记控件信息和 Rust 代码，在[预览](../mica-gallery/src/samples/preview.rs)中绘制控件，并在 [Demo](../mica-gallery/src/samples.rs) 中处理交互。
+- 新增示例时，在[目录](../mica-gallery/src/samples/catalog.rs)登记控件信息和 Rust 代码，在[预览](../mica-gallery/src/samples/preview.rs)中绘制控件，并在 [Demo](../mica-gallery/src/samples/mod.rs) 中处理交互。
 
 常规测试不会打开窗口。需要边用电脑边跑 [Gallery 测试](../mica-gallery/tests/gallery-isolated.ps1)时，在未锁屏的 Windows 会话中使用 PowerShell 7.4 或更高版本。脚本把 UI 自动化进程和 Gallery 放到同一个独立 Win32 桌面，核对两个线程所属的桌面后才开始操作。输入桌面一旦切换，脚本会停止测试。收藏和历史记录保存在临时目录中。
 
@@ -115,32 +116,17 @@ fn main() {
 
 使用 `window::run_many` 可同时启动多个同类型的窗口。在事件处理函数中，`ctx.open_window(other)` 可在同一 UI 线程上打开另一种类型的窗口。每个窗口都有独立的运行时和无障碍树。最后一个窗口关闭后，消息循环退出。
 
-## 迁移现有应用
+## 组合控件
 
-导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/widget/builders.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
+导入 `mica_fluent::prelude::*` 即可使用[流式布局](../mica-core/src/element/builders.rs)、[Fluent 构建器](src/builders/mod.rs)和 `widget` 模块。组件函数可返回 `impl IntoElement<'_, Action>`，`.child()` 和 `.children()` 会自动接收它们。窗口的 `view` 返回 `Element`，可在根构建器上调用 `.into_element()`。
 
-| 原有接口 | 当前写法 |
-| --- | --- |
-| `Application::LEFT`、`card_width()` | 原生窗口默认使用完整客户区。页面自行设置边距，通过 `content_width()` 获取内容宽度。 |
-| `core::Tree`、`fluent::FluentPaint` | 使用 `runtime::Tree` 和 `paint::FluentPaint`。 |
-| `Resources::card`、`card_bg`、`card_bg_hover`、`card_border`、`nav_selected_bg` | 使用 `Resources::surface`、`surface_bg`、`surface_hover`、`surface_border`、`selected_bg`。 |
-| `slider_track`、`thumb_outer`、`thumb_border` | Fluent 绘制使用 `control_strong_border`、`control_solid`、`control_border`。高对比度模式下滑块外圈使用强边框色。 |
-| `Element::button(label, action, true)` | `button(label).accent().on_click(action)` |
-| `Element::stack(gap, items)` | `column().gap(gap).children(items).into_element()` |
-| `Element::slider(...)` | `slider().name("音量").range(0, 100).value(volume).on_change(Action::Volume)` |
-| `Element::text_box(id, hint, edit)` | `widget::text_box(id, hint, edit)`。其他专用控件也可从 [`widget`](src/widget/mod.rs) 导入。 |
-| `rendering::View`、`Scene`、`Element::scene` | 直接返回 `Element`。派生子树用 [`Element::observe`](../mica-core/src/element/observe.rs)，单个属性用 [`bind`](src/widget/builders.rs)。 |
-| `View::keyed_column`、`keyed_row` | 垂直集合用 `Element::keyed_stack`，传入 `Signal<Vec<u64>>`。其他方向可在 `observe` 中按 ID 创建带键的子项，放进 `row`、`grid` 或 `wrap`。 |
-| `Application::page_top`、`content_height`、`ViewContext::bar` | 删除重复的高度计算，使用 `body.scrolling(page, fixed, header_height, env.scroll, chrome)` 或 `body.page(page, fixed, &env, title, rail, header)`。 |
-| `Frame::show(bar, scroll, …)` | 调用 `frame.show(scroll, fixed, view)`。呈现后读取 `input.scroll_position()`，处理输入时调用 `input.scrollbar(client_height, scroll)`。 |
-| `Event::PlaceCaret { action, x, extend }` | 多行编辑增加 `y` 坐标。单行模式可以用 `..` 忽略。支持无障碍编辑和虚拟集合时还要处理 `TextSelection` 与 `Realize`。 |
-| 测试构建器返回绘制指令 | 向 [`TestApp`](../mica-core/src/testing/mod.rs) 返回元素，通过 `semantics`、`snapshot`、`last_damage` 和 `stats` 验证结果。 |
+[单选按钮和列表项](src/builders/selection.rs)的选中状态支持布尔值或绑定。例如，`radio_button("私有").selected(bind("private", move || private.get())).on_select(Action::Private)` 从模型读取选中状态。同级的重复控件需要不同的键。层级数据用 [`widget::tree`](src/widget/collections.rs)，虚拟网格用 [`widget::virtual_grid`](src/widget/collections.rs)，两者都会根据容器分配的宽度布局。
 
 ## 布局与滚动
 
-- [布局](../mica-core/src/element/layout.rs)采用设备独立像素（DIP）。`column()` 使用子项的自然高度。`row()` 按理想宽度排列，空间不足时按比例压缩，再测量需要换行的子项。`.align_center()` 在交叉轴上居中。指定轨道时，用 `Element::row` 或 `Element::column` 配合 `Track::content()`、`Track::fixed(n)` 和 `Track::flex(weight)`。[Grid](../mica-core/src/layout/grid/measure.rs) 支持跨行和跨列，先分配列宽再测量行高，暂不支持宽高循环依赖。
+- [布局](../mica-core/src/element/layout.rs)采用设备独立像素（DIP）。`column()` 使用子项的自然高度。`row()` 按理想宽度排列，空间不足时按比例压缩，再测量需要换行的子项。`.align(Align::Center)` 沿交叉轴居中，`.justify(Justify::SpaceBetween)` 沿主轴分配剩余间距。单个子项用 `.align(Align::End, Align::Center)` 可以在自己的槽位里右对齐并垂直居中。指定轨道时，用 `Element::row` 或 `Element::column` 配合 `Track::content()`、`Track::fixed(n)` 和 `Track::flex(weight)`。[Grid](../mica-core/src/layout/grid/measure.rs) 支持跨行和跨列，先分配列宽再测量行高，暂不支持宽高循环依赖。
 - `inset` 设置内边距，`overlay` 叠放子项，`at` 指定绝对位置。叠放容器会测量绝对位置子项的最远边缘。自绘画布的尺寸由父容器分配，也可以通过 `sized` 或 `measured` 声明。
-- [Gallery](../mica-gallery/src/main.rs) 把正文放在固定标题栏下方。[CenterDot](../../src/ui/mod.rs) 的设置页使用固定预览，正文坐标包含顶部预留区域。宿主根据本次布局限制滚动位置。切换页面时可保存实际偏移，返回时恢复。
+- [Gallery](../mica-gallery/src/main.rs) 用 `PageExt::scrolling` 在固定标题下展示正文。[CenterDot](../../src/ui/mod.rs) 用 `PageExt::page` 固定预览。页面自动测量页头，正文从自己的原点开始布局。页头偏移、滚动范围和定位请求由页面统一处理。
 - 展开根页面栈或网格中的某组内容时，可调用 `input.request_reveal(key)`，让该组在下次布局时滚入视口。[嵌套滚动](../mica-core/src/input/scroll.rs)使用 `Element::scroll_view(&offset, child, height)`，模型持有 `input::ScrollOffset`。滚轮优先交给最内层容器，剩余移动量传给父级。滚动条拖动、焦点定位和命中测试共用布局投影。
 - [`Element::style`](../mica-core/src/style/mod.rs) 在子树内设置主题色、文字和卡片颜色、内边距、文字缩放与控件状态色。高对比度模式优先保留系统配色。[设置卡片](src/controls/settings/mod.rs)支持说明换行和控件下移。可用 `SettingsCard::height_for(width, trailing_width)` 获取测量高度。
 
@@ -150,8 +136,8 @@ fn main() {
 
 - 可重排的同级节点使用稳定、唯一的键。多个控件可以发送相同操作，[`NodeId`](../mica-core/src/runtime/tree/mod.rs) 对应仍然存活的具体实例。节点卸载时释放订阅，需长期保留的编辑草稿应由模型保存。
 - `Element::observe(key, read, build)` 可以生成参与自动测量的子树。一次声明中即使父布局反复测量，子树也只构建一次。测量和订阅都可能读取数据，应让 `read` 保持纯函数。重新声明时会使用新闭包捕获的值。
-- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/bindings/mod.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
-- [运行时](../mica-core/src/element/live/scene.rs)在栈、网格、内边距、样式和滚动视口中都保留绑定。布局稳定时，只更新变化的输入目标，并按原顺序重绘与脏区相交的内容。结构或尺寸变化、鼠标捕获、环境改变，或脏区覆盖一次性绘制内容时，仍可能重新构建视图。
+- 用 `bind(key, read)` 绑定按钮文字、滑块数值、开关或复选框状态，例如 `slider().value(bind("volume", move || volume.get())).on_change(Action::Volume)`。复选框的 `None` 表示部分选中。启用状态、文本和进度还可用 [`widget::button_enabled`、`widget::text_value` 和 `widget::progress_value`](src/widget/mod.rs)。参见 [Gallery 示例](../mica-gallery/src/samples/preview.rs)。
+- [运行时](../mica-core/src/rendering/scene/mod.rs)在栈、网格、内边距、样式和滚动视口中都保留绑定。布局稳定时，只更新变化的输入目标，并按原顺序重绘与脏区相交的内容。结构或尺寸变化、鼠标捕获、环境改变，或脏区覆盖一次性绘制内容时，仍可能重新构建视图。
 - 应用自行管理字段时，为依赖它的每一处声明 `.invalidate_on(key)`，更新时调用 `input.invalidate_keys([field, preview])`。运行时处理滚动、裁剪和 DPI 映射，并在同一帧绘制多个区域。若某个键缺失，函数返回 `false`，宿主可请求整窗重绘。参见 CenterDot 的[字段声明](../../src/ui/fields.rs)和[窗口宿主](../../src/app/render.rs)。父区域之外的子项也参与边界计算。若移动后的内容超出原脏区，运行时会补绘遗漏的区域。
 - [`Task<T, E>`](../mica-core/src/reactive/task.rs) 在后台执行任务。启动新请求会取消上一次请求的令牌。耗时任务应检查 `is_cancelled()`，完成时通过重绘通知唤醒窗口，UI 线程用 `take()` 读取结果。
 
@@ -178,13 +164,13 @@ UIA 客户端可以通过 `item/{index}` 查找虚拟项，或用 ItemContainer 
 
 ### 扩展控件
 
-[`Element::custom`](../mica-core/src/element/custom.rs) 接受状态、测量与展示回调。通过控件上下文注册按钮、开关、滑块或只读语义目标。把绘制放在 `paint` 回调里，运行时可以跳过与脏区无交集的绘图。`Element::custom_panel` 接受子项和布局函数，返回理想尺寸与各项槽位。纯视觉内容可用 `Element::canvas`。
+[`Element::custom`](../mica-core/src/element/custom.rs) 接受状态、测量与展示回调。通过控件上下文注册按钮、开关、滑块或只读语义目标。把绘制放在 `paint` 回调里，运行时可以跳过与脏区无交集的绘图。`Element::custom_panel` 接受子项和布局函数，返回理想尺寸与各项槽位。纯视觉内容可用 `Element::canvas`。 要让装饰随其他控件重复绘制，可以用 `Element::visual` 并捕获绘制所需的数据。借用数据的多目标控件用 `Element::control`，由它统一接收状态、测量和展示回调。
 
 内置组件还包括[命令](src/controls/commands.rs)、[选择与导航](src/controls/navigation/mod.rs)、[反馈](src/controls/feedback/mod.rs)、[整数编辑](src/controls/number.rs)和[内嵌拾色器](src/controls/color/picker.rs)。`color::choose` 可打开系统选色器。用 `Context::modal` 延后打开原生对话框，用 [`Popup`](../mica-core/src/platform/popup.rs) 定位托盘菜单。公开模块见[库入口](src/lib.rs)。
 
 使用 [`Element::component(key, create, build)`](../mica-core/src/element/component.rs) 持有局部状态。每次声明只构建一次子项，布局和绘制期间可以借用状态，父容器会测量子项的理想尺寸。可在创建回调的作用域里登记清理函数和异步任务。更换键或状态类型后，运行时会释放旧作用域。
 
-要让自定义控件参与增量更新，可实现 [`Retained`](../mica-core/src/rendering/mod.rs)，再用 `Element::bound(key, action, read)` 绑定。控件负责测量、语义、输入状态和绘制。可通过 `MIN_SIZE` 声明最小尺寸，空间不足时同步跳过绘制、命中测试和无障碍节点。若属性变化不会影响尺寸，`same_layout` 可让引擎跳过重新测量。[引擎集成测试](../mica-core/tests/custom_elements.rs)展示了自绘滑块和更换控件类型时的焦点处理。[Fluent 集成测试](tests/custom_elements.rs)覆盖滚动面板、虚拟集合和组件清理。
+自定义控件只需实现一次 [`Retained`](../mica-core/src/rendering/mod.rs)。静态值用 `Element::retained(action, value)`，需要订阅信号时用 `Element::bound(key, action, read)`。控件负责测量、语义、输入状态和绘制。可通过 `MIN_SIZE` 声明最小尺寸，空间不足时同步跳过绘制、命中测试和无障碍节点。若属性变化不会影响尺寸，`same_layout` 可让引擎跳过重新测量。[引擎集成测试](../mica-core/tests/custom_elements.rs)展示了自绘滑块和更换控件类型时的焦点处理。[Fluent 集成测试](tests/custom_elements.rs)覆盖滚动面板、虚拟集合和组件清理。
 
 ## 无窗口测试
 
@@ -230,7 +216,7 @@ fn updates_preserve_keyboard_focus() {
 
 自定义宿主为每个窗口保留一个 `WindowRuntime`，用 `theme::current_palette(dark)` 获取 Fluent 配色。将客户区更新区域传给 `D2dCanvas::render_window`，用 `begin_paint_regions` 开始对应的输入投影。用绘制目标、运行时、DIP 尺寸和缩放比例构造 `Frame::new`，每帧调用一次 `show`。成功绘制后再发布无障碍树。若 `take_recovery_redraw()` 返回 true，请求完整重绘。可参考 [CenterDot 宿主](../../src/app/render.rs)。
 
-开启 `Application::INSPECTOR` 后，F12 用于切换检查器。Gallery 中按 F7 可固定采样点，F8 显示脏区，F9 高亮布局边界。调试帧会整窗重绘，单独排除在正常窗口耗时统计之外。[`FrameStats`](../mica-core/src/runtime/diagnostics.rs) 记录构建、测量、排列、遍历、输入投影及绘制数量。
+开启 `Application::INSPECTOR` 后，F12 用于切换检查器。Gallery 中按 F7 可固定采样点，F8 显示脏区，F9 高亮布局边界。调试帧会整窗重绘，单独排除在正常窗口耗时统计之外。[`FrameStats`](../mica-core/src/runtime/diagnostics.rs) 记录构建、测量、排列、遍历、输入投影及绘制数量。 `path` 区分常规构建、局部重放与因结构、环境或交互变化等原因触发的重建。Gallery 的离屏性能页和 CSV 还会显示帧路径 `frame_path` 和缓存命令数 `cached_commands`。
 
 ## 性能测试
 
