@@ -14,7 +14,10 @@ use crate::{
     reactive::Runtime,
     theme::ThemePalette,
     uia,
-    window::Event,
+    window::{
+        Event,
+        routing::{EventHost, Route},
+    },
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 use windows::Win32::{
@@ -22,6 +25,9 @@ use windows::Win32::{
     Graphics::Gdi::{GdiFlush, GetPixel},
     UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB},
 };
+
+#[cfg(test)]
+mod routing;
 
 type ViewFn<M, A, P> = dyn for<'m> FnMut(&'m mut M, ViewContext<A>) -> Element<'m, A, P>;
 
@@ -73,6 +79,27 @@ impl<A: Copy + PartialEq + 'static, T: TestTheme> TestHost<A, (), (), T> {
             move |_, env| view(&env.runtime),
             |_, _| false,
         )
+    }
+}
+
+impl<A: Copy + PartialEq, M, P: Copy + PartialEq, T> EventHost<A, P> for TestHost<A, M, P, T> {
+    fn route(&mut self) -> Route<'_, A, P> {
+        Route {
+            input: &mut self.input,
+            offset: &mut self.scroll,
+            size: self.size,
+            fixed: self.fixed,
+        }
+    }
+    fn deliver(&mut self, event: Event<A>) -> bool {
+        (self.event)(&mut self.model, event)
+    }
+    fn pointer_input(&mut self, phase: Phase, xy: (f32, f32)) -> Pointer<A> {
+        let route = self.route();
+        let scroll = Some((route.bar(), route.size.0));
+        route
+            .input
+            .host_pointer(None, phase, xy, scroll, route.fixed)
     }
 }
 
@@ -215,23 +242,7 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         true
     }
     pub fn dispatch(&mut self, event: Event<A>) -> bool {
-        let layer = self.input.top_layer();
-        if layer.is_some() && event.page_input() {
-            return true;
-        }
-        if let Event::Activate(action) = event
-            && self.input.activate_control(action)
-        {
-            self.redraw();
-            return true;
-        }
-        // Choosing an item can dismiss the layer while forwarding the
-        // choice to the model. Repaint even if the model declines it.
-        if layer != self.input.top_layer() {
-            self.request_redraw();
-        }
-        let runtime = self.input.reactive().clone();
-        let used = runtime.window_event(|| (self.event)(&mut self.model, event), false);
+        let used = self.route_event(event);
         self.refresh();
         used
     }
@@ -245,24 +256,6 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
     pub fn paste(&mut self, action: A) -> bool {
         self.dispatch(Event::Text(action, self.clipboard.clone()))
-    }
-    fn bar(&self) -> crate::ScrollBar {
-        self.input.scrollbar(self.size.1, self.scroll)
-    }
-    fn scroll_to(&mut self, offset: f32) {
-        let next = offset.clamp(0., self.bar().limit);
-        if self.scroll != next {
-            self.scroll = next;
-            self.redraw();
-        } else {
-            self.refresh();
-        }
-    }
-    fn reveal(&mut self, hit: crate::Hit<A>) {
-        if !(self.fixed)(hit.action) && self.input.top_layer().is_none() {
-            let area = self.input.reveal_nested(hit);
-            self.scroll_to(self.bar().reveal(self.scroll, self.size.1, area));
-        }
     }
     /// Route wheel movement in DIPs through nested and root viewports.
     /// Returns the distance left after all visible scroll ranges are exhausted.
@@ -280,9 +273,9 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
             return delta;
         }
         let rest = self.input.wheel(point, delta);
-        let previous = self.scroll;
-        self.scroll_to(previous + rest);
-        rest - (self.scroll - previous)
+        let unused = self.route().wheel(rest, None);
+        self.refresh();
+        unused
     }
     pub fn snapshot(&mut self, key: impl Fn(A) -> String) -> Snapshot {
         let nodes = self.semantics(key);
@@ -326,37 +319,26 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         id: NodeId,
         request: uia::Request,
     ) -> Option<(crate::Hit<A>, uia::Request)> {
+        let index = self.request_index(id, &request)?;
+        self.apply_request(index, request)
+    }
+    fn request_index(&mut self, id: NodeId, request: &uia::Request) -> Option<usize> {
         self.refresh();
         let index = self.input.index_of(id)?;
-        if !self
-            .input
+        self.input
             .semantic_target(index, &|_| String::new(), &self.fixed, &|_| None)
-            .accepts(&request)
-        {
-            return None;
-        }
-        self.input.apply_request(index, request, false)
+            .accepts(request)
+            .then_some(index)
     }
     /// Dispatch a validated provider request to the application. Requests to
     /// removed or disabled controls are rejected before invoking the model.
     pub fn request(&mut self, id: NodeId, request: uia::Request) -> bool {
-        let Some((hit, request)) = self.automation(id, request) else {
+        let Some(index) = self.request_index(id, &request) else {
             return false;
         };
-        self.reveal(hit);
-        let event = match request {
-            uia::Request::Set(n) => Event::Set(hit.action, n),
-            uia::Request::Activate => Event::Activate(hit.action),
-            uia::Request::Focus => Event::Focus(Some(hit.action)),
-            uia::Request::Text(s) => Event::Text(hit.action, s),
-            uia::Request::TextSelection(range, _) => Event::TextSelection(hit.action, range),
-            uia::Request::Scroll | uia::Request::TextScroll(..) => {
-                self.refresh();
-                return true;
-            }
-        };
-        self.dispatch(event);
-        true
+        let accepted = self.route_request(index, request);
+        self.refresh();
+        accepted
     }
     pub fn find(&mut self, key: impl Fn(A) -> String, id: &str) -> Option<NodeId> {
         let index = self
@@ -388,50 +370,16 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
 
     pub fn focus_node(&mut self, id: NodeId) -> bool {
-        self.refresh();
-        self.input.focus_node(id)
+        self.request(id, uia::Request::Focus)
     }
 
     pub fn key(&mut self, code: u32, shift: bool) -> Navigation<A> {
+        self.key_with_modifiers(code, false, shift)
+    }
+
+    pub fn key_with_modifiers(&mut self, code: u32, ctrl: bool, shift: bool) -> Navigation<A> {
         self.refresh();
-        let layer = self.input.top_layer();
-        if layer.is_none()
-            && self.dispatch(Event::Key {
-                code,
-                shift,
-                ctrl: false,
-            })
-        {
-            return Navigation::Handled;
-        }
-        let navigation = self.input.navigate(code, shift);
-        if layer != self.input.top_layer() || navigation == Navigation::Handled {
-            self.request_redraw();
-        }
-        if matches!(
-            navigation,
-            Navigation::Focus(Some(_)) | Navigation::Select(_)
-        ) && let Some(hit) = self.input.focused()
-        {
-            self.reveal(hit);
-        }
-        match navigation {
-            Navigation::Activate(a) | Navigation::Select(a) => {
-                self.dispatch(Event::Activate(a));
-            }
-            Navigation::Set(a, n) => {
-                self.dispatch(Event::Set(a, n));
-            }
-            Navigation::Focus(focus) => {
-                self.dispatch(Event::Focus(focus));
-            }
-            Navigation::Page(dir) => {
-                self.scroll_to(self.scroll + dir as f32 * self.bar().page_step())
-            }
-            Navigation::Start => self.scroll_to(0.),
-            Navigation::End => self.scroll_to(self.bar().limit),
-            _ => {}
-        }
+        let navigation = self.route_key(code, ctrl, shift);
         self.refresh();
         navigation
     }
@@ -454,36 +402,18 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     }
 
     pub fn cancel_capture(&mut self) {
-        self.input.cancel_capture();
+        self.input.track_interaction(WindowRuntime::cancel_capture);
         self.refresh();
     }
 
     pub fn pointer(&mut self, phase: Phase, x: f32, y: f32) -> Pointer<A> {
+        self.pointer_with_shift(phase, x, y, false)
+    }
+
+    pub fn pointer_with_shift(&mut self, phase: Phase, x: f32, y: f32, shift: bool) -> Pointer<A> {
         self.refresh();
-        let bar = self.bar();
-        let layer = self.input.top_layer();
-        let hover = self.input.hovered_node();
-        let outcome = self
-            .input
-            .pointer(phase, (x, y), Some((bar, self.size.0)), self.fixed);
-        if layer.is_some() && (phase != Phase::Move || hover != self.input.hovered_node()) {
-            self.request_redraw();
-        }
-        match outcome {
-            Pointer::Activate(a) => {
-                self.dispatch(Event::Activate(a));
-            }
-            Pointer::Set(a, n) => {
-                self.dispatch(Event::Set(a, n));
-            }
-            Pointer::Point(a, x, y) => {
-                self.dispatch(Event::Point(a, x, y));
-            }
-            Pointer::Scroll(offset) => self.scroll_to(offset),
-            Pointer::Idle => {
-                self.refresh();
-            }
-        }
+        let outcome = self.route_pointer(phase, (x, y), shift);
+        self.refresh();
         outcome
     }
 

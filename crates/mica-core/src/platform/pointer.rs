@@ -1,5 +1,5 @@
 //! Translate Win32 mouse messages at the boundary. State lives in WindowRuntime.
-use crate::{Input, Pointer, ScrollBar, damage::Damage, input::Phase};
+use crate::{Input, Pointer, ScrollBar, input::Phase};
 use windows::Win32::{
     Foundation::HWND,
     UI::{
@@ -34,17 +34,31 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         scroll: Option<(ScrollBar, f32)>,
         fixed: impl Fn(A) -> bool,
     ) -> Pointer<A> {
-        let phase = match msg {
-            WM_LBUTTONDOWN => Phase::Down,
-            WM_LBUTTONUP => Phase::Up,
-            WM_MOUSEMOVE => Phase::Move,
-            _ => return Pointer::Idle,
+        let Some(phase) = phase(msg) else {
+            return Pointer::Idle;
         };
-        let before = (self.hovered_node(), self.scroll_hover);
-        let captured = self.captured();
-        let pressed = self.pressed_node();
-        let global = self.top_layer().is_some() || self.scrolling();
-        let result = self.pointer(phase, xy, scroll, fixed);
+        self.host_pointer(Some(hwnd), phase, xy, scroll, fixed)
+    }
+
+    pub(crate) fn host_pointer(
+        &mut self,
+        hwnd: Option<HWND>,
+        phase: Phase,
+        xy: (f32, f32),
+        scroll: Option<(ScrollBar, f32)>,
+        fixed: impl Fn(A) -> bool,
+    ) -> Pointer<A> {
+        self.track_interaction(|input| {
+            let captured = input.captured();
+            let result = input.pointer(phase, xy, scroll, fixed);
+            if let Some(hwnd) = hwnd {
+                input.sync_native_capture(hwnd, phase, captured);
+            }
+            result
+        })
+    }
+
+    fn sync_native_capture(&mut self, hwnd: HWND, phase: Phase, captured: bool) {
         unsafe {
             if self.captured() && !captured {
                 SetCapture(hwnd);
@@ -66,22 +80,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
                 };
                 let _ = TrackMouseEvent(&mut track);
             }
-            if phase == Phase::Down
-                || before.1 != self.scroll_hover
-                || (phase == Phase::Up && global)
-            {
-                super::wake::invalidate(hwnd, Damage::Full);
-            } else if before.0 != self.hovered_node() || pressed != self.pressed_node() {
-                let mut damage = Damage::Empty;
-                for id in [before.0, self.hovered_node(), pressed]
-                    .into_iter()
-                    .flatten()
-                {
-                    damage.include(self.node_damage(id));
-                }
-                super::wake::invalidate(hwnd, damage);
-            }
         }
-        result
+    }
+}
+
+pub(super) fn phase(msg: u32) -> Option<Phase> {
+    match msg {
+        WM_LBUTTONDOWN => Some(Phase::Down),
+        WM_LBUTTONUP => Some(Phase::Up),
+        WM_MOUSEMOVE => Some(Phase::Move),
+        _ => None,
     }
 }

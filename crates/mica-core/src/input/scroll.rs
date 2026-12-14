@@ -258,9 +258,8 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     /// Reveal keyboard and accessibility targets from the inside out.
     /// The returned bounds are ready for the host's root scroller.
     pub fn reveal_nested(&self, hit: Hit<A>) -> Rect {
-        let mut rect = hit.area;
         if self.scrolls.regions.is_empty() {
-            return rect;
+            return hit.area;
         }
         let matching = |t: &super::Target<A>| {
             t.control.hit.action == hit.action && t.control.hit.area == hit.area
@@ -270,8 +269,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             .filter(|&i| matching(&self.targets[i]))
             .or_else(|| self.targets.iter().position(matching))
         else {
-            return rect;
+            return hit.area;
         };
+        self.reveal_nested_at(index)
+    }
+
+    /// Keyboard and automation already have an exact projection index.
+    /// Different clipped viewports can share both an action and hit bounds.
+    pub(crate) fn reveal_nested_at(&self, index: usize) -> Rect {
+        let mut rect = self.targets[index].control.hit.area;
         for r in self
             .scrolls
             .regions

@@ -346,7 +346,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             !t.passive && self.layers.admits(t.control.layer) && t.control.hit.action == action
         })
     }
-    fn focused_index(&self) -> Option<usize> {
+    pub(crate) fn focused_index(&self) -> Option<usize> {
         let a = self.focus?;
         if let Some(id) = self.focus_id {
             let i = self.index_of(id)?;
@@ -440,6 +440,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
     pub fn at(&self, x: f32, y: f32, fixed: impl Fn(A) -> bool) -> Option<Hit<A>> {
         self.control_at(x, y, fixed).map(|c| c.hit)
+    }
+    pub(crate) fn target_at(&self, x: f32, y: f32, fixed: impl Fn(A) -> bool) -> Option<NodeId> {
+        self.control_at(x, y, fixed).map(|c| c.id)
     }
     fn control_at(&self, x: f32, y: f32, fixed: impl Fn(A) -> bool) -> Option<Control<A>> {
         self.targets

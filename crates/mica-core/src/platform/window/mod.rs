@@ -3,7 +3,10 @@
 
 mod frame;
 mod hints;
+pub(crate) mod routing;
+use crate::input::{Navigation, Phase};
 pub use hints::{HintPainter, ToolTip};
+use routing::{EventHost, Route};
 
 /// Visual services inherited by all windows opened on this host.
 #[derive(Clone, Copy)]
@@ -22,7 +25,7 @@ impl Default for Appearance {
 mod native;
 use crate::text::edit::Composition;
 use crate::{
-    Input, Pointer, ScrollBar, Ui,
+    Input, Pointer, Ui,
     draw::*,
     motion,
     theme::{self, ThemePalette},
@@ -130,7 +133,9 @@ pub trait Application: Sized + 'static {
         &mut self,
         env: crate::ViewContext<Self::Action>,
     ) -> crate::Element<'_, Self::Action, Self::Page>;
-    /// Return true to consume keyboard input before default navigation.
+    /// Return true to consume an event, including keys before default
+    /// navigation. A handled event redraws the window if no smaller region
+    /// was invalidated by a binding or an explicit repaint request.
     fn event(&mut self, ctx: &mut Context<Self>, event: Event<Self::Action>) -> bool;
     /// Observe a successful window presentation without scheduling a new frame.
     fn presented(&mut self, _report: &FrameReport) {}
@@ -221,39 +226,54 @@ fn repaint(h: HWND) {
 fn pressed(k: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(k.0 as i32) < 0 }
 }
-impl<T: Application> Host<T> {
-    fn dispatch(&mut self, e: Event<T::Action>) -> bool {
-        if matches!(e, Event::Back) {
-            self.cancel_composition();
+impl<T: Application> EventHost<T::Action, T::Page> for Host<T> {
+    fn route(&mut self) -> Route<'_, T::Action, T::Page> {
+        Route {
+            input: &mut self.ctx.input,
+            offset: &mut self.ctx.scroll,
+            size: (self.ctx.width, self.ctx.height),
+            fixed: T::fixed,
         }
-        if matches!(e, Event::Focus(_) | Event::Blur | Event::Back) {
+    }
+    fn deliver(&mut self, event: Event<T::Action>) -> bool {
+        if matches!(event, Event::Focus(_) | Event::Blur | Event::Back) {
             self.high_surrogate = None;
         }
-        if self.ctx.input.top_layer().is_some() && e.page_input() {
-            return true;
-        }
-        if let Event::Activate(a) = e
-            && self.ctx.input.activate_control(a)
+        let old = (
+            self.ctx.scroll,
+            self.ctx.input.focused_node(),
+            self.ctx.animate,
+        );
+        let handled = self.app.event(&mut self.ctx, event);
+        if old
+            != (
+                self.ctx.scroll,
+                self.ctx.input.focused_node(),
+                self.ctx.animate,
+            )
         {
-            repaint(self.ctx.hwnd);
-            return true;
+            self.ctx.refresh();
         }
-        let rt = self.ctx.input.reactive().clone();
-        let fallback = !matches!(e, Event::Key { .. });
-        let old = (self.ctx.scroll, self.ctx.input.focus, self.ctx.animate);
-        rt.window_event(
-            || {
-                let handled = self.app.event(&mut self.ctx, e);
-                if old != (self.ctx.scroll, self.ctx.input.focus, self.ctx.animate) {
-                    self.ctx.refresh();
-                }
-                handled
-            },
-            fallback,
-        )
+        handled
     }
-    fn bar(&self) -> ScrollBar {
-        self.ctx.input.scrollbar(self.ctx.height, self.ctx.scroll)
+    fn pointer_input(&mut self, phase: Phase, xy: (f32, f32)) -> Pointer<T::Action> {
+        let hwnd = self.ctx.hwnd;
+        if phase == Phase::Down && self.ctx.input.top_layer().is_none() {
+            self.ime.set_caret(hwnd, None);
+        }
+        let route = self.route();
+        let scroll = Some((route.bar(), route.size.0));
+        route
+            .input
+            .host_pointer(Some(hwnd), phase, xy, scroll, route.fixed)
+    }
+}
+impl<T: Application> Host<T> {
+    fn dispatch(&mut self, event: Event<T::Action>) -> bool {
+        if matches!(event, Event::Back) {
+            self.cancel_composition();
+        }
+        self.route_event(event)
     }
     fn paint(&mut self, dc: HDC, dirty: DamageSet) {
         let h = self.ctx.hwnd;
@@ -339,57 +359,12 @@ impl<T: Application> Host<T> {
             self.app.presented(self.canvas.report());
         }
     }
-    fn reveal(&mut self, hit: crate::Hit<T::Action>) {
-        if !T::fixed(hit.action) && self.ctx.input.top_layer().is_none() {
-            let area = self.ctx.input.reveal_nested(hit);
-            self.ctx.scroll = self.bar().reveal(self.ctx.scroll, self.ctx.height, area);
-        }
-    }
-    fn focus(&mut self, action: Option<T::Action>) {
-        self.ctx.input.focus = action;
-        if let Some(hit) = self.ctx.input.focused() {
-            self.reveal(hit);
-        }
-        self.dispatch(Event::Focus(action));
-    }
     fn key(&mut self, code: u32) -> bool {
         if code == 27 && self.tip.dismiss() {
             repaint(self.ctx.hwnd);
             return true;
         }
-        use crate::input::Navigation;
-        let shift = pressed(VK_SHIFT);
-        if self.ctx.input.top_layer().is_none()
-            && self.dispatch(Event::Key {
-                code,
-                ctrl: pressed(VK_CONTROL),
-                shift,
-            })
-        {
-            return true;
-        }
-        match self.ctx.input.navigate(code, shift) {
-            Navigation::Pass => return false,
-            Navigation::Handled => {}
-            Navigation::Focus(action) => self.focus(action),
-            Navigation::Activate(a) => {
-                self.dispatch(Event::Activate(a));
-                return true;
-            }
-            Navigation::Select(a) => {
-                self.dispatch(Event::Activate(a));
-                self.focus(Some(a));
-            }
-            Navigation::Set(a, v) => {
-                self.dispatch(Event::Set(a, v));
-                return true;
-            }
-            Navigation::Page(dir) => self.ctx.scroll += dir as f32 * self.bar().page_step(),
-            Navigation::Start => self.ctx.scroll = 0.,
-            Navigation::End => self.ctx.scroll = self.bar().limit,
-        }
-        repaint(self.ctx.hwnd);
-        true
+        self.route_key(code, pressed(VK_CONTROL), pressed(VK_SHIFT)) != Navigation::Pass
     }
     fn access(&mut self) {
         let h = self.ctx.hwnd;
@@ -399,34 +374,10 @@ impl<T: Application> Host<T> {
         if !matches!(request, uia::Request::Scroll | uia::Request::TextScroll(..)) {
             self.cancel_composition();
         }
-        let Some((hit, request)) = self.ctx.input.apply_request(index, request, false) else {
-            return;
-        };
-        let a = hit.action;
-        let old_scroll = self.ctx.scroll;
-        self.reveal(hit);
-        if self.ctx.scroll != old_scroll {
-            repaint(h);
-        }
-        match request {
-            uia::Request::Scroll | uia::Request::TextScroll(..) => repaint(h),
-            uia::Request::Focus => {
-                unsafe {
-                    let _ = SetFocus(Some(h));
-                }
-                self.focus(Some(a));
-            }
-            uia::Request::Set(v) => {
-                self.dispatch(Event::Set(a, v));
-            }
-            uia::Request::Text(s) => {
-                self.dispatch(Event::Text(a, s));
-            }
-            uia::Request::TextSelection(range, _) => {
-                self.dispatch(Event::TextSelection(a, range));
-            }
-            uia::Request::Activate => {
-                self.dispatch(Event::Activate(a));
+        let focus = request == uia::Request::Focus;
+        if self.route_request(index, request) && focus {
+            unsafe {
+                let _ = SetFocus(Some(h));
             }
         }
     }
@@ -487,22 +438,13 @@ impl<T: Application> Host<T> {
             WM_MOUSEWHEEL if !self.ctx.input.captured() => {
                 let delta = -(f32::from((w.0 >> 16) as i16)) * 48. / WHEEL_DELTA as f32;
                 let delta = self.ctx.input.wheel_message(h, l, self.dpi, delta);
-                let next = (self.ctx.scroll + delta).clamp(0., self.bar().limit);
-                if next != self.ctx.scroll {
-                    self.ctx.scroll = next;
-                    let input = &mut self.ctx.input;
-                    if let Some(area) = self.app.scroll_bounds(self.ctx.width, self.ctx.height)
-                        && !self.tip.visible()
-                        && !input.scroll_hover
-                    {
-                        if let Some(id) = input.hovered_node() {
-                            crate::platform::wake::invalidate(h, input.node_damage(id));
-                        }
-                        input.invalidate(area);
+                if delta != 0. {
+                    let viewport = if self.tip.visible() {
+                        None
                     } else {
-                        repaint(h);
-                    }
-                    input.mouse_leave();
+                        self.app.scroll_bounds(self.ctx.width, self.ctx.height)
+                    };
+                    self.route().wheel(delta, viewport);
                 }
             }
             WM_LBUTTONUP | WM_LBUTTONDOWN | WM_MOUSEMOVE => {
@@ -515,60 +457,28 @@ impl<T: Application> Host<T> {
                         let _ = RedrawWindow(Some(h), None, None, RDW_INTERNALPAINT);
                     }
                 }
-                let open = self.ctx.input.top_layer().is_some();
-                let scroll = (!open).then(|| (self.bar(), self.ctx.width));
                 let previous = self.ctx.input.hovered_node();
-                if msg == WM_LBUTTONDOWN && !open {
+                let phase = super::pointer::phase(msg).unwrap();
+                if phase == Phase::Down && self.ctx.input.top_layer().is_none() {
                     self.cancel_composition();
-                    if let Some(hit) = self.ctx.input.at(xy.0, xy.1, T::fixed)
-                        && self.ctx.input.focus == Some(hit.action)
-                        && self.ctx.input.text_caret().is_some()
-                        && self.dispatch(Event::PlaceCaret {
-                            action: hit.action,
-                            x: xy.0,
-                            y: xy.1,
-                            extend: pressed(VK_SHIFT),
-                        })
-                    {
-                        return true;
-                    }
-                    self.ime.set_caret(h, None);
                 }
-                let result = self.ctx.input.mouse(h, msg, xy, scroll, T::fixed);
+                self.route_pointer(phase, xy, phase == Phase::Down && pressed(VK_SHIFT));
                 if self.tip.visible() && previous != self.ctx.input.hovered_node() {
                     // The old hint extends outside its anchor.
                     repaint(h);
-                }
-                if msg == WM_LBUTTONDOWN && !open && !matches!(result, Pointer::Scroll(_)) {
-                    self.dispatch(Event::Focus(None));
-                }
-                match result {
-                    Pointer::Activate(a) => {
-                        self.dispatch(Event::Activate(a));
-                    }
-                    Pointer::Set(a, v) => {
-                        self.dispatch(Event::Set(a, v));
-                    }
-                    Pointer::Point(a, x, y) => {
-                        self.dispatch(Event::Point(a, x, y));
-                    }
-                    Pointer::Scroll(s) => {
-                        self.ctx.scroll = s;
-                        repaint(h);
-                    }
-                    Pointer::Idle => {}
                 }
             }
             WM_MOUSELEAVE => {
                 if T::INSPECTOR {
                     self.ctx.input.inspector_pointer(None);
                 }
-                self.ctx.input.mouse_leave();
-                repaint(h);
+                self.ctx.input.track_interaction(Input::mouse_leave);
+                if self.tip.visible() || self.ctx.input.inspector_enabled() {
+                    repaint(h);
+                }
             }
             WM_CAPTURECHANGED => {
-                self.ctx.input.cancel_capture();
-                repaint(h);
+                self.ctx.input.track_interaction(Input::cancel_capture);
             }
             WM_KILLFOCUS => {
                 self.cancel_composition();

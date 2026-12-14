@@ -341,14 +341,18 @@ fn checkbox_switch_and_link_use_one_projection_for_input_and_semantics() {
     assert_eq!(nodes[2].kind(), &uia::Kind::Link);
     assert_eq!(app.tab(), app.node_at(0));
     assert_eq!(app.key(32, false), Navigation::Activate(1));
+    let before_update = app.passes();
     mixed.set(Some(true));
     assert_eq!(app.tab(), app.node_at(1));
+    // Flush the pending binding before routing Tab, then draw its new focus.
+    assert_eq!(app.passes(), before_update + 2);
     assert_eq!(app.enter(), Some(2));
+    let before_click = app.passes();
     assert_eq!(app.click(5., 85.), Some(3));
     let nodes = app.semantics(|a| a.to_string());
     assert_eq!(nodes[0].kind(), &uia::Kind::Toggle(true));
     assert_eq!(nodes[1].kind(), &uia::Kind::Toggle(true));
-    assert_eq!(app.passes(), 2);
+    assert_eq!(app.passes(), before_click + 3); // hover, press, release
 }
 
 #[test]
@@ -409,20 +413,23 @@ fn shared_numeric_binding_tracks_slider_input_and_read_only_progress() {
     assert_eq!(app.pointer(Phase::Down, 119., 16.), Pointer::Set(1, 100));
     assert_eq!(app.pointer(Phase::Move, 60., 16.), Pointer::Set(1, 50));
     assert_eq!(app.pointer(Phase::Up, 60., 16.), Pointer::Set(1, 50));
+    let before_update = app.passes();
     value.set(50);
     let nodes = app.semantics(|a| a.to_string());
+    assert_eq!(app.passes(), before_update + 1);
     assert_eq!(nodes.len(), 3);
     assert_eq!(nodes[0].kind(), &uia::Kind::Slider(0, 100, 50));
     assert_eq!(nodes[1].kind(), &uia::Kind::Progress(0, 100, 50));
     assert_eq!(nodes[2].kind(), &uia::Kind::Progress(0, 100, 50));
     assert_eq!(app.click(50., 48.), None);
     assert_eq!(app.tab(), app.node_at(0));
+    let before_clamp = app.passes();
     assert_eq!(app.tab(), app.node_at(0));
     value.set(160);
     assert_eq!(app.key(39, false), Navigation::Set(1, 100));
     value.set(170);
     assert!(!app.refresh());
-    assert_eq!(app.passes(), 3);
+    assert_eq!(app.passes(), before_clamp + 1);
 }
 
 #[test]
@@ -512,9 +519,10 @@ fn tab_and_automation_track_nodes_even_for_equal_commands() {
     assert!(!nodes[0].focused());
     assert_eq!(app.tab(), Some(first));
     assert_eq!(app.shift_tab(), Some(last));
+    let before_focus = app.passes();
     assert!(app.focus_node(first));
     assert_eq!(app.enter(), Some(1));
-    assert_eq!(app.passes(), 1);
+    assert_eq!(app.passes(), before_focus + 1);
 }
 
 #[test]
@@ -529,11 +537,14 @@ fn pointer_capture_and_hit_testing_share_the_arranged_tracks() {
     assert_eq!(app.pointer(Phase::Up, 220., 16.), Pointer::Idle);
     assert!(!app.runtime().captured());
     assert_eq!(app.click(220., 16.), Some(1));
+    let before_resize = app.passes();
     assert!(app.resize(440., 32.));
+    assert_eq!(app.passes(), before_resize + 1);
     assert_eq!(app.node_at(2), Some(last));
     assert_eq!(app.click(220., 16.), None);
+    let before_click = app.passes();
     assert_eq!(app.click(420., 16.), Some(1));
-    assert_eq!(app.passes(), 2);
+    assert_eq!(app.passes(), before_click + 3);
 }
 
 #[test]
@@ -550,8 +561,9 @@ fn reactive_changes_reflow_wrapped_text_without_changing_focus_or_identity() {
     let button = app.node_at(0).unwrap();
     let label = app.node_at(1);
     assert!(app.focus_node(button));
+    let focused = app.passes();
     assert!(!app.resize(240., 100.));
-    assert_eq!(app.passes(), 1);
+    assert_eq!(app.passes(), focused);
     if app.enter() == Some(1) {
         count.update(|n| *n += 1);
     }
@@ -562,12 +574,12 @@ fn reactive_changes_reflow_wrapped_text_without_changing_focus_or_identity() {
     assert_eq!(nodes[1].name(), "Count: 1");
     assert!(!count.set(1));
     assert!(!app.refresh());
-    assert_eq!(app.passes(), 2);
+    assert_eq!(app.passes(), focused + 1);
     count.set(2);
     count.set(3);
     assert_eq!(app.semantics(|a| a.to_string())[1].name(), "Count: 3");
     assert_eq!(app.node_at(1), label);
-    assert_eq!(app.passes(), 3);
+    assert_eq!(app.passes(), focused + 2);
 }
 
 #[test]
