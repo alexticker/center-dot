@@ -4,14 +4,11 @@ use super::super::{
     Action, Gallery, Page,
     samples::{Command, SAMPLES},
 };
-use mica_fluent::{
-    WindowRuntime,
-    draw::{D2dCanvas, DamageSet, rect_f},
-    prelude::button,
-    rgb,
-    theme::ThemePalette,
-    window::{Application, Event},
+use mica_core::{
+    WindowRuntime, draw::D2dCanvas, draw::DamageSet, draw::rect_f, rgb, theme::ThemePalette,
+    window::Application, window::Event,
 };
+use mica_fluent::prelude::button;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -237,8 +234,8 @@ impl Fixture {
             dirty,
             |rt, dw, _, width, height| {
                 self.input.begin_offscreen_regions(false, self.dpi, dirty);
-                mica_fluent::Frame::new(
-                    mica_fluent::Surface {
+                mica_core::Frame::new(
+                    mica_core::Surface {
                         rt,
                         dw,
                         pal: &self.palette,
@@ -352,7 +349,7 @@ impl Fixture {
     }
 }
 
-fn corners() -> [mica_fluent::element::Rect; 2] {
+fn corners() -> [mica_core::element::Rect; 2] {
     [
         rect_f(20., 20., 80., 32.),
         rect_f(DIPS.0 as f32 - 100., DIPS.1 as f32 - 52., 80., 32.),
@@ -449,7 +446,7 @@ mod tests {
 
     #[test]
     fn home_tabs_and_layout_choices_have_independent_arrow_navigation() {
-        use mica_fluent::Pointer;
+        use mica_core::Pointer;
         let mut f = Fixture::scene(Page::Home, (780, 518), 100, true).unwrap();
         f.input.focus_action(Action::Featured);
         assert_eq!(
@@ -605,7 +602,7 @@ mod tests {
                     let stats = f.input.frame_stats();
                     assert_eq!(
                         stats.path,
-                        mica_fluent::runtime::FramePath::Replay,
+                        mica_core::runtime::FramePath::Replay,
                         "{case:?} {stats:?}"
                     );
                     assert_eq!((stats.built, stats.arranged), (0, 0));

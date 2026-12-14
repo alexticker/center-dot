@@ -3,10 +3,7 @@
 mod render;
 
 use super::{Env, View};
-use mica_fluent::{
-    Surface,
-    draw::{fill_rect, rect_f},
-};
+use mica_core::{Surface, draw::fill_rect, draw::rect_f};
 use std::cell::RefCell;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 use windows::Win32::Graphics::{

@@ -7,7 +7,7 @@ use crate::{
 };
 pub fn menu<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
     popup: crate::popup::Popup,
-    items: impl AsRef<[crate::popup::MenuItem<'a, A>]> + 'a,
+    items: impl AsRef<[crate::MenuItem<'a, A>]> + 'a,
 ) -> Element<'a, A, P> {
     Element::control(
         items,

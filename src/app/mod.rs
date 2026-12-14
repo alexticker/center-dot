@@ -17,7 +17,7 @@ use crate::{
     update,
 };
 use center_dot::config::Config;
-use mica_fluent::{draw::D2dCanvas, popup, theme};
+use mica_core::{draw::D2dCanvas, popup, theme};
 use std::cell::RefCell;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -46,8 +46,8 @@ struct App {
     menu: HWND,
     dot: HWND,
     settings_runtime: WindowRuntime,
-    frames: mica_fluent::motion::FrameQueue,
-    ime: mica_fluent::ime::Ime,
+    frames: mica_core::motion::FrameQueue,
+    ime: mica_core::ime::Ime,
     menu_runtime: WindowRuntime,
     slide: Option<popup::Slide>,
     view: SettingsState,

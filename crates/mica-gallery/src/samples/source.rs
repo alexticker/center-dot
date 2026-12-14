@@ -1,6 +1,7 @@
 //! In-place source disclosure with accessible text and a Unicode clipboard action.
 use super::{Action::Demo, Command, Kind, View};
-use mica_fluent::{draw::*, layout::Align, prelude::button};
+use mica_core::{draw::*, layout::Align};
+use mica_fluent::{draw::*, prelude::button};
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE},
     Graphics::{
@@ -141,7 +142,7 @@ pub(super) fn show<'a>(code: &'static str, open: bool, copied: Option<bool>) -> 
 }
 
 fn monospace(
-    ui: &mica_fluent::Surface<'_>,
+    ui: &mica_core::Surface<'_>,
     code: &str,
     bounds: D2D_RECT_F,
 ) -> windows_core::Result<()> {

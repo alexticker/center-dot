@@ -1,7 +1,7 @@
 //! Notification icon registration and Explorer restart handling.
 use super::icon;
 use center_dot::config::Config;
-use mica_fluent::theme::system_taskbar_light_theme;
+use mica_core::theme::system_taskbar_light_theme;
 use windows::Win32::{
     Foundation::HWND,
     UI::{HiDpi::*, Shell::*, WindowsAndMessaging::*},

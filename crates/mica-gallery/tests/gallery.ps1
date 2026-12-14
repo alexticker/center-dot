@@ -407,7 +407,10 @@ try {
             (Get-ActionPattern $id 'Invoke').Invoke()
             Assert-CommandSample $name
             (Get-ActionPattern 'Demo(Source)' 'ExpandCollapse').Expand()
-            if ((Get-ItemById 'Demo(Code)').Current.Name -notlike 'use mica_fluent::prelude::*fn example(*') {throw "Missing code for $name"}
+            $listing = (Get-ItemById 'Demo(Code)').Current.Name
+            if ($listing -notmatch '^use mica_core::prelude::\*;\s+use mica_fluent::prelude::\*;\s+fn example\(') {
+                throw "Missing imports or example function for $name"
+            }
             # WM_APPCOMMAND with APPCOMMAND_BROWSER_BACKWARD from a mouse.
             $null = [GalleryProbe]::PostMessage($h,0x0319,$h,0x80010000)
             Wait-Selected 'Page(All)'

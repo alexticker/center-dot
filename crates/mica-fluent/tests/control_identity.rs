@@ -1,12 +1,7 @@
 //! Input state belongs to the mounted control, including when multiple
 //! controls in the same slot share an application command.
-use mica_fluent::{
-    input::{Phase, Pointer},
-    prelude::*,
-    testing::TestApp,
-    uia::Request,
-    window::Event,
-};
+use mica_core::{input::Phase, input::Pointer, testing::TestApp, uia::Request, window::Event};
+use mica_fluent::prelude::*;
 
 #[test]
 fn a_slider_replaced_during_its_change_event_cannot_click_the_new_button() {

@@ -4,7 +4,7 @@ use crate::controls::text::TextControls;
 use crate::{WidgetContext, draw::*, uia::Kind};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
-pub use mica_core::text::SearchBox;
+pub(crate) use mica_core::text::SearchBox;
 pub(crate) trait SearchControls<A, P>: Sized {
     fn search_box(&mut self, area: Rect, id: A, clear: A, placeholder: &str, state: &SearchBox);
 }

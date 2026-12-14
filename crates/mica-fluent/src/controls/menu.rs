@@ -1,4 +1,4 @@
-//! Tray menu content. Native positioning and animation live in [crate::popup].
+//! Tray menu content. Native positioning and animation live in [mica_core::popup].
 use crate::{WidgetContext, draw::*, popup::Popup, theme::rgba, uia::Kind};
 pub struct MenuItem<'a, A> {
     pub glyph: &'a str,

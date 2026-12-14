@@ -61,6 +61,7 @@ fn local_states_inherit_unset_colors_and_respect_system_contrast() {
 #[test]
 fn tab_focus_uses_the_closest_scope_and_respects_high_contrast() {
     use crate::{prelude::*, rgb, testing::TestApp};
+    use mica_core::prelude::*;
 
     const ROOT: u32 = 0x225588;
     const OUTER: u32 = 0x884466;

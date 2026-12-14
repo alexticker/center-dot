@@ -4,14 +4,8 @@ use crate::{
     catalog::{self, FAMILIES},
     samples::SAMPLES,
 };
-use mica_fluent::{
-    draw::*,
-    layout::{Align, Track},
-    rgb,
-    search::SearchBox,
-    uia::Kind,
-    widget,
-};
+use mica_core::{draw::*, layout::Align, layout::Track, rgb, text::SearchBox, uia::Kind};
+use mica_fluent::{draw::*, widget};
 
 pub(crate) const TOP: f32 = 48.;
 const PANE: f32 = 238.;

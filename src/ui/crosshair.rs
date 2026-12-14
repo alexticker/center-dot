@@ -4,13 +4,11 @@ use super::{
     toggle_labels,
 };
 use center_dot::config::{COLORS, Config, Shape as MarkerShape};
-use mica_fluent::{
-    DETAIL, ROW,
-    draw::{fill_rounded_rect, rect_f},
-    layout::{Align, Track},
-    prelude::{IntoElement, button, column},
-    widget,
+use mica_core::{
+    draw::fill_rounded_rect, draw::rect_f, layout::Align, layout::Track, prelude::IntoElement,
+    prelude::column,
 };
+use mica_fluent::{DETAIL, ROW, prelude::button, widget};
 
 const GROUP_GAP: f32 = 12.;
 pub(super) fn mark_page<'a>(env: &ViewContext, c: &Config, v: &'a SettingsState) -> Element<'a> {

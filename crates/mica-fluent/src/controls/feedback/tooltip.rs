@@ -26,7 +26,8 @@ const BOTTOM: f32 = 9.;
 const MARGIN: f32 = 4.;
 const GAP: f32 = 6.;
 
-pub use mica_core::window::ToolTip;
+#[cfg(test)]
+pub(crate) use mica_core::window::ToolTip;
 
 pub fn painter() -> Box<dyn HintPainter> {
     Box::new(FluentHint::default())

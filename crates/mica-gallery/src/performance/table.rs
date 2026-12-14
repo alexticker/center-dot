@@ -4,12 +4,8 @@ use super::{
     Action, View,
     runner::{CASES, Case, Measurement},
 };
-use mica_fluent::{
-    draw::*,
-    layout::{Track, row},
-    uia::Kind,
-    widget,
-};
+use mica_core::{draw::*, layout::Track, layout::row, uia::Kind};
+use mica_fluent::{draw::*, widget};
 use windows::Win32::Graphics::{
     Direct2D::Common::D2D_RECT_F as Rect, DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING,
 };

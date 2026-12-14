@@ -51,7 +51,7 @@ macro_rules! sample {
             description: $description,
             heading: $heading,
             code: concat!(
-                "use mica_fluent::prelude::*;\n\n",
+                "use mica_core::prelude::*;\nuse mica_fluent::prelude::*;\n\n",
                 sample!(@signature $($param)?),
                 "\n",
                 $source,
@@ -213,7 +213,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Arranges selectable items in a grid.",
         "Select an item in an icon grid",
         r#"    use mica_fluent::draw::draw_fluent_icon;
-    use mica_fluent::layout::Size;
+    use mica_core::layout::Size;
     let names = ["Documents", "Music", "Pictures"];
     let tiles = names.into_iter().enumerate();
     let gap = Size::new(8., 8.);
@@ -342,7 +342,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "\u{E8B5}",
         "Shows related settings on demand.",
         "Group notification settings in an expander",
-        r#"    use mica_fluent::{SettingsCard, ToggleLabels};
+        r#"    use mica_fluent::{SettingsCard,ToggleLabels};
     let card = SettingsCard::new("\u{EA8F}", "Alerts");
     let row = SettingsCard::new("", "Sound")
         .compact().toggle(2, true);
@@ -366,7 +366,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Filters a list as you type.",
         "Search folders by name",
         r#"    widget::search_box(1, 2, "Find a folder", state)"#,
-        "state: &mica_fluent::search::SearchBox",
+        "state: &mica_core::text::SearchBox",
     ),
     sample!(
         ToggleButton,
@@ -452,7 +452,7 @@ pub(super) const ITEMS: &[Sample] = &[
         ).sized(200., if i % 3 == 0 { 52. }
                      else { 36. }),
     ).sized(280., 200.)"#,
-        "state: &mut mica_fluent::ItemsRepeater",
+        "state: &mut mica_core::ItemsRepeater",
     ),
     sample!(
         AutoSuggestBox,
@@ -474,7 +474,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Write a note and press Enter to insert a new line",
         r#"    widget::text_box(1, "Notes", editor)
         .sized(320., 112.)"#,
-        "editor: &mica_fluent::text::TextEdit",
+        "editor: &mica_core::text::TextEdit",
     ),
     sample!(
         TeachingTip,

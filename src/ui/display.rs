@@ -3,13 +3,11 @@ use super::{
 };
 use crate::platform::{Screen, selected};
 use center_dot::config::Config;
-use mica_fluent::{
-    Key,
-    draw::{fill_rect, fill_rounded_rect, rect_f, stroke_rounded_rect},
-    layout::{Align, Track},
-    prelude::{IntoElement, button, column, settings_card},
-    rgb, widget,
+use mica_core::{
+    Key, draw::fill_rect, draw::fill_rounded_rect, draw::rect_f, draw::stroke_rounded_rect,
+    layout::Align, layout::Track, prelude::IntoElement, prelude::column, rgb,
 };
+use mica_fluent::{prelude::button, prelude::settings_card, widget};
 const TOP: f32 = 70.;
 const PREVIEW_HEIGHT: f32 = 154.;
 

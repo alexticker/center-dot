@@ -1,16 +1,10 @@
 //! Integration checks for compound controls, local coordinates, and scaled text.
-use mica_fluent::{
-    collections::TreeItem,
-    feedback::{InfoBar, Severity},
-    layout::{Constraints, Size},
-    prelude::*,
-    testing::TestApp,
-    uia::Kind,
-};
+use mica_core::{layout::Constraints, layout::Size, prelude::*, testing::TestApp, uia::Kind};
+use mica_fluent::{collections::TreeItem, feedback::InfoBar, feedback::Severity, prelude::*};
 
 #[test]
 fn spectrum_keeps_intrinsic_width_in_a_natural_row() {
-    use mica_fluent::picker::{PickerColor, Spectrum};
+    use mica_fluent::{picker::PickerColor, picker::Spectrum};
     let mut cache = Spectrum::default();
     let spectrum =
         widget::color_spectrum(1u8, "Hue", PickerColor::from_argb(0xff33ff44), &mut cache);

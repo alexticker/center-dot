@@ -1,7 +1,7 @@
 //! Typed UI actions, navigation and transient settings state.
 use super::{Field, ToggleSetting};
 use center_dot::config::{Config, Shape, ThemeMode};
-use mica_fluent::number::NumberEdit;
+use mica_core::text::NumberEdit;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Mark,

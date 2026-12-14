@@ -1,13 +1,12 @@
 //! Input examples and the profile-name prompt.
 use crate::{Action, Gallery, View};
+use mica_core::{
+    dialog::Prompt, dialog::prompt_validated, layout::Track, prelude::IntoElement, prelude::column,
+    text::NumberEdit, window::Context,
+};
 use mica_fluent::{
-    dialog::{Prompt, prompt_validated},
-    draw::draw_fluent_card,
-    layout::Track,
-    number::{NumberBox, NumberEdit},
-    prelude::{IntoElement, Typography, button, column, settings_card, text},
-    widget,
-    window::Context,
+    draw::draw_fluent_card, number::NumberBox, prelude::Typography, prelude::button,
+    prelude::settings_card, prelude::text, widget,
 };
 
 pub(crate) struct Inputs {
@@ -163,7 +162,7 @@ impl Inputs {
         self.edit.is_some()
     }
 
-    pub(crate) fn compose(&mut self, event: &mica_fluent::text::Composition) -> bool {
+    pub(crate) fn compose(&mut self, event: &mica_core::text::Composition) -> bool {
         let Some(edit) = &mut self.edit else {
             return false;
         };

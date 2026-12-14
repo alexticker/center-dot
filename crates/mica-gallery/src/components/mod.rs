@@ -1,9 +1,6 @@
 //! Components page. IDs are independent of list position within the viewport.
 mod view;
-use mica_fluent::{
-    collections::{GridViewport, ListViewport},
-    feedback::Severity,
-};
+use mica_fluent::{collections::GridViewport, collections::ListViewport, feedback::Severity};
 use std::{cell::Cell, time::Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

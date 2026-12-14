@@ -1,14 +1,14 @@
 //! Selection, feedback and collection demos.
 use super::{Collection, Command, Components, GAP, ITEM_COUNT, NOTICES, PITCH, TILE};
 use crate::{Action::Extra, Env, View};
+use mica_core::{
+    layout::Align, layout::Grid, layout::GridCell, layout::Track, prelude::IntoElement,
+    prelude::column,
+};
 use mica_fluent::{
-    collections::TreeItem,
-    draw::{draw_fluent_card, draw_fluent_icon},
-    feedback::{Badge, InfoBar, Progress},
-    layout::{Align, Grid, GridCell, Track},
-    navigation::Tab,
-    prelude::{IntoElement, button, checkbox, column, text},
-    widget,
+    collections::TreeItem, draw::draw_fluent_card, draw::draw_fluent_icon, feedback::Badge,
+    feedback::InfoBar, feedback::Progress, navigation::Tab, prelude::button, prelude::checkbox,
+    prelude::text, widget,
 };
 
 const TITLES: [&str; 3] = ["Workspace", "Documents", "Photos"];

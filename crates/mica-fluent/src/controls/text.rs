@@ -2,7 +2,7 @@
 //! testing, IME placement and both directions of a selection.
 //!
 //! ```
-//! use mica_fluent::text::{Composition, TextEdit};
+//! use mica_core::text::{Composition, TextEdit};
 //! let mut name = TextEdit::new("A");
 //! name.composition(&Composition::Update { text: "zhong".into(), caret: 5 });
 //! assert_eq!(name.text(), "A");
@@ -18,7 +18,9 @@ use crate::{
     tokens::{BODY, CONTROL_RADIUS},
     uia::Kind,
 };
-pub use mica_core::text::{Composition, TextEdit, edit::TextInputClient};
+pub(crate) use mica_core::text::TextEdit;
+#[cfg(test)]
+pub(crate) use mica_core::text::{Composition, edit::TextInputClient};
 
 use windows::Win32::Graphics::{
     Direct2D::{Common::D2D_RECT_F as Rect, D2D1_DRAW_TEXT_OPTIONS_NONE},

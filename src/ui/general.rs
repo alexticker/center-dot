@@ -1,10 +1,8 @@
 use super::{Action, Element, SettingsState, ViewContext, toggle_labels};
 use center_dot::config::{Config, Shortcut, ThemeMode};
+use mica_core::{prelude::IntoElement, prelude::column, theme::ThemePalette};
 use mica_fluent::{
-    SettingsCard, ShortcutButtons, ToggleCard,
-    prelude::{IntoElement, button, column, settings_card},
-    theme::ThemePalette,
-    widget,
+    SettingsCard, ShortcutButtons, ToggleCard, prelude::button, prelude::settings_card, widget,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +174,7 @@ mod tests {
     fn shortcut_wrap_and_warning_share_the_scroll_extent() {
         let c = Config::default();
         let mut v = SettingsState::new(&c, false);
-        let pal = mica_fluent::theme::standard(false, mica_fluent::rgb(0x305cb0));
+        let pal = mica_fluent::theme::standard(false, mica_core::rgb(0x305cb0));
         let normal = rows(&c, &v, &pal).height_for(544.);
         let narrow = rows(&c, &v, &pal).height_for(464.);
         assert_eq!(narrow, normal + 40.);

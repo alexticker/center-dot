@@ -5,9 +5,8 @@ use crate::{
     ui::{self, Field, MENU, WindowRuntime},
 };
 use center_dot::config;
-use mica_fluent::{
-    Frame, Surface,
-    draw::{DamageSet, WindowTarget, apply_win11_backdrop, rect_f},
+use mica_core::{
+    Frame, Surface, draw::DamageSet, draw::WindowTarget, draw::apply_win11_backdrop, draw::rect_f,
     motion, theme,
 };
 use windows::Win32::{
@@ -23,7 +22,7 @@ use windows::Win32::{
 
 pub(super) fn palette(mode: config::ThemeMode) -> theme::ThemePalette {
     use config::ThemeMode::*;
-    theme::current_palette(match mode {
+    mica_fluent::theme::current_palette(match mode {
         System => !theme::system_apps_light_theme(),
         Dark => true,
         Light => false,

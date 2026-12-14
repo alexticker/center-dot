@@ -1,6 +1,7 @@
 //! Exercise the same public imports an application uses. These tests render
 //! offscreen with real input projection, DirectWrite and automation semantics.
-use mica_fluent::{prelude::*, testing::TestApp, uia::Kind};
+use mica_core::{prelude::*, testing::TestApp, uia::Kind};
+use mica_fluent::prelude::*;
 
 #[test]
 fn switches_share_one_minimum_size_for_paint_hit_testing_and_semantics() {
@@ -62,7 +63,7 @@ fn centered_settings_cards_arrange_at_the_width_used_for_measuring() {
 
 #[test]
 fn adaptive_cards_defer_child_height_and_resolve_a_finite_intrinsic_width() {
-    use mica_fluent::layout::{Constraints, Size};
+    use mica_core::{layout::Constraints, layout::Size};
 
     let visits = std::cell::Cell::new(0);
     let mut card = Element::<u8>::empty().measured(|_| {
@@ -224,10 +225,8 @@ fn bound_builders_share_the_retained_stack_and_update_one_projection() {
 
 #[test]
 fn text_builder_measures_with_the_same_weight_used_for_wrapping() {
-    use mica_fluent::{
-        draw::{WEIGHT_SEMIBOLD, text_size_with_weight},
-        tokens,
-    };
+    use mica_core::{draw::WEIGHT_SEMIBOLD, draw::text_size_with_weight};
+    use mica_fluent::tokens;
     let title = "An unusually wide title that spans several lines";
     let paragraph: Element<u8> = text(title).typography(Typography::Title).into_element();
     for width in [96., 208., 420.] {
@@ -240,7 +239,7 @@ fn text_builder_measures_with_the_same_weight_used_for_wrapping() {
 
 #[test]
 fn static_and_bound_controls_share_pixels_hit_targets_and_semantics() {
-    use mica_fluent::{Pointer, input::Phase};
+    use mica_core::{Pointer, input::Phase};
     let mut fixed: TestApp<u8> = TestApp::new(240., 160., |_| {
         column()
             .gap(4.)
@@ -284,10 +283,7 @@ fn static_and_bound_controls_share_pixels_hit_targets_and_semantics() {
 
 #[test]
 fn natural_size_follows_visible_text_and_text_scale() {
-    use mica_fluent::{
-        layout::{Constraints, Size},
-        style,
-    };
+    use mica_core::{layout::Constraints, layout::Size, style};
     const LABEL: &str = "Open advanced settings";
     let limits = Constraints::new(Size::default(), Size::new(1200., 500.));
     let measure = |element: Element<u8>| element.measure(limits);
@@ -295,7 +291,7 @@ fn natural_size_follows_visible_text_and_text_scale() {
         style::with_text_scale(scale, || {
             let expected = measure(button(LABEL).on_click(1));
             assert!(expected.width > 96.);
-            assert_eq!(expected.height, style::control_height());
+            assert_eq!(expected.height, mica_fluent::style::control_height());
             assert_eq!(measure(button(LABEL).name("Open").on_click(1)), expected);
             assert_eq!(measure(button(LABEL).disabled().on_click(1)), expected);
             assert_eq!(
@@ -408,7 +404,7 @@ fn radio_binding_updates_without_rebuilding_adjacent_static_controls() {
     app.model.as_ref().unwrap().set(true);
     assert!(app.refresh());
     let stats = app.stats();
-    assert_eq!(stats.path, mica_fluent::FramePath::Replay);
+    assert_eq!(stats.path, mica_core::FramePath::Replay);
     assert_eq!((stats.projected, stats.built, stats.measured), (1, 0, 0));
     let updated = app.snapshot(|id| id.to_string());
     assert_eq!(updated.changes_since(&old).properties, ["2"]);

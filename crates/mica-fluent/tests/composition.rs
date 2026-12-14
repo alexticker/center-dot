@@ -1,5 +1,6 @@
 //! Public contracts that must survive composition and a second frame.
-use mica_fluent::{draw::rect_f, layout::Track, prelude::*, style::Resources, testing::TestApp};
+use mica_core::{draw::rect_f, layout::Track, prelude::*, style::Resources, testing::TestApp};
+use mica_fluent::prelude::*;
 use std::{cell::Cell, rc::Rc};
 
 #[test]
@@ -65,7 +66,7 @@ fn grid_cells_keep_their_clip_style_and_input_index_on_replay() {
                 .accent()
                 .on_click(2)
                 .style(Resources {
-                    accent: Some(mica_fluent::rgb(0x127731)),
+                    accent: Some(mica_core::rgb(0x127731)),
                     ..Default::default()
                 });
             Element::row(8., [(Track::flex(1.), left), (Track::flex(1.), right)])
@@ -153,7 +154,7 @@ fn page_and_nested_scrollbars_replay_after_a_change_under_the_thumb() {
                 let (value, offset) = model.get_or_insert_with(|| {
                     (
                         env.runtime.signal(0u32),
-                        mica_fluent::input::ScrollOffset::default(),
+                        mica_core::input::ScrollOffset::default(),
                     )
                 });
                 let body = column()

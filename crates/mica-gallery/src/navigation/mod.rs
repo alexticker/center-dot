@@ -2,7 +2,7 @@
 pub(super) mod catalog;
 pub(super) mod shell;
 use super::{Action, Gallery, Page};
-use mica_fluent::window::{Context, Event};
+use mica_core::{window::Context, window::Event};
 
 pub(super) struct Visit {
     page: Page,

@@ -2,15 +2,11 @@
 use super::{Action, Element, PREVIEW_BASE_HEIGHT, SettingsState, ViewContext};
 use crate::platform::Screen;
 use center_dot::{config::Config, mark::Bitmap};
-use mica_fluent::{
-    ButtonContent, Surface,
-    draw::{fill_rounded_rect, rect_f, stroke_rounded_rect},
-    element::Rect,
-    layout::{Align, Track},
-    rgb,
-    uia::Kind,
-    widget,
+use mica_core::{
+    Surface, draw::fill_rounded_rect, draw::rect_f, draw::stroke_rounded_rect, element::Rect,
+    layout::Align, layout::Track, rgb, uia::Kind,
 };
+use mica_fluent::{ButtonContent, widget};
 
 pub(super) fn nav_crosshair(surface: Surface<'_>, area: Rect) {
     // The open ring needs a little more reach than the denser 16 DIP font icons.

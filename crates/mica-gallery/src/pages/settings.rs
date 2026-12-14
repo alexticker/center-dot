@@ -1,11 +1,7 @@
 //! Theme, animation and notification controls.
 use crate::{Action, Gallery, View};
-use mica_fluent::{
-    SettingsCard, ToggleLabels,
-    prelude::{IntoElement, column, settings_card},
-    widget,
-    window::Context,
-};
+use mica_core::{prelude::IntoElement, prelude::column, window::Context};
+use mica_fluent::{SettingsCard, ToggleLabels, prelude::settings_card, widget};
 
 const LABELS: ToggleLabels<'_> = ToggleLabels {
     on: "On",

@@ -5,13 +5,13 @@ use super::{
     Demo, Env, Example, Kind, SAMPLES, View,
 };
 use crate::Gallery;
+use mica_core::{
+    ItemsRepeater, Key, layout::Align, layout::Track, prelude::IntoElement, prelude::column,
+    prelude::row, text::TextEdit, window::Context, window::Event,
+};
 use mica_fluent::{
-    AutoSuggestBox, ItemsRepeater, Key, SuggestionKey, SuggestionStatus, TeachingTip,
-    layout::{Align, Track},
-    prelude::{IntoElement, button, checkbox, column, row},
-    text::TextEdit,
-    widget,
-    window::{Context, Event},
+    AutoSuggestBox, SuggestionKey, SuggestionStatus, TeachingTip, prelude::button,
+    prelude::checkbox, widget,
 };
 
 const INBOX: Key = Key("messages", 0);

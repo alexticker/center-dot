@@ -36,5 +36,3 @@ pub const TOGGLE_KNOB: f32 = 12.;
 pub const TOGGLE_KNOB_HOVER: f32 = 14.;
 pub const TOGGLE_KNOB_PRESSED: f32 = 17.;
 pub const TOGGLE_LABEL_GAP: f32 = 12.;
-
-pub use mica_core::motion::{FAST, FASTER, NORMAL, SLOW};

@@ -1,6 +1,5 @@
-use mica_fluent::{
-    Element, Key, SettingsCard, draw::rect_f, prelude::button, testing::TestApp, widget,
-};
+use mica_core::{Element, Key, draw::rect_f, testing::TestApp};
+use mica_fluent::{SettingsCard, prelude::button, widget};
 use std::{cell::Cell, rc::Rc};
 
 fn settings() -> Element<'static, u8> {

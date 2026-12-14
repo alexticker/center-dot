@@ -12,13 +12,11 @@ use components::Components;
 use navigation::{catalog, shell};
 use pages::{inputs::Inputs, picker::Picker, settings::Settings};
 
-use mica_fluent::{
-    PageExt,
-    draw::{fill_rounded_rect, rect_f},
-    picker::Channel,
-    search::SearchBox,
-    window::{self, Application, Context, Event},
+use mica_core::{
+    draw::fill_rounded_rect, draw::rect_f, text::SearchBox, window, window::Application,
+    window::Context, window::Event,
 };
+use mica_fluent::{PageExt, picker::Channel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Page {
@@ -77,8 +75,8 @@ enum Action {
     // Debug output is the public UI Automation ID for this example.
     Extra(components::Command),
 }
-type View<'a> = mica_fluent::Element<'a, Action, Page>;
-type Env = mica_fluent::ViewContext<Action>;
+type View<'a> = mica_core::Element<'a, Action, Page>;
+type Env = mica_core::ViewContext<Action>;
 
 #[cfg(test)]
 fn test_context(width: f32) -> Env {
@@ -88,9 +86,9 @@ fn test_context(width: f32) -> Env {
         left: 0.,
         padding: 0.,
         scale: 1.,
-        pal: mica_fluent::theme::standard(false, mica_fluent::rgb(0x005fb8)),
+        pal: mica_fluent::theme::standard(false, mica_core::rgb(0x005fb8)),
         focus: None,
-        runtime: mica_fluent::reactive::Runtime::new(),
+        runtime: mica_core::reactive::Runtime::new(),
         scroll: 0.,
     }
 }
@@ -209,7 +207,7 @@ impl Gallery {
 }
 
 impl Application for Gallery {
-    fn presented(&mut self, report: &mica_fluent::draw::FrameReport) {
+    fn presented(&mut self, report: &mica_core::draw::FrameReport) {
         self.performance.presented(report);
     }
     type Action = Action;
@@ -265,7 +263,7 @@ impl Application for Gallery {
         })
     }
 
-    fn editing(&self, input: &mica_fluent::WindowRuntime<Action, Page>) -> bool {
+    fn editing(&self, input: &mica_core::WindowRuntime<Action, Page>) -> bool {
         input.focus == Some(Action::Search)
             || self.inputs.editing()
             || (matches!(self.page, Page::Details(_)) && self.demo.editing())
@@ -363,7 +361,7 @@ fn main() -> windows_core::Result<()> {
         ..Default::default()
     };
     gallery.refresh();
-    window::run(gallery)
+    window::run_with([gallery], mica_fluent::Fluent::appearance())
 }
 
 #[cfg(test)]

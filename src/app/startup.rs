@@ -12,7 +12,7 @@ use crate::{
     update,
 };
 use center_dot::config::Config;
-use mica_fluent::{draw::D2dCanvas, motion, popup::workarea};
+use mica_core::{draw::D2dCanvas, motion, popup::workarea};
 use windows::Win32::{
     Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, POINT, RECT},
     System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},

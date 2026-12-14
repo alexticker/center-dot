@@ -162,7 +162,7 @@ fn shared_trigger_actions_open_the_correct_split_or_drop_down_menu() {
 
 #[test]
 fn tray_menu_items_keep_a_dead_separator_and_independent_accessible_names() {
-    use crate::popup::{MenuItem, Popup};
+    use crate::{MenuItem, popup::Popup};
     let mut input = Window::default();
     let draw = |ui: &mut View<'_>| {
         crate::widget::menu(

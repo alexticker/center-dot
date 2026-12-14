@@ -1,5 +1,5 @@
 //! Control metrics that react to system and subtree text scaling.
-pub use mica_core::style::*;
+pub(crate) use mica_core::style::*;
 pub fn control_height() -> f32 {
     32. + (text_size(20.) - 20.).max(0.).ceil()
 }

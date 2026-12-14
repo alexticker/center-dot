@@ -3,7 +3,7 @@ use crate::{
     theme::{ThemePalette, rgba},
     tokens::*,
 };
-pub use mica_core::draw::*;
+pub(crate) use mica_core::draw::*;
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F as Color},

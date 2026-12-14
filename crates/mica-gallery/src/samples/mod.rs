@@ -6,16 +6,10 @@ mod source;
 
 use super::{Action, Env, View};
 pub(super) use catalog::Example;
-use mica_fluent::{
-    draw::*,
-    number::NumberEdit,
-    picker::{Channel, PickerColor, Spectrum},
-    reactive::Signal,
-    search::SearchBox,
-    uia::Kind,
-    widget,
-    window::Event,
+use mica_core::{
+    draw::*, reactive::Signal, text::NumberEdit, text::SearchBox, uia::Kind, window::Event,
 };
+use mica_fluent::{picker::Channel, picker::PickerColor, picker::Spectrum, widget};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +138,7 @@ impl Demo {
             .height_for(width)
     }
 
-    pub(super) fn apply_focus(&mut self, ctx: &mut mica_fluent::window::Context<super::Gallery>) {
+    pub(super) fn apply_focus(&mut self, ctx: &mut mica_core::window::Context<super::Gallery>) {
         if let Some(next) = self.next_focus.take() {
             ctx.input.focus_action(Action::Demo(next));
         }
@@ -537,7 +531,9 @@ mod tests {
 
     #[test]
     fn inline_composition_is_transient_and_uses_the_focused_editor() {
-        use mica_fluent::text::Composition::{Cancel, Commit, Update};
+        use mica_core::{
+            text::Composition::Cancel, text::Composition::Commit, text::Composition::Update,
+        };
         let mut demo = Demo::default();
         demo.select_page(page(Example::SearchBox));
         demo.event(Event::Activate(Act(Query)));

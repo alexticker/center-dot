@@ -1,8 +1,8 @@
 //! Application components can embed Fluent controls and custom layouts.
-use mica_fluent::{
-    Element, ItemsRepeater, Key, draw::rect_f, input::ScrollOffset, layout::Size, prelude::button,
-    testing::TestApp,
+use mica_core::{
+    Element, ItemsRepeater, Key, draw::rect_f, input::ScrollOffset, layout::Size, testing::TestApp,
 };
+use mica_fluent::prelude::button;
 
 #[test]
 fn component_state_lives_until_its_key_leaves_the_tree() {

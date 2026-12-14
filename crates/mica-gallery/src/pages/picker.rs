@@ -1,10 +1,9 @@
 //! Color-picker state and host-owned hexadecimal input.
 use crate::{Action, Gallery, View};
+use mica_core::{dialog::Prompt, dialog::prompt_validated, window::Context};
 use mica_fluent::{
-    dialog::{Prompt, prompt_validated},
-    picker::{Channel, ColorPicker, PickerActions, PickerColor, Spectrum},
-    widget,
-    window::Context,
+    picker::Channel, picker::ColorPicker, picker::PickerActions, picker::PickerColor,
+    picker::Spectrum, widget,
 };
 
 const COLORS: [u32; 8] = [

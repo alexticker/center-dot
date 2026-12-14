@@ -9,15 +9,8 @@ use super::{
     samples::SAMPLES,
     shell::icon_button,
 };
-use mica_fluent::{
-    Surface,
-    draw::*,
-    layout::{Align, Size, Track},
-    prelude::button,
-    rgb,
-    uia::Kind,
-    widget,
-};
+use mica_core::{Surface, draw::*, layout::Align, layout::Size, layout::Track, rgb, uia::Kind};
+use mica_fluent::{draw::*, prelude::button, widget};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F as Rect, D2D1_COLOR_F as Color};
 
 pub(super) fn background(ui: &Env) -> Color {
@@ -125,7 +118,7 @@ fn description(ui: Surface<'_>, s: &str, r: Rect) {
 }
 
 impl Gallery {
-    pub(super) fn reveal_result(&self, c: &mut mica_fluent::window::Context<Self>, index: usize) {
+    pub(super) fn reveal_result(&self, c: &mut mica_core::window::Context<Self>, index: usize) {
         let grid = Directory::new(self.layout(c.width).content(c.width), self.list_mode);
         let r = grid.rect(index);
         let bottom = (TOOLBAR + r.bottom + 12. - (c.height - super::shell::TOP)).max(0.);

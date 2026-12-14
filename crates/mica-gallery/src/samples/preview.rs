@@ -4,18 +4,15 @@ use super::{
     Command::{self, *},
     Demo, Env, Example, Kind, PERCENT, View,
 };
+use mica_core::{
+    Surface, draw::fill_rect, element::Rect, layout::Align, layout::Constraints, layout::Size,
+    layout::Track, prelude::IntoElement, prelude::bind, prelude::column, reactive::Signal,
+    rendering::Interaction, rendering::Retained,
+};
 use mica_fluent::{
-    CommandItem as Item, SettingsCard, Surface, ToggleLabels,
-    collections::TreeItem,
-    draw::{draw_fluent_icon, fill_rect},
-    element::Rect,
-    feedback::{Badge, InfoBar, Progress, Severity},
-    layout::{Align, Constraints, Size, Track},
-    navigation::Tab,
-    picker::Channel,
-    prelude::{IntoElement, bind, button, checkbox, column, slider, toggle_switch},
-    reactive::Signal,
-    rendering::{Interaction, Retained},
+    CommandItem as Item, SettingsCard, ToggleLabels, collections::TreeItem, draw::draw_fluent_icon,
+    feedback::Badge, feedback::InfoBar, feedback::Progress, feedback::Severity, navigation::Tab,
+    picker::Channel, prelude::button, prelude::checkbox, prelude::slider, prelude::toggle_switch,
     widget,
 };
 
@@ -618,7 +615,7 @@ impl Demo {
 
     fn collection<'a>(&self, env: &Env, kind: Example) -> View<'a> {
         if kind == Example::GridView {
-            use mica_fluent::layout::{Grid, GridCell};
+            use mica_core::{layout::Grid, layout::GridCell};
             let grid = Grid::new([Track::flex(1.); 3], [Track::fixed(88.); 2]).gap(8., 8.);
             let items = [
                 ("Documents", "\u{E8A5}"),
@@ -804,7 +801,7 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mica_fluent::{draw::rect_f, testing::TestApp};
+    use mica_core::{draw::rect_f, testing::TestApp};
 
     #[test]
     fn checkbox_selection_updates_the_parent_and_count_without_relayout() {

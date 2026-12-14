@@ -15,14 +15,11 @@ use center_dot::{
     config::{Config, Shortcut},
     mark::Bitmap,
 };
-use mica_fluent::{
-    Icon, NavItem, PageExt, Surface, ToggleLabels,
-    draw::{draw_pixels, rect_f},
-    layout::Align,
-    popup::{MenuItem, Popup},
-    prelude::{IntoElement, column},
-    rgb, widget,
+use mica_core::{
+    Surface, draw::draw_pixels, draw::rect_f, layout::Align, popup::Popup, prelude::IntoElement,
+    prelude::column, rgb,
 };
+use mica_fluent::{Icon, MenuItem, NavItem, PageExt, ToggleLabels, widget};
 
 pub const WIDTH: i32 = 760;
 // Fits the General page even when the shortcut editor wraps at minimum width.
@@ -40,13 +37,13 @@ fn toggle_labels(c: &Config) -> ToggleLabels<'static> {
     }
 }
 pub const LEFT: f32 = 192.;
-pub(crate) const PREVIEW: mica_fluent::Key = mica_fluent::Key("settings.preview", 0);
-pub(crate) const CENTER_GROUP: mica_fluent::Key = mica_fluent::Key("settings.center", 0);
-pub(crate) const OUTLINE_GROUP: mica_fluent::Key = mica_fluent::Key("settings.outline", 0);
-type Element<'a> = mica_fluent::Element<'a, Action, Page>;
-type ViewContext = mica_fluent::ViewContext<Action>;
-pub type Hit = mica_fluent::Hit<Action>;
-pub type WindowRuntime = mica_fluent::WindowRuntime<Action, Page>;
+pub(crate) const PREVIEW: mica_core::Key = mica_core::Key("settings.preview", 0);
+pub(crate) const CENTER_GROUP: mica_core::Key = mica_core::Key("settings.center", 0);
+pub(crate) const OUTLINE_GROUP: mica_core::Key = mica_core::Key("settings.outline", 0);
+type Element<'a> = mica_core::Element<'a, Action, Page>;
+type ViewContext = mica_core::ViewContext<Action>;
+pub type Hit = mica_core::Hit<Action>;
+pub type WindowRuntime = mica_core::WindowRuntime<Action, Page>;
 
 // The title is drawn by PageExt. Its trailing command determines how much
 // vertical space to reserve above the first row, including at large text sizes.

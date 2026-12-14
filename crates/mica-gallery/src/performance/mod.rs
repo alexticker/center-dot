@@ -6,15 +6,8 @@ mod table;
 pub(super) use native::Tool;
 
 use super::{Action, Gallery, View};
-use mica_fluent::{
-    draw::*,
-    feedback::Progress,
-    layout::{Align, Track},
-    prelude::button,
-    uia::Kind,
-    widget,
-    window::Context,
-};
+use mica_core::{layout::Align, layout::Track, uia::Kind, window::Context};
+use mica_fluent::{draw::*, feedback::Progress, prelude::button, widget};
 use runner::{CASES, DIPS, Measurement, Outcome, SAMPLES_PER_CASE, SCALES};
 use std::sync::{
     Arc,

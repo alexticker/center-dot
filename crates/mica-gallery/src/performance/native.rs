@@ -4,14 +4,8 @@ use super::{
     Action, Gallery, Performance, View,
     runner::{CASES, DIPS, SAMPLES_PER_CASE, SCALES, WARMUP},
 };
-use mica_fluent::{
-    draw::*,
-    layout::Track,
-    prelude::{button, checkbox},
-    uia::Kind,
-    widget,
-    window::Context,
-};
+use mica_core::{draw::*, layout::Track, uia::Kind, window::Context};
+use mica_fluent::{draw::*, prelude::button, prelude::checkbox, widget};
 use std::{collections::VecDeque, fmt::Write, path::PathBuf};
 
 const PROFILE: &str = if cfg!(debug_assertions) {
@@ -247,7 +241,7 @@ impl WindowSamples {
         )
         .sized(0., 32.);
         let background = View::visual(move |s, r| {
-            let key = mica_fluent::Key("bench.card", 0);
+            let key = mica_core::Key("bench.card", 0);
             let mut version = 0u64;
             for c in [s.pal.surface_bg, s.pal.surface_border] {
                 for channel in [c.r, c.g, c.b, c.a] {
@@ -385,8 +379,8 @@ mod tests {
             present_wait: Default::default(),
             frame_time: std::time::Duration::from_millis(2),
             layers: Default::default(),
-            work: mica_fluent::FrameStats {
-                path: mica_fluent::runtime::FramePath::Replay,
+            work: mica_core::FrameStats {
+                path: mica_core::runtime::FramePath::Replay,
                 cached_commands: 23,
                 ..Default::default()
             },

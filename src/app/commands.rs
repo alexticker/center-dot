@@ -11,7 +11,7 @@ use center_dot::{
     config::{self, Config},
     mark::presets,
 };
-use mica_fluent::{color, number::NumberEdit};
+use mica_core::{color_dialog, text::NumberEdit};
 use windows::Win32::{
     Foundation::HWND,
     UI::{Input::KeyboardAndMouse::UnregisterHotKey, WindowsAndMessaging::PostQuitMessage},
@@ -171,7 +171,7 @@ pub(super) fn pick_color(owner: HWND, target: ui::ColorTarget) {
     }) else {
         return;
     };
-    let Some((selected, palette)) = color::choose(owner, current, palette) else {
+    let Some((selected, palette)) = color_dialog::choose(owner, current, palette) else {
         return;
     };
     APP.with_borrow_mut(|state| {

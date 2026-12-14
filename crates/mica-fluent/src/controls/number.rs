@@ -1,10 +1,13 @@
-//! NumberBox and slider presentation. Editing state lives in [crate::text].
-pub use crate::input::fraction;
+//! NumberBox and slider presentation. Editing state lives in [mica_core::text].
+#[cfg(test)]
+use crate::input::fraction;
 use crate::{WidgetContext, draw::*, tokens::SLIDER_THUMB_INSET, uia::Kind};
 use crate::{controls::text::TextControls, paint::FluentPaint};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
-pub use mica_core::text::{EditResult, NumberEdit};
+#[cfg(test)]
+pub(crate) use mica_core::text::EditResult;
+pub(crate) use mica_core::text::NumberEdit;
 /// The editor may cover a larger range than the slider.
 pub struct NumberBox<'a, A> {
     pub name: &'a str,

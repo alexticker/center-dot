@@ -16,8 +16,8 @@ pub enum Field {
     Y,
 }
 impl Field {
-    pub(crate) fn key(self) -> mica_fluent::Key {
-        mica_fluent::Key("settings.field", self as u64)
+    pub(crate) fn key(self) -> mica_core::Key {
+        mica_core::Key("settings.field", self as u64)
     }
     pub fn bounds(self) -> (i32, i32) {
         match self {
@@ -104,7 +104,7 @@ pub(super) fn slider<'a>(c: &Config, v: &'a SettingsState, field: Field) -> Elem
 mod tests {
     use super::*;
     use crate::ui::Hit;
-    use mica_fluent::draw::rect_f;
+    use mica_core::draw::rect_f;
     #[test]
     fn sliders_accept_both_ends_and_clamp_dragging() {
         for field in [
@@ -130,8 +130,8 @@ mod tests {
                 );
             }
             let (lo, hi) = field.bounds();
-            assert_eq!(mica_fluent::number::fraction(lo, field.slider_bounds()), 0.);
-            assert_eq!(mica_fluent::number::fraction(hi, field.slider_bounds()), 1.);
+            assert_eq!(mica_core::input::fraction(lo, field.slider_bounds()), 0.);
+            assert_eq!(mica_core::input::fraction(hi, field.slider_bounds()), 1.);
             let mut c = Config::default();
             field.set(&mut c, hi + 1);
             assert_eq!(field.get(&c), hi);
@@ -155,7 +155,7 @@ mod tests {
             ] {
                 field.set(&mut cfg, value);
                 assert_eq!(
-                    mica_fluent::number::fraction(field.get(&cfg), field.slider_bounds()),
+                    mica_core::input::fraction(field.get(&cfg), field.slider_bounds()),
                     t
                 );
                 assert_eq!(field.get(&cfg), value);

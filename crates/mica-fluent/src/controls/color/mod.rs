@@ -1,7 +1,6 @@
 //! Color swatches, buttons and the inline picker.
 pub(crate) mod model;
 pub mod picker;
-pub use crate::color_dialog::choose;
 use crate::{WidgetContext, controls::flag, draw::*, motion::Track, rgb, uia::Kind};
 use windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING;
 pub(crate) trait ColorControls<A, P>: Sized {

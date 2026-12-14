@@ -1,7 +1,7 @@
 //! Native dialogs for saving, renaming and deleting a custom preset.
 use super::APP;
 use crate::ui::Page;
-use mica_fluent::dialog::{Prompt, prompt_with_palette};
+use mica_core::{dialog::Prompt, dialog::prompt_with_palette};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW},

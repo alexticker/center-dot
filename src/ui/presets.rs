@@ -4,11 +4,8 @@ use center_dot::{
     config::{Config, Style},
     mark::{Bitmap, presets},
 };
-use mica_fluent::{
-    Key, ListItem,
-    prelude::{IntoElement, button, column},
-    widget,
-};
+use mica_core::{Key, prelude::IntoElement, prelude::column};
+use mica_fluent::{ListItem, prelude::button, widget};
 
 fn thumbnail(index: usize, style: Style, screen: &Screen, scale: f32) -> Element<'static> {
     let (w, h) = (screen.width(), screen.height());

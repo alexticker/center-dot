@@ -1,6 +1,7 @@
 //! Repeatable CPU probes for the windowless runtime. Run in release mode.
 //! Measurements are informational. Wall-clock thresholds are unsuitable for CI.
-use mica_fluent::{WindowRuntime, draw::rect_f, prelude::*, testing::TestApp};
+use mica_core::{WindowRuntime, draw::rect_f, prelude::*, testing::TestApp};
+use mica_fluent::prelude::*;
 use std::{hint::black_box, time::Instant};
 
 fn measure(name: &str, batch: usize, mut frame: impl FnMut()) {

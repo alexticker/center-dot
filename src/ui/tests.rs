@@ -1,9 +1,6 @@
 use super::*;
-use mica_fluent::{
-    NodeId, Pointer,
-    draw::D2dCanvas,
-    input::{Navigation, Phase},
-    theme::ThemePalette,
+use mica_core::{
+    NodeId, Pointer, draw::D2dCanvas, input::Navigation, input::Phase, theme::ThemePalette,
 };
 use windows::Win32::{
     Foundation::RECT,
@@ -116,8 +113,8 @@ impl SettingsFixture {
             Some(self.pal.window_bg),
             dirty,
             |rt, dw, _, width, height| {
-                mica_fluent::Frame::new(
-                    mica_fluent::Surface {
+                mica_core::Frame::new(
+                    mica_core::Surface {
                         rt,
                         dw,
                         pal: &self.pal,

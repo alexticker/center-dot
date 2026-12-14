@@ -18,7 +18,7 @@ pub struct NavItem<'a, A> {
     pub badge: bool,
 }
 
-pub use mica_core::ScrollBar;
+pub(crate) use mica_core::ScrollBar;
 pub struct PageLayout<'a> {
     pub title: &'a str,
     pub bar: ScrollBar,
