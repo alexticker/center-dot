@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
+members = ["crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
 default-members = [".", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
 resolver = "3"
 

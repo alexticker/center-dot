@@ -4,8 +4,8 @@ param([switch]$IncludeDesktop, [string]$LlvmBin)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$crate = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$source = Join-Path $crate 'src'
+$source = $PSScriptRoot
+$driver = Join-Path $PSScriptRoot 'mica-gallery/tests/gallery-isolated.ps1'
 $hostTriple = ((rustc -vV) -match '^host: ')[0].Substring(6)
 
 function Find-LlvmTools {
@@ -38,7 +38,7 @@ function Get-TestLines([string]$Path) {
         # can also have multiline argument lists after rustfmt.
         while ($i -lt $lines.Length -and $lines[$i].TrimStart().StartsWith('#[')) { $i++ }
         if ($lines[$i] -match '\bfn\s+\w+\(') {
-            while ($i -lt $lines.Length -and !$lines[$i].EndsWith('{')) { $i++ }
+            while ($i -lt $lines.Length -and $lines[$i] -notmatch '[{;]$') { $i++ }
         }
         if ($i -ge $lines.Length) { throw "Missing test item at $Path line $start" }
         if ($lines[$i].EndsWith('{')) {
@@ -61,7 +61,7 @@ function Measure-Suite([string]$Name, [string[]]$Profiles) {
     $rows = foreach ($line in [IO.File]::ReadLines($lcov)) {
         if ($line.StartsWith('SF:')) {
             $file = [IO.Path]::GetRelativePath($source, $line.Substring(3)).Replace('\','/')
-            $include = $file -notmatch '(^|/)(\.\.|tests)(/|\.rs$)' -and ![IO.Path]::IsPathRooted($file)
+            $include = $file -match '^mica-(core|fluent)/src/' -and $file -notmatch '(^|/)(\.\.|tests)(/|\.rs$)' -and ![IO.Path]::IsPathRooted($file)
             if ($include) {
                 $skip = Get-TestLines $line.Substring(3)
                 $hits = 0
@@ -83,17 +83,17 @@ function Measure-Suite([string]$Name, [string[]]$Profiles) {
     Write-Host ('{0,-12} {1}/{2} lines ({3:F2}%)' -f $Name,$covered,$count,(100*$covered/$count))
 }
 
-$target = [IO.Path]::GetFullPath((Join-Path $crate '../../target/fluent-ui-coverage'))
+$target = [IO.Path]::GetFullPath((Join-Path $source '../target/mica-coverage'))
 $out = Join-Path $target ([guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $out
 $saved = $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:LLVM_PROFILE_FILE
-Push-Location $crate
+Push-Location $source
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = $null
     $env:RUSTFLAGS = '-C instrument-coverage'
     $env:LLVM_PROFILE_FILE = "$out/build-%p-%m.profraw"
-    $common = @('--locked','-p','fluent-ui','--target',$hostTriple,'--target-dir',"$target/build")
-    $tests = cargo test @common --all-targets --no-run --message-format=json-render-diagnostics |
+    $common = @('--locked','--target',$hostTriple,'--target-dir',"$target/build")
+    $tests = cargo test @common -p mica-core -p mica-fluent -p mica-gallery --all-targets --no-run --message-format=json-render-diagnostics |
         ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test }
     $objects = @($tests.executable | ForEach-Object { "-object=$_" })
     foreach ($test in $tests) {
@@ -105,20 +105,20 @@ try {
         }
     }
     $profiles = @(Get-ChildItem "$out/*.profraw" -Exclude 'build-*' | Select-Object -ExpandProperty FullName)
-    Measure-Suite 'unit' (Get-ChildItem "$out/fluent_ui-*.profraw").FullName
+    Measure-Suite 'unit' (Get-ChildItem "$out/mica_core-*.profraw","$out/mica_fluent-*.profraw").FullName
     Measure-Suite 'headless' $profiles
 
     if ($IncludeDesktop) {
-        $lib = ($tests | Where-Object { $_.target.kind -contains 'lib' }).executable
+        $lib = ($tests | Where-Object { $_.target.name -eq 'mica_core' -and $_.target.kind -contains 'lib' }).executable
         $env:LLVM_PROFILE_FILE = "$out/native-%p-%m.profraw"
-        & "$PSScriptRoot/gallery-isolated.ps1" -Binary $lib -NativeTests
+        & $driver -Binary $lib -NativeTests
         $env:LLVM_PROFILE_FILE = "$out/build-%p-%m.profraw"
-        cargo build @common --example gallery
-        $exe = "$target/build/$hostTriple/debug/examples/gallery.exe"
+        cargo build @common -p mica-gallery
+        $exe = "$target/build/$hostTriple/debug/mica-gallery.exe"
         $objects += "-object=$exe"
         $env:LLVM_PROFILE_FILE = "$out/desktop-%p-%m.profraw"
-        & "$PSScriptRoot/gallery-isolated.ps1" -Binary $exe -AllSamples
-        & "$PSScriptRoot/gallery-isolated.ps1" -Binary $exe -PerformanceOnly
+        & $driver -Binary $exe -AllSamples
+        & $driver -Binary $exe -PerformanceOnly
         $desktop = @(Get-ChildItem "$out/desktop-*.profraw" | Select-Object -ExpandProperty FullName)
         if ($desktop.Count -lt 2) { throw 'Missing isolated Gallery profiles' }
         Measure-Suite 'combined' ($profiles + $desktop + (Get-ChildItem "$out/native-*.profraw").FullName)
