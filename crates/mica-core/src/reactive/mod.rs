@@ -16,6 +16,8 @@
 //! ```
 
 mod graph;
+mod prop;
+pub use prop::{IntoProp, Prop, bind};
 mod selector;
 pub use selector::{Selector, SetSelector};
 mod task;

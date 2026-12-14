@@ -12,6 +12,7 @@ pub mod input;
 pub mod layers;
 pub mod layout;
 mod platform;
+pub mod primitives;
 pub mod reactive;
 pub mod rendering;
 pub mod runtime;
@@ -43,7 +44,7 @@ pub mod prelude {
         },
         layout::{Align, Justify, Track, taffy},
         reactive::{
-            Cancellation, Resource, ResourceState, Runtime, Signal, Task,
+            Cancellation, IntoProp, Prop, Resource, ResourceState, Runtime, Signal, Task,
         },
     };
 }
