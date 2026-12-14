@@ -186,6 +186,62 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
                 );
             }
         }
+        ItemsRepeater => {
+            plate(128., 54.);
+            let mut top = -23.;
+            for (height, length) in [(10., 42.), (18., 76.), (12., 60.)] {
+                let bg = if height == 18. {
+                    p.nav_selected_bg
+                } else {
+                    backdrop
+                };
+                fill_rounded_rect(rt, rect_f(x - 60., y + top, 120., height), 2., bg);
+                fill_rounded_rect(
+                    rt,
+                    rect_f(x - 55., y + top + 3., 4., height - 6.),
+                    1.,
+                    accent,
+                );
+                line(-46., top + height / 2. - 1., length, muted);
+                top += height + 3.;
+            }
+        }
+        TextBox => {
+            plate(126., 48.);
+            line(-52., -12., 91., muted);
+            line(-52., -2., 72., muted);
+            line(-52., 8., 41., muted);
+            fill_rect(rt, rect_f(x - 6., y + 4., 1., 12.), accent);
+            fill_rounded_rect(rt, rect_f(x - 62., y + 22., 124., 2.), 1., accent);
+        }
+        AutoSuggestBox => {
+            plate(128., 54.);
+            ui.label("Tab", rect_f(x - 55., y - 25., 90., 20.), 12., fg);
+            icon("\u{E721}", 50., -15., 11., muted);
+            line(-63., -4., 126., accent);
+            fill_rounded_rect(
+                rt,
+                rect_f(x - 60., y + 1., 120., 22.),
+                3.,
+                p.nav_selected_bg,
+            );
+            ui.label("TabView", rect_f(x - 55., y + 1., 100., 22.), 12., fg);
+        }
+        TeachingTip => {
+            plate(140., 52.);
+            icon("\u{E946}", -54., -9., 13., accent);
+            icon("\u{E711}", 54., -13., 10., muted);
+            line(-41., -15., 54., fg);
+            line(-41., -6., 78., muted);
+            fill_rounded_rect(rt, rect_f(x - 41., y + 6., 46., 12.), 3., accent);
+            stroke_rounded_rect(
+                rt,
+                rect_f(x + 10., y + 6., 46., 12.),
+                3.,
+                1.,
+                p.control_border,
+            );
+        }
         GridView => {
             for i in 0..6 {
                 let shade = if p.high_contrast || i == 1 {

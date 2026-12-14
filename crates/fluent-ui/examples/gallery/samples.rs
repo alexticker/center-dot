@@ -1,4 +1,5 @@
 //! Live control detail pages. The host owns navigation and scrolling.
+mod advanced;
 mod catalog;
 mod preview;
 mod source;
@@ -68,6 +69,7 @@ const TOP: f32 = 136.;
 const PERCENT: (i32, i32) = (0, 100);
 
 pub(super) struct Demo {
+    advanced: advanced::Advanced,
     page: Option<usize>,
     focus: Option<Command>,
     next_focus: Option<Command>,
@@ -93,6 +95,7 @@ pub(super) struct Demo {
 impl Default for Demo {
     fn default() -> Self {
         Self {
+            advanced: advanced::Advanced::default(),
             page: None,
             focus: None,
             next_focus: None,
@@ -153,6 +156,7 @@ impl Demo {
         if let Some(next) = self.next_focus.take() {
             ctx.input.focus_action(Action::Demo(next));
         }
+        self.advanced.apply(ctx);
     }
     pub(super) fn show(&mut self, env: &Env, index: usize) -> View<'_> {
         self.select_page(index);
@@ -205,12 +209,17 @@ impl Demo {
     }
 
     pub(super) fn editing(&self) -> bool {
-        self.focus == Some(Command::Query) || self.edit.is_some()
+        self.focus == Some(Command::Query)
+            || self.edit.is_some()
+            || (self.focus == Some(Command::Field) && self.current() == Some(Example::TextBox))
     }
 
     pub(super) fn event(&mut self, e: Event<Action>) -> bool {
         use Action::Demo as Act;
         use Command::*;
+        if let Some(used) = self.advanced_event(&e) {
+            return used;
+        }
         match e {
             Event::Activate(Act(command)) => self.activate(command),
             Event::Set(Act(Slider | Field), v) => {

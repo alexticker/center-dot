@@ -31,6 +31,10 @@ pub(crate) enum Example {
     DropDownButton,
     SplitButton,
     CommandBar,
+    ItemsRepeater,
+    AutoSuggestBox,
+    TextBox,
+    TeachingTip,
 }
 
 macro_rules! sample {
@@ -438,5 +442,61 @@ pub(super) const ITEMS: &[Sample] = &[
         Item::new("Share", 6).icon("\u{E72D}"),
         Item::new("Details", 7).icon("\u{E946}"),
     ])"#,
+    ),
+    sample!(
+        ItemsRepeater,
+        Collections,
+        "\u{E8FD}",
+        "Reuses visible rows of different heights in a long list or grid.",
+        "Scroll a million items or use Home and End",
+        300.,
+        r#"    View::items_repeater(
+        "messages", "Messages", state,
+        |i| i as u64,
+        |i| View::list_row(
+            format!("Message {}", i + 1), 1, false,
+        ).sized(200., if i % 3 == 0 { 52. }
+                     else { 36. }),
+    ).sized(280., 200.)"#,
+        "state: &mut fluent_ui::ItemsRepeater",
+    ),
+    sample!(
+        AutoSuggestBox,
+        Basic,
+        "\u{E721}",
+        "Offers suggestions as you type and cancels stale requests.",
+        "Search for a control, then use arrows and Enter",
+        168.,
+        r#"    View::auto_suggest_box(
+        1, 2, "Find a control", state,
+        |index| 3 + index as u8,
+    )"#,
+        "state: &fluent_ui::AutoSuggestBox",
+    ),
+    sample!(
+        TextBox,
+        Basic,
+        "\u{E70F}",
+        "Edits multiple lines of text with selection, undo and IME input.",
+        "Write a note and press Enter to insert a new line",
+        208.,
+        r#"    View::text_box(1, "Notes", editor)
+        .sized(320., 112.)"#,
+        "editor: &fluent_ui::text::TextEdit",
+    ),
+    sample!(
+        TeachingTip,
+        Feedback,
+        "\u{E946}",
+        "Explains a feature in a pop-up anchored to its control.",
+        "Show a tip, try its action or press Esc",
+        112.,
+        r#"    View::teaching_tip(fluent_ui::TeachingTip {
+        trigger: ("Show tip", 1),
+        title: "Compact view",
+        message: "Fit more rows into the list.",
+        action: Some(("Try it", 2)),
+        close: ("Close", 3),
+    })"#,
     ),
 ];

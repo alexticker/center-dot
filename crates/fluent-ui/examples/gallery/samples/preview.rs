@@ -138,6 +138,9 @@ impl Demo {
         let text = env.pal.text_primary;
         let selected = Act(Choice(self.selected));
         match kind {
+            ItemsRepeater | AutoSuggestBox | TextBox | TeachingTip => {
+                self.advanced.preview(env, kind)
+            }
             ToggleButton => View::overlay([
                 View::stack(
                     12.,
