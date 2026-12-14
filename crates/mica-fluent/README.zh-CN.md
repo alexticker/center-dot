@@ -6,13 +6,15 @@
 
 ## 源码分工
 
+目录沿用 [Core 的组织方式](../mica-core/README.zh-CN.md#源码分工)。`src/` 根目录只放 `lib.rs`，有子模块的目录用 `mod.rs` 作入口。
+
 | 入口 | 职责 |
 |---|---|
 | [widget](src/widget/mod.rs) | 对外的声明式构建器、属性绑定和页面组合，统一返回 `Element` 或 `IntoElement` |
 | [controls](src/controls/mod.rs) | 具体组件的测量、交互、语义和组合逻辑 |
 | [paint](src/paint/mod.rs) | 复用绘制方法，同一外观供静态控件与绑定控件使用 |
 | [theme](src/theme/mod.rs) | Fluent 配色、设计参数及随文字缩放变化的尺寸 |
-| [host.rs](src/host.rs) | 为原生窗口和无窗口测试提供 Fluent 默认资源 |
+| [host](src/host/mod.rs) | 为[原生窗口](src/host/window.rs)、弹出菜单和[无窗口测试](src/host/testing.rs)提供 Fluent 默认资源 |
 
 新增组件时，先用引擎的公开协议实现控件，再从 `widget` 提供声明入口。只有可以脱离 Fluent 复用的机制才进入 [Mica Core](../mica-core/README.zh-CN.md)。[Gallery](../mica-gallery/src/main.rs) 是独立应用，和 CenterDot 一样只依赖组件库。
 

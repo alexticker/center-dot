@@ -6,13 +6,15 @@ English · [简体中文](README.zh-CN.md)
 
 ## Source layout
 
+Fluent follows the [Core layout](../mica-core/README.md#source-layout). Only `lib.rs` sits at the root of `src/`. Each module directory has a `mod.rs` entry point.
+
 | Entry point | Responsibility |
 |---|---|
 | [widget](src/widget/mod.rs) | Declarative builders, property bindings and page composition through `Element` or `IntoElement` |
 | [controls](src/controls/mod.rs) | Measurement, interaction, semantics and composition for individual controls |
 | [paint](src/paint/mod.rs) | Visuals shared by static and bound controls |
 | [theme](src/theme/mod.rs) | Fluent colors, design tokens and metrics that follow text scaling |
-| [host.rs](src/host.rs) | Fluent defaults for the native and headless hosts |
+| [host](src/host/mod.rs) | Fluent defaults for [native windows](src/host/window.rs), popups and [headless tests](src/host/testing.rs) |
 
 Build controls with the engine's public protocols and expose their constructors through `widget`. Keep [Mica Core](../mica-core/README.md) independent of Fluent styling and application decisions. The [Gallery](../mica-gallery/src/main.rs) is a separate application. Like CenterDot, it uses Mica through the component library alone.
 

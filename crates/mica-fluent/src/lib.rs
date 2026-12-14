@@ -1,4 +1,14 @@
 //! Fluent Design controls for Mica. Import [prelude] for the declarative API.
+
+mod controls;
+mod host;
+pub mod paint;
+pub mod theme;
+pub mod widget;
+
+#[cfg(test)]
+mod tests;
+
 pub use mica_core::{
     Element, Frame, FrameStats, Hit, Input, IntoElement, ItemsRepeater, Key, NodeId, Pointer,
     ScrollBar, Surface, ViewContext, WidgetContext, WindowRuntime, accessibility, damage, dialog,
@@ -6,24 +16,7 @@ pub use mica_core::{
     uia,
 };
 use mica_core::{WidgetContext as Ui, color_dialog};
-mod controls;
-mod host;
-pub mod paint;
-pub mod theme;
-pub use host::{testing, window};
-pub use paint::draw;
-pub use theme::{style, tokens};
-pub use widget::{bindings, builders};
-pub mod popup {
-    pub use crate::controls::menu::MenuItem;
-    pub use mica_core::popup::*;
-}
-pub mod widget;
-pub use widget::PageExt;
-pub mod prelude {
-    pub use crate::{PageExt, builders::*, widget};
-    pub use mica_core::prelude::*;
-}
+
 pub use controls::collections::ListItem;
 pub use controls::color::picker;
 pub use controls::commands::CommandItem;
@@ -38,5 +31,12 @@ pub use controls::{
     collections, color, commands, feedback, navigation, number, search, settings, text,
 };
 
-#[cfg(test)]
-mod tests;
+pub use host::{popup, testing, window};
+pub use paint::draw;
+pub use theme::{style, tokens};
+pub use widget::{PageExt, bindings, builders};
+
+pub mod prelude {
+    pub use crate::{PageExt, builders::*, widget};
+    pub use mica_core::prelude::*;
+}

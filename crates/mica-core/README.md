@@ -6,6 +6,8 @@ English · [简体中文](README.zh-CN.md)
 
 ## Source layout
 
+Both libraries keep only `lib.rs` at the root of `src/`. Each module directory has a `mod.rs` entry point and contains the `.rs` files for its leaf modules.
+
 | Directory | Responsibility |
 |---|---|
 | [element](src/element/mod.rs) and [layout](src/layout/mod.rs) | Declarations, builders, virtualization, constrained measurement and arrangement |
