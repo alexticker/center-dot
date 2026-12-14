@@ -4,6 +4,7 @@ param(
     [string]$Binary = (Join-Path $PSScriptRoot '../../../target/debug/examples/gallery.exe'),
     [switch]$AllSamples,
     [switch]$PerformanceOnly,
+    [switch]$NativeTests,
     [Parameter(DontShow)][string]$WorkerDesktop
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,14 @@ if ($WorkerDesktop) {
         Add-Type -Path (Join-Path $PSScriptRoot 'GalleryDesktop.cs')
         [GalleryDesktop]::AssertPrivate($WorkerDesktop, 0)
         "UIA worker PID $PID verified on non-input desktop $WorkerDesktop" | Out-File -LiteralPath $report
+        if ($NativeTests) {
+            $tests = [GalleryDesktop]::StartOnDesktop($WorkerDesktop, $Binary,
+                '--ignored', '--test-threads=1', 'platform::tests::', 'platform::uia::tests::native_window_', 'platform::window::native::tests::native_window_')
+            $tests.WaitForExit()
+            if ($tests.ExitCode) { throw "Native window tests exited with status $($tests.ExitCode)" }
+            'Native window tests passed' | Out-File -LiteralPath $report -Append
+            exit 0
+        }
         $options = @{
             Binary = $Binary
             AllSamples = $AllSamples
@@ -40,6 +49,7 @@ try {
         '-WorkerDesktop', $desktop, '-Binary', $exe)
     if ($AllSamples) { $arguments += '-AllSamples' }
     if ($PerformanceOnly) { $arguments += '-PerformanceOnly' }
+    if ($NativeTests) { $arguments += '-NativeTests' }
     $status = -1
     [GalleryDesktop]::Run($desktop, (Join-Path $PSHOME 'pwsh.exe'), $arguments, [ref]$status)
     if ($status -ne 0) { throw "Isolated Gallery worker exited with status $status" }

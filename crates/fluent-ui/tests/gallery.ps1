@@ -213,6 +213,14 @@ public static class GalleryProbe {
  // Native EDIT controls may have no UIA Value provider on a private desktop.
  [DllImport("user32.dll",CharSet=CharSet.Unicode)]
  static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,StringBuilder value,uint flags,uint ms,out IntPtr result);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+ static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,IntPtr w,IntPtr point,uint flags,uint ms,out IntPtr result);
+ public static int CaptionHit(IntPtr h, int x, int y) {
+     var point = (IntPtr)((y << 16) | (x & 0xffff));
+     if (SendMessageTimeout(h, 0x0084, IntPtr.Zero, point, 2, 1000, out var hit) == IntPtr.Zero)
+         throw new InvalidOperationException("WM_NCHITTEST timed out");
+     return (int)hit;
+ }
  public static string ReadField(IntPtr dialog, int id) {
      var text = new StringBuilder(128);
      if (SendMessageTimeout(GetDlgItem(dialog,id), 0x000D, (IntPtr)text.Capacity, text, 2, 1000, out _) == IntPtr.Zero)
@@ -236,7 +244,7 @@ if ($TestDesktop) {
     $original = $env:LOCALAPPDATA
     try {
         $env:LOCALAPPDATA = $profileDir
-        $process = [GalleryDesktop]::StartGallery($TestDesktop, $binary)
+        $process = [GalleryDesktop]::StartOnDesktop($TestDesktop, $binary)
     } finally {
         $env:LOCALAPPDATA = $original
     }
@@ -300,6 +308,20 @@ try {
     $query=Get-ActionPattern 'Search' 'Value'
     # A non-BMP character arrives as two UTF-16 code units on WM_CHAR.
     Set-GalleryFocus 'Search'
+    if ($TestDesktop) {
+        $box = (Get-ItemById 'Search').Current.BoundingRectangle
+        $y = [int]($box.Top + $box.Height / 2)
+        if ([GalleryProbe]::CaptionHit($h, $box.Left + $box.Width / 2, $y) -ne 1 -or
+            [GalleryProbe]::CaptionHit($h, $box.Left - 40, $y) -ne 2) {
+            throw 'Search must accept clicks while its adjacent title area drags the window'
+        }
+        # Escape belongs to the composing IME. The search must keep focus
+        # and receive only the committed character that follows cancellation.
+        $null = [GalleryProbe]::PostMessage($h,0x010D,0,0)
+        $null = [GalleryProbe]::PostMessage($h,0x010F,0x4E2D,0x2000)
+        $null = [GalleryProbe]::PostMessage($h,0x0100,27,0)
+        $null = [GalleryProbe]::PostMessage($h,0x010E,0,0)
+    }
     $null = [GalleryProbe]::PostMessage($h,0x0102,0xD83D,0)
     $null = [GalleryProbe]::PostMessage($h,0x0102,0xDE00,0)
     Wait-Gallery 'complete UTF-16 character' { $query.Current.Value -eq [char]::ConvertFromUtf32(0x1F600) }
@@ -337,14 +359,25 @@ try {
         throw 'Remounted counter reused the retired UIA identity'
     }
     Open-Page 'All'
+    $links=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
+        ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '^Open\(\d+\)$' }
+    if ($links.Count -lt 28) {throw 'Missing control pages'}
     foreach ($mode in 'ListMode(true)', 'ListMode(false)') {
         (Get-ActionPattern $mode 'SelectionItem').Select()
         Wait-Selected $mode
         if ((Get-ItemById 'Open(0)').Current.Name -ne 'Button') { throw "Missing control in $mode" }
+        if ($mode -eq 'ListMode(true)') {
+            # The directory is alphabetical, independent of the catalog IDs.
+            $first = Get-ItemById $links[0]
+            $last = Get-ItemById $links[-1]
+            (Get-ActionPattern $links[-1] 'ScrollItem').ScrollIntoView()
+            Wait-Gallery 'last sample brought into view' { !$last.Current.IsOffscreen -and $first.Current.IsOffscreen }
+            $null = [GalleryProbe]::PostMessage($h,0x020A,(360 -shl 16),0)
+            Wait-Gallery 'wheel scroll away from the last sample' { $last.Current.IsOffscreen }
+            $null = [GalleryProbe]::PostMessage($h,0x0100,36,0)
+            Wait-Gallery 'Home restoring the list' { !$first.Current.IsOffscreen -and $last.Current.IsOffscreen }
+        }
     }
-    $links=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) |
-        ForEach-Object { $_.Current.AutomationId } | Where-Object { $_ -match '^Open\(\d+\)$' }
-    if ($links.Count -lt 28) {throw 'Missing control pages'}
     if ($AllSamples) {
         $commands = 24..27 | ForEach-Object { "Open($_)" }
         foreach ($id in $commands + @($links | Where-Object { $_ -notin $commands })) {
@@ -380,11 +413,16 @@ try {
     $combo = Get-ActionPattern 'Language' 'ExpandCollapse'
     $combo.Expand()
     Wait-Selected 'Sample(0)'
+    # A flyout must keep typed characters and Back from reaching the page.
+    $null = [GalleryProbe]::PostMessage($h,0x0102,120,0)
+    $null = [GalleryProbe]::PostMessage($h,0x0319,$h,0x80010000)
     $null = [GalleryProbe]::PostMessage($h,0x0100,40,0)
     $null = [GalleryProbe]::PostMessage($h,0x0100,27,0)
     Wait-Gallery 'Escape closing the combo without changing its selection' {
         $combo.Current.ExpandCollapseState -eq 'Collapsed' -and $language.Current.Name -match 'Multilingual'
     }
+    Wait-Selected 'Page(Basics)'
+    if ($query.Current.Value -ne '') { throw 'Flyout leaked text to search' }
     $combo.Expand()
     (Get-ActionPattern 'Sample(1)' 'SelectionItem').Select()
     Wait-Gallery 'English selected and combo closed' {

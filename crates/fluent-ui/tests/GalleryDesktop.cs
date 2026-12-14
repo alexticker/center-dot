@@ -143,9 +143,9 @@ public static class GalleryDesktop
         }
     }
 
-    public static Process StartGallery(string desktop, string exe) {
+    public static Process StartOnDesktop(string desktop, string exe, params string[] args) {
         AssertPrivate(desktop);
-        return Launch(desktop, exe, Array.Empty<string>(), null);
+        return Launch(desktop, exe, args, null);
     }
 
     static IntPtr NewDesktop(string name) {

@@ -16,6 +16,52 @@ fn button(id: &str) -> Node {
 }
 
 #[test]
+#[ignore = "requires a real window on the isolated test desktop"]
+fn native_window_hit_testing_maps_screen_points_to_live_controls() -> Result<()> {
+    use crate::{Input, draw::rect_f, platform::tests::Window};
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{WM_GETOBJECT, WM_NCDESTROY},
+    };
+    let window = Window::new(-31000)?;
+    let h = window.0;
+    super::message(h, WM_GETOBJECT, WPARAM(0), LPARAM(UiaRootObjectId as isize));
+    let root: IRawElementProviderFragmentRoot = super::lookup(h).unwrap().root().into();
+    let mut input = Input::<u8>::default();
+    input.begin_frame(h);
+    input.register(rect_f(4., 2., 16., 8.), 1, || ("Save".into(), Kind::Button));
+    input.end_pass();
+    input.publish(h, 144, |_| "save".into(), |_| false);
+
+    unsafe {
+        let frame = root
+            .cast::<IRawElementProviderFragment>()?
+            .BoundingRectangle()?;
+        let child = root.ElementProviderFromPoint(frame.left + 7., frame.top + 4.)?;
+        let bounds = child.BoundingRectangle()?;
+        // At 150% the right edge would be 30 px. Clip it to the 24 px client.
+        assert_eq!((bounds.left, bounds.top), (frame.left + 6., frame.top + 3.));
+        assert_eq!((bounds.width, bounds.height), (18., 12.));
+        let provider: IRawElementProviderSimple = child.cast()?;
+        let invoke: IInvokeProvider = provider.GetPatternProvider(UIA_InvokePatternId)?.cast()?;
+        invoke.Invoke()?;
+        assert!(input.take_request(h, |_| "renamed".into()).is_none());
+        invoke.Invoke()?;
+        let (hit, request) = input.take_focusing_request(h, |_| "save".into()).unwrap();
+        assert_eq!(
+            (hit.action, request, input.focus),
+            (1, Request::Activate, Some(1))
+        );
+        super::message(h, WM_NCDESTROY, WPARAM(0), LPARAM(0));
+        assert_eq!(
+            invoke.Invoke().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn native_fragment_navigation_and_range_validation() -> Result<()> {
     let tree = Tree {
         hwnd: 0,

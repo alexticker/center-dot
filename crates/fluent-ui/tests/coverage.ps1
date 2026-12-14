@@ -102,6 +102,9 @@ try {
     Measure-Suite 'headless' $profiles
 
     if ($IncludeDesktop) {
+        $lib = ($tests | Where-Object { $_.target.kind -contains 'lib' }).executable
+        $env:LLVM_PROFILE_FILE = "$out/native-%p-%m.profraw"
+        & "$PSScriptRoot/gallery-isolated.ps1" -Binary $lib -NativeTests
         $env:LLVM_PROFILE_FILE = "$out/build-%p-%m.profraw"
         cargo build @common --example gallery
         $exe = "$target/build/$hostTriple/debug/examples/gallery.exe"
@@ -111,7 +114,7 @@ try {
         & "$PSScriptRoot/gallery-isolated.ps1" -Binary $exe -PerformanceOnly
         $desktop = @(Get-ChildItem "$out/desktop-*.profraw" | Select-Object -ExpandProperty FullName)
         if ($desktop.Count -lt 2) { throw 'Missing isolated Gallery profiles' }
-        Measure-Suite 'combined' ($profiles + $desktop)
+        Measure-Suite 'combined' ($profiles + $desktop + (Get-ChildItem "$out/native-*.profraw").FullName)
     }
     Write-Host "Per-file results in $out"
 } finally {

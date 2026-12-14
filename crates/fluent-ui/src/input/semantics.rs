@@ -252,4 +252,39 @@ mod tests {
         assert_eq!(input.focused_node(), input.node_at(1));
         assert_eq!(input.targets_for(1), input.node_at(1));
     }
+
+    #[test]
+    fn automation_distinguishes_focus_scroll_and_invocation_with_shared_actions() {
+        let mut input = Input::<u8>::default();
+        input.begin_pass(true);
+        input.group("files", "Files", Container::List, |input| {
+            for name in ["First", "Second"] {
+                input.register_keyed(name, Rect::default(), 1, || (name.into(), Kind::Button));
+            }
+        });
+        input.passive(Rect::default(), 2, || ("Status".into(), Kind::Label));
+        input.end_pass();
+        let first = input.node_at(0);
+        let second = input.node_at(1);
+        input.apply_request(0, Request::Focus, false).unwrap();
+        assert_eq!(input.focused_node(), first);
+        assert!(input.apply_request(2, Request::Focus, true).is_none());
+        let (hit, _) = input.apply_request(2, Request::Scroll, true).unwrap();
+        assert_eq!(hit.action, 2);
+        assert_eq!(input.focused_node(), first);
+
+        // An invocation without focus still addresses the requested instance.
+        input.apply_request(1, Request::Activate, false).unwrap();
+        assert_eq!(input.targets_for(1), second);
+        assert_eq!(input.focused_node(), first);
+        assert_eq!(input.targets_for(1), first);
+        input.apply_request(1, Request::Activate, true).unwrap();
+        let nodes = input.semantic_nodes(|a| a.to_string(), |_| false, |_| None);
+        let focused: Vec<_> = nodes
+            .iter()
+            .filter(|n| n.focused())
+            .map(Node::name)
+            .collect();
+        assert_eq!(focused, ["Second"]);
+    }
 }
