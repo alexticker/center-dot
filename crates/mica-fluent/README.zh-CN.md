@@ -51,11 +51,11 @@ pwsh -File crates/mica-gallery/tests/gallery-isolated.ps1 -Binary target/release
 
 ### 测量组件库行覆盖率
 
-[覆盖率脚本](../coverage.ps1) 需要 PowerShell 7.4 和与 Rust 编译器兼容的 LLVM 工具。脚本依次在 Rust 工具链、PATH 和 Visual Studio 中查找。也可以用 `-LlvmBin` 指定包含 `llvm-cov.exe` 和 `llvm-profdata.exe` 的目录。
+[覆盖率脚本](../../scripts/coverage.ps1) 需要 PowerShell 7.4 和与 Rust 编译器兼容的 LLVM 工具。脚本依次在 Rust 工具链、PATH 和 Visual Studio 中查找。也可以用 `-LlvmBin` 指定包含 `llvm-cov.exe` 和 `llvm-profdata.exe` 的目录。
 
 ```powershell
-pwsh -File crates/coverage.ps1
-pwsh -File crates/coverage.ps1 -IncludeDesktop
+pwsh -File scripts/coverage.ps1
+pwsh -File scripts/coverage.ps1 -IncludeDesktop
 ```
 
 第一条命令无窗口运行，先汇总两个库的单元测试覆盖率，再加入集成测试和 Gallery 测试，统计合计覆盖率。第二条还会在独立桌面验证鼠标捕获、重绘、托盘菜单和 UIA 命中测试，再检查 Gallery 的全部示例、系统选色器和性能页。运行期间请保持会话解锁。插桩会影响计时结果。

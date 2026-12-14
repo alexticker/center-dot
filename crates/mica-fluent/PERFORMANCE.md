@@ -128,7 +128,7 @@ Release build, 640 × 600 at 96 DPI on a private Win32 desktop. Four warm-ups an
 
 ## Correctness and coverage
 
-The [shared coverage runner](../coverage.ps1) measured production lines on Windows x64 at `ac0da03`. Library unit tests covered 13,082 of 16,872 lines (77.54%). Adding integration tests and the Gallery brought combined headless coverage to 81.28%, up from 80.94% immediately after the split.
+The [shared coverage runner](../../scripts/coverage.ps1) measured production lines on Windows x64 at `ac0da03`. Library unit tests covered 13,082 of 16,872 lines (77.54%). Adding integration tests and the Gallery brought combined headless coverage to 81.28%, up from 80.94% immediately after the split.
 
 | Library | Headless lines covered | Coverage |
 |---|---:|---:|
@@ -140,7 +140,7 @@ The native and Gallery checks ran separately on a private desktop without covera
 
 ### Historical coverage before the split
 
-The [coverage script](../coverage.ps1) counts instrumented production lines. The instrumented desktop run adds Gallery and native window paths. That changes the set of linked lines. Run the same suite when comparing checkouts.
+The [coverage script](../../scripts/coverage.ps1) counts instrumented production lines. The instrumented desktop run adds Gallery and native window paths. That changes the set of linked lines. Run the same suite when comparing checkouts.
 
 | Suite | Reference | Updated |
 |---|---:|---:|
@@ -163,7 +163,7 @@ cargo test --release -p mica-fluent --locked --test runtime_perf -- --ignored --
 cargo test --release -p mica-gallery --locked gallery_frame_cost -- --ignored --nocapture
 cargo test --release -p mica-core --locked --lib stable_snapshot_cost -- --ignored --nocapture
 cargo test --release -p center-dot --locked --bin center-dot settings_frame_cost -- --ignored --nocapture
-pwsh -NoProfile -File crates/coverage.ps1 -IncludeDesktop
+pwsh -NoProfile -File scripts/coverage.ps1 -IncludeDesktop
 ```
 
 The native timing test is ignored by default. Use the private-desktop launcher to run the release binary there.

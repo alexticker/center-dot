@@ -4,8 +4,9 @@ param([switch]$IncludeDesktop, [string]$LlvmBin)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$source = $PSScriptRoot
-$driver = Join-Path $PSScriptRoot 'mica-gallery/tests/gallery-isolated.ps1'
+$workspace = Split-Path -Parent $PSScriptRoot
+$source = Join-Path $workspace 'crates'
+$driver = Join-Path $source 'mica-gallery/tests/gallery-isolated.ps1'
 $hostTriple = ((rustc -vV) -match '^host: ')[0].Substring(6)
 
 function Find-LlvmTools {
@@ -83,11 +84,11 @@ function Measure-Suite([string]$Name, [string[]]$Profiles) {
     Write-Host ('{0,-12} {1}/{2} lines ({3:F2}%)' -f $Name,$covered,$count,(100*$covered/$count))
 }
 
-$target = [IO.Path]::GetFullPath((Join-Path $source '../target/mica-coverage'))
+$target = Join-Path $workspace 'target/mica-coverage'
 $out = Join-Path $target ([guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $out
 $saved = $env:RUSTFLAGS, $env:CARGO_ENCODED_RUSTFLAGS, $env:LLVM_PROFILE_FILE
-Push-Location $source
+Push-Location $workspace
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = $null
     $env:RUSTFLAGS = '-C instrument-coverage'

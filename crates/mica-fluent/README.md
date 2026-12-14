@@ -51,11 +51,11 @@ For a custom Cargo target directory, pass the executable path to the script with
 
 ### Measure library line coverage
 
-The [coverage script](../coverage.ps1) uses PowerShell 7.4 and LLVM tools compatible with your Rust compiler. It looks in the Rust toolchain, PATH and Visual Studio. Pass `-LlvmBin` to select the directory containing `llvm-cov.exe` and `llvm-profdata.exe`.
+The [coverage script](../../scripts/coverage.ps1) uses PowerShell 7.4 and LLVM tools compatible with your Rust compiler. It looks in the Rust toolchain, PATH and Visual Studio. Pass `-LlvmBin` to select the directory containing `llvm-cov.exe` and `llvm-profdata.exe`.
 
 ```powershell
-pwsh -File crates/coverage.ps1
-pwsh -File crates/coverage.ps1 -IncludeDesktop
+pwsh -File scripts/coverage.ps1
+pwsh -File scripts/coverage.ps1 -IncludeDesktop
 ```
 
 The first command runs without windows. It reports coverage across the two libraries for unit tests alone and again after integration and Gallery tests. The second command adds capture, repaint, tray popup and UIA hit testing on a private desktop, followed by all Gallery samples, the native color editor and the performance page. Keep the session unlocked for this run. Instrumentation affects timings.
