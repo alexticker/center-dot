@@ -32,6 +32,23 @@ The [release probe](tests/runtime_perf.rs) was run three times per checkout, alt
 
 The useful regression check is the work count. A single change still projects one target in a 1,000-row column. The [engine-only test](../mica-core/src/rendering/tests.rs) exercises a custom retained control through the same path.
 
+### Layout and repaint regression tests
+
+The [nested row fixture](../mica-core/src/element/builders.rs) and [adaptive card fixture](tests/builders.rs) each reached 1,024 leaf measurements at ten levels before the width probe fix. The tests now allow at most 11 and 2 measurements respectively, while checking the final wrapped height. These are work limits for the fixtures, not timing estimates.
+
+The [intrinsic grid test](../mica-core/src/rendering/tests.rs) checks two different invalidations. A change to a meter's fill must repaint less than the 320 × 180 client area. An increase in its preferred height must move the next row, and the result must match a fresh frame. Partial painting in a grid can still involve a new declaration and input projection.
+
+A [bound leaf](../mica-core/src/element/live.rs) keeps one measurement inline. Repeated queries with the same constraints and text scale reuse the same slot. A second distinct query starts a short list. More than four distinct queries in one declaration trigger full layout on the next value change. This bounds the cost of recording measurements for custom panels that try many widths.
+
+The same release probe ran three times per build in alternating order during the architecture review. The table shows the median of each reported percentile. Single-button median times increased by 0.7% and 0.5% respectively, within the observed run-to-run variation.
+
+| Mounted buttons | Before review `4588c25` P50 / P95, µs | After review `ac0da03` P50 / P95, µs |
+|---:|---:|---:|
+| 100 | 268.030 / 290.599 | 269.935 / 290.571 |
+| 1,000 | 284.205 / 325.134 | 285.709 / 323.317 |
+
+One separate Gallery run at 150% scaling on a private desktop measured a counter repaint at 0.387 ms for 0.94% of the client area versus 3.906 ms for a full repaint. The checkbox took 0.469 ms for 3.61% versus 3.911 ms for a full repaint. These are software offscreen measurements within the same build. They do not quantify an improvement over the previous commit.
+
 ## Software offscreen
 
 The Gallery fixture uses 960 × 600 DIPs, eight warm-up frames and 101 samples for each case. Each pair is P50 / P95 in milliseconds. The percentage change compares median elapsed time with the earlier checkout. A positive change means slower. Area is the new physical damage area divided by the client area. The new corners cases have no baseline.
@@ -107,13 +124,13 @@ Release build, 640 × 600 at 96 DPI on a private Win32 desktop. Four warm-ups an
 
 ## Correctness and coverage
 
-After the split, the [shared coverage runner](../coverage.ps1) measured these production lines on Windows x64. Library unit tests covered 12,839 of 16,688 lines (76.94%). Integration tests and the Gallery increased the combined result to 80.94%.
+The [shared coverage runner](../coverage.ps1) measured production lines on Windows x64 at `ac0da03`. Library unit tests covered 13,082 of 16,872 lines (77.54%). Adding integration tests and the Gallery brought combined headless coverage to 81.28%, up from 80.94% immediately after the split.
 
 | Library | Headless lines covered | Coverage |
 |---|---:|---:|
-| Mica Core | 8,391 / 11,332 | 74.05% |
-| Mica Fluent | 5,116 / 5,356 | 95.52% |
-| Both | 13,507 / 16,688 | 80.94% |
+| Mica Core | 8,550 / 11,468 | 74.56% |
+| Mica Fluent | 5,164 / 5,404 | 95.56% |
+| Both | 13,714 / 16,872 | 81.28% |
 
 The native and Gallery checks ran separately on a private desktop without coverage instrumentation. Release Gallery verified all 32 samples and exercised the performance page at 150% scaling. The DC and composition probes both ran on hardware. The composition test compared full and dirty frames, changed DPI and exercised three recovery paths.
 
