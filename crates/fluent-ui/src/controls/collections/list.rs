@@ -186,7 +186,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
 
     fn tree_row(&mut self, area: Rect, item: TreeItem<'_, A>) -> Option<usize> {
         let x = area.left + 16. * item.depth as f32;
-        if x + 32. > area.right {
+        if x + 32. >= area.right || area.top >= area.bottom {
             return None;
         }
         let first = self.input.cursor();

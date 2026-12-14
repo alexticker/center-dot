@@ -2,6 +2,7 @@
 
 mod actions;
 mod canvas;
+mod collections;
 mod color;
 mod editors;
 mod feedback;
