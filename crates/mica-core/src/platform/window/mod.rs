@@ -69,7 +69,7 @@ pub enum Event<A> {
 impl<A> Event<A> {
     /// Raw keyboard and navigation events belong to the page. The active
     /// layer handles its own navigation and forwards only targeted actions.
-    fn page_input(&self) -> bool {
+    pub(crate) fn page_input(&self) -> bool {
         matches!(
             self,
             Self::Back

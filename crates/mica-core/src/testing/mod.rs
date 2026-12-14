@@ -152,6 +152,10 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         )
     }
     pub fn redraw(&mut self) {
+        self.request_redraw();
+        self.refresh();
+    }
+    fn request_redraw(&self) {
         let (right, bottom) = self.pixels();
         self.pending.set(Some(
             RECT {
@@ -161,7 +165,6 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
             }
             .into(),
         ));
-        self.refresh();
     }
     pub fn refresh(&mut self) -> bool {
         let Some(damage) = self.pending.take() else {
@@ -212,6 +215,21 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
         true
     }
     pub fn dispatch(&mut self, event: Event<A>) -> bool {
+        let layer = self.input.top_layer();
+        if layer.is_some() && event.page_input() {
+            return true;
+        }
+        if let Event::Activate(action) = event
+            && self.input.activate_control(action)
+        {
+            self.redraw();
+            return true;
+        }
+        // Choosing an item can dismiss the layer while forwarding the
+        // choice to the model. Repaint even if the model declines it.
+        if layer != self.input.top_layer() {
+            self.request_redraw();
+        }
         let runtime = self.input.reactive().clone();
         let used = runtime.window_event(|| (self.event)(&mut self.model, event), false);
         self.refresh();
@@ -250,7 +268,15 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     /// Returns the distance left after all visible scroll ranges are exhausted.
     pub fn wheel(&mut self, point: (f32, f32), delta: f32) -> f32 {
         self.refresh();
-        if self.input.captured() || self.input.top_layer().is_some() {
+        if self.input.captured() {
+            return delta;
+        }
+        if self.input.top_layer().is_some() {
+            // A downward scroll is positive in DIPs, negative in Win32.
+            if delta != 0. && self.input.layer_wheel(if delta > 0. { -120 } else { 120 }) {
+                self.redraw();
+                return 0.;
+            }
             return delta;
         }
         let rest = self.input.wheel(point, delta);
@@ -368,14 +394,20 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
 
     pub fn key(&mut self, code: u32, shift: bool) -> Navigation<A> {
         self.refresh();
-        if self.dispatch(Event::Key {
-            code,
-            shift,
-            ctrl: false,
-        }) {
+        let layer = self.input.top_layer();
+        if layer.is_none()
+            && self.dispatch(Event::Key {
+                code,
+                shift,
+                ctrl: false,
+            })
+        {
             return Navigation::Handled;
         }
         let navigation = self.input.navigate(code, shift);
+        if layer != self.input.top_layer() || navigation == Navigation::Handled {
+            self.request_redraw();
+        }
         if matches!(
             navigation,
             Navigation::Focus(Some(_)) | Navigation::Select(_)
@@ -400,6 +432,7 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
             Navigation::End => self.scroll_to(self.bar().limit),
             _ => {}
         }
+        self.refresh();
         navigation
     }
 
@@ -428,9 +461,14 @@ impl<A: Copy + PartialEq + 'static, M: 'static, P: Copy + PartialEq + 'static, T
     pub fn pointer(&mut self, phase: Phase, x: f32, y: f32) -> Pointer<A> {
         self.refresh();
         let bar = self.bar();
+        let layer = self.input.top_layer();
+        let hover = self.input.hovered_node();
         let outcome = self
             .input
             .pointer(phase, (x, y), Some((bar, self.size.0)), self.fixed);
+        if layer.is_some() && (phase != Phase::Move || hover != self.input.hovered_node()) {
+            self.request_redraw();
+        }
         match outcome {
             Pointer::Activate(a) => {
                 self.dispatch(Event::Activate(a));

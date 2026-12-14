@@ -11,6 +11,65 @@ use crate::{
 type Host<T> = TestApp<u16, Option<Signal<T>>>;
 
 #[test]
+fn combo_flyout_routes_input_before_the_page_and_repaints_on_dismissal() {
+    use crate::window::Event;
+    let mut app = TestApp::with_model(
+        240.,
+        200.,
+        Vec::new(),
+        |_, _| {
+            Element::<u8>::stack(
+                8.,
+                [
+                    crate::widget::combo_box("Mode", 1, [("A", 2), ("B", 3), ("C", 4)], 2),
+                    crate::widget::button("Other", 5, false),
+                ],
+            )
+        },
+        |actions, event| {
+            match event {
+                Event::Activate(action) => actions.push(action),
+                Event::Key { code: 27 | 40, .. } | Event::Character(_) => {
+                    panic!("the page received raw input while a flyout was open")
+                }
+                _ => {}
+            }
+            false
+        },
+    );
+    let trigger = app.node_at(0).unwrap();
+    app.click(32., 16.);
+    assert!(app.model.is_empty());
+    assert_eq!(app.runtime().top_layer(), Some(trigger));
+    assert!(app.dispatch(Event::Character('x')));
+    assert_eq!(app.wheel((32., 16.), 48.), 0.);
+    assert_eq!(app.runtime().focus, Some(3));
+    assert_eq!(app.key(40, false), Navigation::Handled);
+    assert_eq!(app.runtime().focus, Some(4));
+    assert_eq!(app.enter(), Some(4));
+    assert_eq!(app.model, [4]);
+    assert_eq!(app.focused_node(), Some(trigger));
+    let closed = app.snapshot(|a| a.to_string());
+    assert_eq!(closed.nodes[0].kind(), &uia::Kind::Combo(false));
+    assert_eq!(app.key(13, false), Navigation::Handled);
+    let open = app.semantics(|a| a.to_string());
+    assert_eq!(open[0].kind(), &uia::Kind::Combo(true));
+    assert_eq!(open.len(), 5);
+    assert_eq!(app.key(27, false), Navigation::Handled);
+    closed.assert_matches(&app.snapshot(|a| a.to_string()));
+
+    assert!(app.request(trigger, uia::Request::Activate));
+    let item = open[3].bounds();
+    app.click(item.left + 10., item.top + 10.);
+    assert_eq!(app.model, [4, 3]);
+    assert_eq!(app.focused_node(), Some(trigger));
+    assert!(app.request(trigger, uia::Request::Activate));
+    app.click(20., 180.);
+    assert_eq!(app.model, [4, 3]);
+    closed.assert_matches(&app.snapshot(|a| a.to_string()));
+}
+
+#[test]
 fn nested_scroll_remainder_moves_the_page_and_survives_partial_refreshes() {
     use crate::input::ScrollOffset;
     let mut app = TestApp::<u8, _>::with_model(
