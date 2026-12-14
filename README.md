@@ -90,6 +90,8 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The executable is written to `target\release\center-dot.exe`. The [release workflow](.github/workflows/release.yml) tests both architectures and uses the annotated version tag for release notes.
 
+CenterDot uses [Mica Fluent](crates/mica-fluent/README.md), built on the [Mica Core runtime](crates/mica-core/README.md). Run `cargo run -p mica-gallery` to explore the controls and performance probes.
+
 ## Configuration
 
 Settings are saved automatically to `%APPDATA%\CenterDot\config.json`. The current visibility and **Show on startup** are independent.

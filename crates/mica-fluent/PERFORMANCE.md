@@ -10,9 +10,9 @@ The navigation indicator exercises compositor motion. A 16 MiB per-window budget
 
 ## Work per update
 
-A keyed single selection among 1,000 bindings recomputes two rows when the selected key changes. Repeated equal writes do no work. Multi-selection computes the set difference. The [selector tests](src/reactive/selector.rs) also check synchronous reads from a memo inside a batch.
+A keyed single selection among 1,000 bindings recomputes two rows when the selected key changes. Repeated equal writes do no work. Multi-selection computes the set difference. The [selector tests](../mica-core/src/reactive/selector.rs) also check synchronous reads from a memo inside a batch.
 
-In the [bound column test](src/rendering/tests.rs), one update performs zero element builds, zero sibling measurements, zero arrangements and one input projection for both 100 and 1,000 rows. Replay visits at most three rows to include antialiasing bleed. The CPU probe below includes the signal update, projection and software painting in a 140 × 320 DIP viewport. It omits reference snapshots and profiler instrumentation. Each of 101 samples averages 100 updates after 16 warm-up batches.
+In the [bound column test](src/bindings/tests.rs), one update performs zero element builds, zero sibling measurements, zero arrangements and one input projection for both 100 and 1,000 rows. Replay visits at most three rows to include antialiasing bleed. The CPU probe below includes the signal update, projection and software painting in a 140 × 320 DIP viewport. It omits reference snapshots and profiler instrumentation. Each of 101 samples averages 100 updates after 16 warm-up batches.
 
 | Mounted buttons | P50, µs | P95, µs |
 |---:|---:|---:|
@@ -21,10 +21,23 @@ In the [bound column test](src/rendering/tests.rs), one update performs zero ele
 
 The constant-work path is specific to a root stack of bound controls. A changed paragraph height, active capture, environment change or mixed tree can run the full declaration and input projection. Panel measurements can be reused within a presentation. The repeater caches row heights and instantiates the viewport plus overscan. It can still rebuild visible templates. The [integration tests](tests/custom_elements.rs) exercise a million-item jump and public custom controls.
 
+### Mica migration
+
+The [release probe](tests/runtime_perf.rs) was run three times per checkout, alternating the pre-split `88ea753` build and Mica on this host. Each entry is the median of the three reported percentiles. The comparison used the final Fluent test palette and software Direct2D. The change in median time at 1,000 rows was less than one percent. The later software and native sections describe historical fixtures.
+
+| Mounted buttons | 88ea753 P50 / P95, µs | Mica P50 / P95, µs |
+|---:|---:|---:|
+| 100 | 282.748 / 310.775 | 282.289 / 300.517 |
+| 1,000 | 296.647 / 349.433 | 295.342 / 346.213 |
+
+The useful regression check is the work count. A single change still projects one target in a 1,000-row column. The [engine-only test](../mica-core/src/rendering/tests.rs) exercises a custom retained control through the same path.
+
 ## Software offscreen
 
 The Gallery fixture uses 960 × 600 DIPs, eight warm-up frames and 101 samples for each case. Each pair is P50 / P95 in milliseconds. The percentage change compares median elapsed time with the earlier checkout. A positive change means slower. Area is the new physical damage area divided by the client area. The new corners cases have no baseline.
 
+| Scale | Scenario | Reference, ms | Updated, ms | P50 change | Area |
+|---|---|---:|---:|---:|---:|
 | 100% | Scroll · full | 2.187 / 2.575 | 2.213 / 2.513 | +1.2% | 100.00% |
 | 100% | Scroll · pane | 1.489 / 1.687 | 1.494 / 1.713 | +0.3% | 70.52% |
 | 100% | Settings · full | 2.046 / 2.252 | 2.006 / 2.365 | -2.0% | 100.00% |
@@ -94,7 +107,19 @@ Release build, 640 × 600 at 96 DPI on a private Win32 desktop. Four warm-ups an
 
 ## Correctness and coverage
 
-The [coverage script](tests/coverage.ps1) counts instrumented production lines. The instrumented desktop run adds Gallery and native window paths. That changes the set of linked lines. Run the same suite when comparing checkouts.
+After the split, the [shared coverage runner](../coverage.ps1) measured these production lines on Windows x64. Library unit tests covered 12,839 of 16,688 lines (76.94%). Integration tests and the Gallery increased the combined result to 80.94%.
+
+| Library | Headless lines covered | Coverage |
+|---|---:|---:|
+| Mica Core | 8,391 / 11,332 | 74.05% |
+| Mica Fluent | 5,116 / 5,356 | 95.52% |
+| Both | 13,507 / 16,688 | 80.94% |
+
+The native and Gallery checks ran separately on a private desktop without coverage instrumentation. Release Gallery verified all 32 samples and exercised the performance page at 150% scaling. The DC and composition probes both ran on hardware. The composition test compared full and dirty frames, changed DPI and exercised three recovery paths.
+
+### Historical coverage before the split
+
+The [coverage script](../coverage.ps1) counts instrumented production lines. The instrumented desktop run adds Gallery and native window paths. That changes the set of linked lines. Run the same suite when comparing checkouts.
 
 | Suite | Reference | Updated |
 |---|---:|---:|
@@ -113,17 +138,17 @@ Run from the workspace root in PowerShell. Run timing commands separately from c
 ```powershell
 cargo test --workspace --locked --all-targets
 cargo test --workspace --locked --doc
-cargo test --release -p fluent-ui --locked --test runtime_perf -- --ignored --nocapture
-cargo test --release -p fluent-ui --locked --example gallery gallery_frame_cost -- --ignored --nocapture
-cargo test --release -p fluent-ui --locked --lib stable_snapshot_cost -- --ignored --nocapture
+cargo test --release -p mica-fluent --locked --test runtime_perf -- --ignored --nocapture
+cargo test --release -p mica-gallery --locked gallery_frame_cost -- --ignored --nocapture
+cargo test --release -p mica-core --locked --lib stable_snapshot_cost -- --ignored --nocapture
 cargo test --release -p center-dot --locked --bin center-dot settings_frame_cost -- --ignored --nocapture
-pwsh -NoProfile -File crates/fluent-ui/tests/coverage.ps1 -IncludeDesktop
+pwsh -NoProfile -File crates/coverage.ps1 -IncludeDesktop
 ```
 
 The native timing test is ignored by default. Use the private-desktop launcher to run the release binary there.
 
 ```powershell
-$test = cargo test -p fluent-ui --locked --release --lib --no-run --message-format=json |
-    ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'fluent_ui' }
-pwsh -NoProfile -File crates/fluent-ui/tests/gallery-isolated.ps1 -NativeTests -Binary $test.executable
+$test = cargo test -p mica-core --locked --release --lib --no-run --message-format=json |
+    ConvertFrom-Json | Where-Object { $_.executable -and $_.target.name -eq 'mica_core' }
+pwsh -NoProfile -File crates/mica-gallery/tests/gallery-isolated.ps1 -NativeTests -Binary $test.executable
 ```

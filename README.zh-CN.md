@@ -90,6 +90,8 @@ cargo clippy --locked --all-targets -- -D warnings
 
 构建产物为 `target\release\center-dot.exe`。[发布流程](.github/workflows/release.yml) 会测试两种架构，并使用版本标签的附注作为发布说明。
 
+CenterDot 的设置窗口使用 [Mica Fluent 组件库](crates/mica-fluent/README.zh-CN.md)，底层由 [Mica Core](crates/mica-core/README.zh-CN.md) 驱动。运行 `cargo run -p mica-gallery` 可查看组件示例并测试渲染性能。
+
 ## 配置
 
 设置自动保存到 `%APPDATA%\CenterDot\config.json`。当前显隐状态与「启动时显示准星」分别控制。
