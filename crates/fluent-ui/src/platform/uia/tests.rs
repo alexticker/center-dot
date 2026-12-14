@@ -155,6 +155,429 @@ fn region(key: &str, role: Container) -> Node {
     Node::container(key.to_string(), key, role, D2D_RECT_F::default(), 0.)
 }
 
+fn editor(text: &str, limit: usize, multiline: bool, read_only: bool) -> Node {
+    let mut n = button("text");
+    n.kind = Kind::Text(text.into());
+    n.editor = Some(Arc::new(crate::text::Editor {
+        policy: crate::primitives::text::Policy {
+            limit,
+            multiline,
+            read_only,
+        },
+        selection: 0..0,
+        geometry: Default::default(),
+    }));
+    n
+}
+
+#[test]
+fn value_validation_follows_the_editor_at_enqueue_and_delivery() {
+    let mut s = Snapshot::default();
+    let line = "中".repeat(129);
+    let mut search = button("search");
+    search.kind = Kind::Search("".into());
+    assert!(!search.accepts(&Request::Text(line.clone())));
+    s.publish(vec![editor("", 4096, false, false)]);
+    let id = s.nodes[0].id;
+    assert!(s.nodes[0].accepts(&Request::Text(line.clone())));
+    s.pending.push_back((id, Request::Text(line.clone()), None));
+    assert_eq!(s.take().unwrap().request, Request::Text(line.clone()));
+    s.pending.push_back((id, Request::Text(line), None));
+    s.publish(vec![editor("", 8, false, false)]);
+    assert!(s.take().is_none());
+    assert!(!s.nodes[0].accepts(&Request::Text("a\nb".into())));
+    s.publish(vec![editor("", 8, true, false)]);
+    assert!(s.nodes[0].accepts(&Request::Text("a\nb".into())));
+    s.pending.push_back((id, Request::Text("x".into()), None));
+    s.publish(vec![editor("", 8, true, true)]);
+    assert!(s.take().is_none());
+    s.pending
+        .push_back((id, Request::TextSelection(0..0, "".into()), None));
+    s.publish(vec![editor("replacement", 4096, true, true)]);
+    assert!(s.take().is_none());
+}
+
+#[test]
+fn geometry_changes_coalesce_and_offscreen_does_not_repeat() {
+    let mut s = Snapshot::default();
+    s.frame.client = [10., 5., 240., 100.];
+    let item = |top| vec![row("item", false, top)];
+    assert!(s.publish(item(0.)));
+    s.changes();
+    assert!(s.publish(item(10.)));
+    assert!(!s.publish(item(100.)));
+    let changes = s.changes().unwrap();
+    assert!(!changes.structure);
+    assert_eq!(changes.properties.len(), 1);
+    let (a, b) = &changes.properties[0];
+    assert_eq!(a.screen, [20., 5., 150., 30.]);
+    assert_eq!(b.screen, [0.; 4]);
+    assert!(!s.publish(item(120.)));
+    assert!(s.publish(item(0.)));
+    s.changes();
+    s.frame.client[0] = 42.;
+    assert!(s.publish(item(0.)));
+    assert_eq!(s.changes().unwrap().properties[0].1.screen[0], 52.);
+}
+
+#[test]
+fn partial_snapshot_keeps_unchanged_nodes_and_merges_pending_full_refresh() {
+    let mut s = Snapshot::default();
+    let view = || (0..1000).map(|i| button(&i.to_string())).collect();
+    s.publish(view());
+    s.changes();
+    s.publish(view());
+    let unchanged = s.nodes[21].name.as_ptr();
+    assert_eq!(
+        s.patch(s.frame, 1000, vec![(941, button("941").with_help("A"))]),
+        Some(true)
+    );
+    assert_eq!(s.nodes[21].name.as_ptr(), unchanged);
+    assert_eq!(s.patches.len(), 1);
+    assert_eq!(
+        s.patch(s.frame, 1000, vec![(941, button("941").with_help("B"))]),
+        Some(false)
+    );
+    let delta = s.changes().unwrap();
+    assert_eq!(delta.properties.len(), 1);
+    assert_eq!(delta.properties[0].0.help, "");
+    assert_eq!(delta.properties[0].1.help, "B");
+    assert_eq!(
+        s.patch(s.frame, 1000, vec![(941, button("941"))]),
+        Some(true)
+    );
+    assert_eq!(s.patch(s.frame, 1000, vec![(941, button("other"))]), None);
+    assert!(!s.publish(view()));
+    assert_eq!(s.changes().unwrap().properties[0].0.help, "B");
+}
+
+#[test]
+fn document_range_moves_by_grapheme_and_rejects_a_replaced_editor() -> Result<()> {
+    use windows_core::BSTR;
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let text = "A👩🏽‍🔧B\n中文";
+    let id = {
+        let mut s = tree.data.lock().unwrap();
+        s.publish(vec![editor(text, 4096, true, false)]);
+        s.nodes[0].id
+    };
+    unsafe {
+        let p: IRawElementProviderSimple = tree.child(id).into();
+        let text_pattern: ITextProvider = p.GetPatternProvider(UIA_TextPatternId)?.cast()?;
+        let doc = text_pattern.DocumentRange()?;
+        assert_eq!(doc.GetText(-1)?, BSTR::from(text));
+        assert_eq!(doc.GetText(2)?, BSTR::from("A"));
+        let unit = doc.Clone()?;
+        assert!(unit.Compare(&doc)?.as_bool());
+        unit.ExpandToEnclosingUnit(TextUnit_Character)?;
+        assert_eq!(unit.GetText(-1)?, BSTR::from("A"));
+        assert_eq!(unit.Move(TextUnit_Character, 1)?, 1);
+        assert_eq!(unit.GetText(-1)?, BSTR::from("👩🏽‍🔧"));
+        assert_eq!(
+            unit.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, 1)?,
+            1
+        );
+        assert_eq!(unit.GetText(-1)?, BSTR::from("👩🏽‍🔧B"));
+        let result = doc.FindText(&"中文".into(), false, false)?;
+        assert_eq!(result.GetText(-1)?, BSTR::from("中文"));
+        let emoji = doc.FindText(&"👩".into(), false, false)?;
+        assert_eq!(emoji.GetText(-1)?, BSTR::from("👩🏽‍🔧"));
+        unit.MoveEndpointByRange(
+            TextPatternRangeEndpoint_Start,
+            &result,
+            TextPatternRangeEndpoint_Start,
+        )?;
+        assert_eq!(unit.GetText(-1)?, BSTR::from(""));
+        tree.data.lock().unwrap().publish(vec![]);
+        assert_eq!(
+            doc.GetText(-1).unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn text_pattern_reads_directwrite_lines_and_the_committed_selection() -> Result<()> {
+    use crate::{Element, testing::TestApp, text::TextEdit};
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound};
+    use windows_core::{BSTR, IUnknown};
+
+    // A real DirectWrite layout, including a supplementary character before
+    // the selection, exercises UTF-16 / UTF-8 conversion across lines.
+    let text = "Alpha beta\n中😀文\nALPHA end";
+    let mut edit = TextEdit::multiline(text);
+    let start = text.find("😀").unwrap();
+    let end = text.find(" end").unwrap();
+    edit.set_selection(start..end);
+    edit.set_read_only(true);
+    let mut app = TestApp::with_model(
+        300.,
+        120.,
+        edit,
+        |edit, _| Element::<u8>::text_box(1, "Notes", edit),
+        |_, _| false,
+    );
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let id = {
+        let mut s = tree.data.lock().unwrap();
+        s.publish(app.semantics(|_| "notes".into()));
+        s.nodes[0].id
+    };
+    unsafe {
+        let provider: IRawElementProviderSimple = tree.child(id).into();
+        let pattern: ITextProvider = provider.GetPatternProvider(UIA_TextPatternId)?.cast()?;
+        assert_eq!(
+            pattern.SupportedTextSelection()?,
+            SupportedTextSelection_Single
+        );
+        let selection = pattern.GetSelection()?;
+        assert_eq!(SafeArrayGetUBound(selection, 1)?, 0);
+        let mut raw: Option<IUnknown> = None;
+        SafeArrayGetElement(selection, &0, std::ptr::from_mut(&mut raw).cast())?;
+        SafeArrayDestroy(selection)?;
+        let selected: ITextRangeProvider = raw.unwrap().cast()?;
+        assert_eq!(selected.GetText(-1)?, BSTR::from("😀文\nALPHA"));
+        assert_eq!(
+            selected.AddToSelection().unwrap_err().code().0 as u32,
+            UIA_E_INVALIDOPERATION
+        );
+        assert_eq!(
+            selected.RemoveFromSelection().unwrap_err().code().0 as u32,
+            UIA_E_INVALIDOPERATION
+        );
+        let element = selected.GetEnclosingElement()?;
+        let value: IValueProvider = element.GetPatternProvider(UIA_ValuePatternId)?.cast()?;
+        assert!(value.IsReadOnly()?.as_bool());
+        let readonly = selected.FindAttribute(UIA_IsReadOnlyAttributeId, &true.into(), false)?;
+        assert!(readonly.Compare(&selected)?.as_bool());
+        app.model.set_read_only(false);
+        app.redraw();
+        tree.data
+            .lock()
+            .unwrap()
+            .publish(app.semantics(|_| "notes".into()));
+        assert!(!bool::try_from(
+            &selected.GetAttributeValue(UIA_IsReadOnlyAttributeId)?
+        )?);
+
+        selected.ExpandToEnclosingUnit(TextUnit_Line)?;
+        assert_eq!(selected.GetText(-1)?, BSTR::from("中😀文\n"));
+        assert_eq!(selected.Move(TextUnit_Line, -50)?, -1);
+        assert_eq!(selected.GetText(-1)?, BSTR::from("Alpha beta\n"));
+        assert_eq!(selected.Move(TextUnit_Line, 50)?, 2);
+        assert_eq!(selected.GetText(-1)?, BSTR::from("ALPHA end"));
+    }
+    Ok(())
+}
+
+#[test]
+fn searching_a_subrange_respects_direction_case_words_and_paragraph_boundaries() -> Result<()> {
+    use windows_core::BSTR;
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let text = "Alpha beta\n中😀文\nALPHA end";
+    let id = {
+        let mut s = tree.data.lock().unwrap();
+        s.publish(vec![editor(text, 4096, true, false)]);
+        s.nodes[0].id
+    };
+    unsafe {
+        let p: IRawElementProviderSimple = tree.child(id).into();
+        let pattern: ITextProvider = p.GetPatternProvider(UIA_TextPatternId)?.cast()?;
+        let doc = pattern.DocumentRange()?;
+        let needle = BSTR::from("alpha");
+        let first = doc.FindText(&needle, false, true)?;
+        let last = doc.FindText(&needle, true, true)?;
+        assert_eq!(first.GetText(-1)?, BSTR::from("Alpha"));
+        assert_eq!(last.GetText(-1)?, BSTR::from("ALPHA"));
+        assert!(doc.FindText(&needle, false, false).is_err());
+        assert_eq!(
+            doc.FindText(&BSTR::new(), false, true).unwrap_err().code(),
+            E_INVALIDARG
+        );
+        assert!(
+            first.CompareEndpoints(
+                TextPatternRangeEndpoint_End,
+                &last,
+                TextPatternRangeEndpoint_Start
+            )? < 0
+        );
+        last.ExpandToEnclosingUnit(TextUnit_Paragraph)?;
+        assert_eq!(last.GetText(-1)?, BSTR::from("ALPHA end"));
+        assert!(last.FindText(&"beta".into(), true, true).is_err());
+        assert_eq!(last.Move(TextUnit_Paragraph, -1)?, -1);
+        assert_eq!(last.GetText(-1)?, BSTR::from("中😀文\n"));
+        assert_eq!(last.Move(TextUnit_Paragraph, 0)?, 0);
+        assert_eq!(
+            last.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Word, -1)?,
+            -1
+        );
+        assert_eq!(last.GetText(-1)?, BSTR::from("beta\n中😀文\n"));
+        first.ExpandToEnclosingUnit(TextUnit_Word)?;
+        assert_eq!(first.GetText(-1)?, BSTR::from("Alpha "));
+        assert_eq!(first.Move(TextUnit_Word, 1)?, 1);
+        assert_eq!(first.GetText(-1)?, BSTR::from("beta\n"));
+        first.ExpandToEnclosingUnit(TextUnit_Document)?;
+        assert!(first.Compare(&doc)?.as_bool());
+        assert_eq!(first.GetText(-2).unwrap_err().code(), E_INVALIDARG);
+    }
+    Ok(())
+}
+
+#[test]
+fn virtual_item_binds_only_to_the_requested_row_and_collection_revision() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let container = |revision| {
+        let mut n = region("list", Container::List).with_identity(42);
+        n.collection = Some((1_000_000, revision));
+        n
+    };
+    let id = {
+        let mut s = tree.data.lock().unwrap();
+        s.publish(vec![container(2)]);
+        s.nodes[0].id
+    };
+    unsafe {
+        let group: IRawElementProviderSimple = tree.child(id).into();
+        let list: IItemContainerProvider = group
+            .GetPatternProvider(UIA_ItemContainerPatternId)?
+            .cast()?;
+        let p = list.FindItemByProperty(None, UIA_AutomationIdPropertyId, &"item/999999".into())?;
+        let fragment: IRawElementProviderFragment = p.cast()?;
+        assert!(fragment.Navigate(NavigateDirection_Parent).is_ok());
+        assert!(fragment.GetRuntimeId().is_err());
+        let item: IVirtualizedItemProvider =
+            p.GetPatternProvider(UIA_VirtualizedItemPatternId)?.cast()?;
+        assert!(bool::try_from(
+            &p.GetPropertyValue(UIA_IsOffscreenPropertyId)?
+        )?);
+        assert_eq!(tree.data.lock().unwrap().nodes.len(), 1);
+        let mut last = button("last").with_parent(0);
+        last.item = Some(999999);
+        tree.data.lock().unwrap().publish(vec![container(2), last]);
+        item.Realize()?;
+        let runtime_id = fragment.GetRuntimeId()?;
+        windows::Win32::System::Ole::SafeArrayDestroy(runtime_id)?;
+        assert!(p.GetPatternProvider(UIA_InvokePatternId).is_ok());
+        tree.data.lock().unwrap().publish(vec![container(3)]);
+        assert!(fragment.Navigate(NavigateDirection_Parent).is_err());
+        assert_eq!(
+            item.Realize().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn virtual_enumeration_skips_past_live_and_unrealized_rows_and_rejects_deleted_owners() -> Result<()>
+{
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let frame = |revision| {
+        let mut list = region("list", Container::List).with_identity(42);
+        list.collection = Some((3, revision));
+        let mut second = button("second").with_parent(0);
+        second.item = Some(1);
+        vec![list, second]
+    };
+    let id = {
+        let mut s = tree.data.lock().unwrap();
+        s.publish(frame(1));
+        s.changes();
+        s.nodes[0].id
+    };
+    unsafe {
+        let p: IRawElementProviderSimple = tree.child(id).into();
+        let list: IItemContainerProvider =
+            p.GetPatternProvider(UIA_ItemContainerPatternId)?.cast()?;
+        let any = UIA_PROPERTY_ID(0);
+        let blank = VARIANT::default();
+        let string = |v: VARIANT| {
+            assert_eq!(v.vt(), VT_BSTR);
+            String::from_utf16(&v.Anonymous.Anonymous.Anonymous.bstrVal).unwrap()
+        };
+        let first = list.FindItemByProperty(None, any, &blank)?;
+        assert_eq!(
+            string(first.GetPropertyValue(UIA_AutomationIdPropertyId)?),
+            "item/0"
+        );
+        let second = list.FindItemByProperty(&first, any, &blank)?;
+        assert!(second.GetPatternProvider(UIA_InvokePatternId).is_ok());
+        assert_eq!(
+            string(second.GetPropertyValue(UIA_NamePropertyId)?),
+            "second"
+        );
+        let third = list.FindItemByProperty(&second, any, &blank)?;
+        assert_eq!(
+            string(third.GetPropertyValue(UIA_AutomationIdPropertyId)?),
+            "item/2"
+        );
+        assert!(list.FindItemByProperty(&third, any, &blank).is_err());
+        assert!(
+            list.FindItemByProperty(&second, UIA_AutomationIdPropertyId, &"item/0".into())
+                .is_err()
+        );
+        assert_eq!(
+            list.FindItemByProperty(&p, any, &blank).unwrap_err().code(),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            list.FindItemByProperty(None, UIA_AutomationIdPropertyId, &1i32.into())
+                .unwrap_err()
+                .code(),
+            E_INVALIDARG
+        );
+        {
+            let mut s = tree.data.lock().unwrap();
+            assert!(s.publish(frame(2)));
+            assert!(s.changes().unwrap().structure);
+        }
+        assert_eq!(
+            list.FindItemByProperty(&first, any, &blank)
+                .unwrap_err()
+                .code()
+                .0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+        let current = list.FindItemByProperty(None, any, &blank)?;
+        tree.data.lock().unwrap().publish(vec![]);
+        tree.data.lock().unwrap().publish(frame(2));
+        assert_eq!(
+            current
+                .GetPropertyValue(UIA_AutomationIdPropertyId)
+                .err()
+                .unwrap()
+                .code()
+                .0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+        assert_eq!(
+            list.FindItemByProperty(None, any, &blank)
+                .unwrap_err()
+                .code()
+                .0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
 fn row(key: &str, selected: bool, top: f32) -> Node {
     Node::new(
         key.into(),

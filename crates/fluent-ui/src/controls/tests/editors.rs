@@ -5,6 +5,122 @@ use crate::{
     search::SearchBox,
 };
 
+#[test]
+fn automation_reveals_a_wrapped_bidi_selection_without_stealing_focus() {
+    use crate::{
+        Element,
+        testing::TestApp,
+        text::{TextEdit, TextInputClient},
+        uia::Request,
+        window::Event,
+    };
+    let text = "First line\n第二行\nThird line\nFourth\nFifth\nSixth\nabc אבג xyz";
+    let mut app = TestApp::with_model(
+        184.,
+        64.,
+        TextEdit::multiline(text),
+        |edit, _| Element::<u8>::text_box(1, "Notes", edit),
+        |edit, event| match event {
+            Event::TextSelection(1, range) => {
+                edit.set_selection(range);
+                true
+            }
+            Event::Text(1, value) => {
+                edit.set_text(&value);
+                true
+            }
+            _ => false,
+        },
+    );
+    let node = app.node_at(0).unwrap();
+    let selection = text.find("Sixth").unwrap()..text.len();
+    let last = text.find("abc").unwrap()..text.len();
+    assert!(app.model.bounds_for_range(last.clone())[0].top > 64.);
+    assert!(app.request(node, Request::TextSelection(selection.clone(), text.into())));
+    assert!(app.request(
+        node,
+        Request::TextScroll(selection.clone(), false, text.into())
+    ));
+    let boxes = app.model.bounds_for_range(last);
+    assert!(boxes.len() >= 3, "expected distinct directional runs");
+    assert!(boxes.iter().all(|r| r.top > 0. && r.bottom <= 64.));
+    assert_eq!(app.focused_node(), None);
+    assert_eq!(app.model.selected_text(), &text[selection.clone()]);
+    let hebrew = text.find("אבג").unwrap();
+    let aleph = app.model.bounds_for_range(hebrew..hebrew + "א".len())[0];
+    let at = app
+        .model
+        .point_to_index(aleph.right - 0.25, (aleph.top + aleph.bottom) / 2.);
+    assert_eq!(at, Some(hebrew));
+    assert!(app.request(node, Request::Text("replacement".into())));
+    assert!(!app.request(node, Request::TextSelection(selection, text.into())));
+    assert_eq!(app.model.text(), "replacement");
+    assert!(!app.model.selected());
+}
+
+#[test]
+fn wrapped_text_uses_window_coordinates_for_hit_selection_scroll_and_ime() {
+    use crate::text::{TextEdit, TextInputClient};
+    let mut input = Window::default();
+    let mut edit =
+        TextEdit::multiline("one\n第二行😀\nabcdef\nfour\nfive\nsix\nseven\neight\nnine\nten");
+    let draw = |input: &mut Window, edit: &TextEdit| {
+        paint(input, |ui| {
+            ui.viewport(21., 12., rect_f(16., 20., 270., 140.), |ui| {
+                ui.text_box(rect_f(20., 16., 210., 92.), 1, "Notes", edit)
+            })
+        })
+    };
+    input.focus = Some(1);
+    edit.set_caret(0, false);
+    draw(&mut input, &edit);
+    let first = edit.bounds_for_range(0..0)[0];
+    let second = edit.bounds_for_range(4..4)[0];
+    assert_eq!(first.left, 52.);
+    assert!(second.top > first.top);
+    assert!(edit.place_caret_at(second.left, second.top + 6., true));
+    assert_eq!(edit.selected_text(), "one\n");
+    assert!(edit.input(40, false, true, None, |_| false));
+    assert_eq!(edit.selected_text(), "one\n第二行😀\n");
+    draw(&mut input, &edit);
+    assert!(edit.bounds_for_range(edit.selection()).len() >= 2);
+    assert_eq!(input.wheel((71., 45.), 34.), 0.);
+    draw(&mut input, &edit);
+    assert!((edit.bounds_for_range(0..0)[0].top - first.top + 34.).abs() < 0.01);
+    edit.set_caret(edit.text().len(), false);
+    edit.composition(&Composition::Update {
+        text: "拼".to_owned(),
+        caret: 3,
+    });
+    draw(&mut input, &edit);
+    let caret = input.text_caret().unwrap();
+    assert!(caret.left >= 52 && caret.top >= 34 && caret.bottom <= 115);
+    let tree = semantics(&input);
+    assert_eq!(tree[0].kind(), &Kind::Text(edit.text().into()));
+    assert!(tree[0].editor.as_ref().unwrap().policy.multiline);
+    edit.composition(&Composition::Cancel);
+    edit.set_read_only(true);
+    draw(&mut input, &edit);
+    assert!(input.text_caret().is_none());
+    use crate::uia::Request;
+    assert!(
+        input
+            .apply_request(0, Request::Text("replace".into()), false)
+            .is_none()
+    );
+    let selection = edit.selection();
+    let scroll = Request::TextScroll(0..3, true, edit.text().to_owned());
+    assert_eq!(
+        input.apply_request(0, scroll, false).unwrap().1,
+        Request::Scroll
+    );
+    draw(&mut input, &edit);
+    assert_eq!(edit.bounds_for_range(0..0)[0], first);
+    assert_eq!(edit.selection(), selection);
+    let stale = Request::TextScroll(0..3, true, "old".into());
+    assert!(input.apply_request(0, stale, false).is_none());
+}
+
 fn offset(edit: Option<&NumberEdit>) -> NumberBox<'_, u8> {
     NumberBox {
         name: "Offset",
