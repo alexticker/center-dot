@@ -27,7 +27,8 @@ fn result<'a>(env: &Env, height: f32, title: &'static str, value: &str) -> View<
     let x = env.right() - 165.;
     let top = TOP + (height - 44.) * 0.5;
     View::overlay([
-        View::canvas(|s, r| fill_rect(s.rt, r, s.pal.card_border)).at(rect_f(x, TOP, 1., height)),
+        View::canvas(|s, r| fill_rect(s.rt, r, s.pal.surface_border))
+            .at(rect_f(x, TOP, 1., height)),
         widget::caption(title, 12., env.pal.text_secondary).at(rect_f(x + 20., top, 138., 18.)),
         widget::caption(value.to_owned(), 14., env.pal.text_primary)
             .passive(Act(Result), format!("{title}: {value}"), Kind::Label)
@@ -123,7 +124,7 @@ fn with_summary(
             (Track::flex(1.), body),
             (
                 Track::fixed(1.),
-                View::canvas(|s, r| fill_rect(s.rt, r, s.pal.card_border)),
+                View::canvas(|s, r| fill_rect(s.rt, r, s.pal.surface_border)),
             ),
             (Track::fixed(164.), summary),
         ],
@@ -134,7 +135,7 @@ impl Demo {
     pub(super) fn preview(&mut self, env: &Env, kind: Example) -> View<'_> {
         use Example::*;
         let x = env.left + 24.;
-        let w = env.card_width() - 48.;
+        let w = env.content_width() - 48.;
         let mini = |width| rect_f(x, TOP + 32., width, 32.);
         let text = env.pal.text_primary;
         let selected = Act(Choice(self.selected));
@@ -471,7 +472,7 @@ impl Demo {
 
     fn search(&self, env: &Env) -> View<'_> {
         let x = env.left + 24.;
-        let width = env.card_width() - 212.;
+        let width = env.content_width() - 212.;
         let filter = self.query.text().trim().to_lowercase();
         let mut rows = Vec::new();
         for (i, folder) in FOLDERS.into_iter().enumerate() {
@@ -504,7 +505,7 @@ impl Demo {
 
     fn color_controls(&mut self, env: &Env) -> View<'_> {
         let x = env.left + 24.;
-        let w = env.card_width() - 48.;
+        let w = env.content_width() - 48.;
         let edge = x + w - 190.;
         let hex = format!("#{:06X}", self.color.argb() & 0xffffff);
         let hue = self.color.channel(Channel::Hue);
@@ -536,7 +537,7 @@ impl Demo {
 
     fn collection<'a>(&self, env: &Env, kind: Example) -> View<'a> {
         let x = env.left + 24.;
-        let w = env.card_width() - 48.;
+        let w = env.content_width() - 48.;
         if kind == Example::GridView {
             use mica_fluent::layout::{Grid, GridCell};
             let grid = Grid::new([Track::flex(1.); 3], [Track::fixed(88.); 2]).gap(8., 8.);
@@ -604,7 +605,7 @@ impl Demo {
 
     fn notice<'a>(&self, env: &Env) -> View<'a> {
         let x = env.left + 24.;
-        let w = env.card_width() - 48.;
+        let w = env.content_width() - 48.;
         let notices = [
             (
                 "Info",
@@ -642,7 +643,7 @@ impl Demo {
 
     fn progress<'a>(&self, env: &Env, kind: Example) -> View<'a> {
         let x = env.left + 24.;
-        let w = env.card_width() - 48.;
+        let w = env.content_width() - 48.;
         let progress = self
             .busy
             .map_or(Progress::Percent(self.value as u8), Progress::Busy);
@@ -721,7 +722,7 @@ impl Demo {
                 column().gap(1.).children(rows).into_element(),
             )
         };
-        let width = env.card_width() - 48.;
+        let width = env.content_width() - 48.;
         let height = contents.height_for(width);
         contents.at(rect_f(env.left + 24., TOP + 24., width, height))
     }

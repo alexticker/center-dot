@@ -351,9 +351,9 @@ fn adaptive_card_stacks_trailing_actions_and_compact_groups_keep_separators() {
                 crate::widget::setting_title("", "Video"),
             ],
         );
-        let height = section.height_for(ui.card_width());
+        let height = section.height_for(ui.content_width());
         assert_eq!(height, group.bottom() - group.top);
-        section.present(ui, rect_f(ui.left, group.top, ui.card_width(), height));
+        section.present(ui, rect_f(ui.left, group.top, ui.content_width(), height));
         crate::SettingsCard::new("", "Other")
             .compact()
             .draw(ui.surface(), ui.card_bounds(group.bottom() + 8.));

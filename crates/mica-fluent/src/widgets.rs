@@ -48,10 +48,10 @@ pub fn draw_fluent_card(
     let bg = if pressed && !pal.high_contrast {
         pal.control_pressed
     } else {
-        lerp_color(pal.card_bg, pal.card_bg_hover, hover_t)
+        lerp_color(pal.surface_bg, pal.surface_hover, hover_t)
     };
     fill_rounded_rect(rt, rect, CONTROL_RADIUS, bg);
-    border(rt, rect, CONTROL_RADIUS, pal.card_border);
+    border(rt, rect, CONTROL_RADIUS, pal.surface_border);
 }
 
 #[derive(Clone, Copy)]

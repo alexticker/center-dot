@@ -39,7 +39,7 @@ pub(super) fn show<'a>(
     copied: Option<bool>,
 ) -> View<'a> {
     let x = env.left;
-    let width = env.card_width();
+    let width = env.content_width();
     let right = env.right();
     let header = rect_f(x + 1., top, width - 2., HEADER - 1.);
     let caption = "Source code";
@@ -55,7 +55,7 @@ pub(super) fn show<'a>(
             } else if down {
                 p.control_pressed
             } else {
-                lerp_color(p.card_bg, p.card_bg_hover, over)
+                lerp_color(p.surface_bg, p.surface_hover, over)
             };
             let ink = if highlighted {
                 p.accent_text
@@ -72,7 +72,7 @@ pub(super) fn show<'a>(
                     bg,
                 );
             }
-            fill_rect(s.rt, rect_f(x + 1., top, width - 2., 1.), p.card_border);
+            fill_rect(s.rt, rect_f(x + 1., top, width - 2., 1.), p.surface_border);
             draw_text(
                 s.rt,
                 s.dw,
@@ -116,7 +116,7 @@ pub(super) fn show<'a>(
             fill_rect(
                 s.rt,
                 rect_f(x + 1., y - 1., width - 2., 1.),
-                s.pal.card_border,
+                s.pal.surface_border,
             );
             draw_text(
                 s.rt,

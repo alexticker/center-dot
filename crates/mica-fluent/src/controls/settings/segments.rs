@@ -19,7 +19,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SegmentsControls<A, P> for Ui<'_,
         if items.is_empty() {
             return;
         }
-        let available = (self.card_width() - 136.).max(0.);
+        let available = (self.content_width() - 136.).max(0.);
         let width = (w * items.len() as f32 + 6.)
             .max(self.segments_width(items))
             .min(available);

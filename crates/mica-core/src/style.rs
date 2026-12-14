@@ -35,7 +35,7 @@ pub fn with_text_scale<R>(scale: f32, f: impl FnOnce() -> R) -> R {
 pub struct Resources {
     pub accent: Option<Color>,
     pub foreground: Option<Color>,
-    pub card: Option<Color>,
+    pub surface: Option<Color>,
     pub text_scale: Option<f32>,
     pub padding: Option<[f32; 4]>,
     pub states: ControlColors,
@@ -73,8 +73,8 @@ impl Resources {
             if let Some(color) = self.foreground {
                 parent.text_primary = color;
             }
-            if let Some(color) = self.card {
-                parent.card_bg = color;
+            if let Some(color) = self.surface {
+                parent.surface_bg = color;
             }
             let states = self.states;
             parent.control_fill = states.normal.unwrap_or(parent.control_fill);

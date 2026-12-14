@@ -62,6 +62,28 @@ pub struct Ui<'a, A, P> {
 }
 
 impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'a, A, P> {
+    /// Native, custom and offscreen hosts all start at the client edges.
+    pub(crate) fn new(
+        surface: Surface<'a>,
+        input: &'a mut Input<A, P>,
+        width: f32,
+        height: f32,
+        scale: f32,
+    ) -> Self {
+        let Surface { rt, dw, pal } = surface;
+        Self {
+            rt,
+            dw,
+            pal,
+            input,
+            width,
+            height,
+            scale,
+            left: 0.,
+            padding: 0.,
+        }
+    }
+
     pub fn surface(&self) -> Surface<'a> {
         Surface {
             rt: self.rt,
@@ -69,14 +91,11 @@ impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'a, A, P> {
             pal: self.pal,
         }
     }
-    pub fn card_bounds(&self, y: f32) -> (f32, f32, f32) {
-        (self.left, y, self.card_width())
-    }
     pub fn right(&self) -> f32 {
         self.width - self.padding
     }
-    pub fn card_width(&self) -> f32 {
-        self.right() - self.left
+    pub fn content_width(&self) -> f32 {
+        (self.right() - self.left).max(0.)
     }
     pub fn label(&self, text: &str, area: D2D_RECT_F, size: f32, color: Color) {
         self.surface().label(text, area, size, color);

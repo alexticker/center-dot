@@ -35,7 +35,7 @@ impl<A> ViewContext<A> {
     pub fn right(&self) -> f32 {
         self.width - self.padding
     }
-    pub fn card_width(&self) -> f32 {
+    pub fn content_width(&self) -> f32 {
         (self.right() - self.left).max(0.)
     }
     pub fn bounds(&self) -> Rect {
@@ -311,18 +311,7 @@ impl<'r, A: Copy + PartialEq, P: Copy + PartialEq> Frame<'r, A, P> {
         height: f32,
         scale: f32,
     ) -> Self {
-        let Surface { rt, dw, pal } = surface;
-        Self(Ui {
-            rt,
-            dw,
-            pal,
-            input,
-            width,
-            height,
-            scale,
-            left: 0.,
-            padding: 0.,
-        })
+        Self(Ui::new(surface, input, width, height, scale))
     }
     pub fn margins(mut self, left: f32, padding: f32) -> Self {
         self.0.left = left;

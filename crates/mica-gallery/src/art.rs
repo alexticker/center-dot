@@ -63,7 +63,11 @@ impl Banner {
     pub(super) fn view(&self, env: &Env, height: f32) -> View<'_> {
         let x = env.left - env.padding;
         let density = env.scale.clamp(1., 3.);
-        let reserved = if env.card_width() < 635. { 244. } else { 332. };
+        let reserved = if env.content_width() < 635. {
+            244.
+        } else {
+            332.
+        };
         View::canvas(move |s, area| self.paint(s, area, density, reserved)).at(rect_f(
             x,
             0.,

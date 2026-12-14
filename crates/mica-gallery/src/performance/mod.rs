@@ -139,7 +139,7 @@ impl Performance {
     pub(super) fn show(&self, env: &crate::Env) -> View<'_> {
         let pal = env.pal;
         let x = env.left;
-        let w = env.card_width();
+        let w = env.content_width();
         let active = self.job.is_some();
         let rows = &self.reports[self.selected].rows;
         let profile = if cfg!(debug_assertions) {

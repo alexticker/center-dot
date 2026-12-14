@@ -272,6 +272,7 @@ impl<'a, A: Copy + PartialEq> ToggleCard<'a, A> {
 }
 
 pub(crate) trait SettingsControls<A, P>: Sized {
+    fn card_bounds(&self, y: f32) -> (f32, f32, f32);
     #[cfg(test)]
     fn setting(
         &mut self,
@@ -305,6 +306,10 @@ pub(crate) trait SettingsControls<A, P>: Sized {
     ) -> f32;
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> SettingsControls<A, P> for Ui<'_, A, P> {
+    fn card_bounds(&self, y: f32) -> (f32, f32, f32) {
+        (self.left, y, self.content_width())
+    }
+
     /// Draw a card with an arbitrary trailing control. Returns the card bottom.
     /// Use the width of the complete control, including its padding.
     #[cfg(test)]
@@ -404,7 +409,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> SettingsControls<A, P> for Ui<'_,
             return bottom;
         }
         let left = self.left;
-        self.left += (self.card_width() - 148.).clamp(0., ICON_COLUMN);
+        self.left += (self.content_width() - 148.).clamp(0., ICON_COLUMN);
         // Animate only the child presentation. The measured extent and action
         // IDs are stable throughout the transition, including rapid reversals.
         let rt = self.rt;

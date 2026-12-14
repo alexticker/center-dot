@@ -85,7 +85,7 @@ impl Advanced {
     pub(super) fn preview(&mut self, env: &Env, kind: Example) -> View<'_> {
         let x = env.left + 24.;
         let y = TOP + 24.;
-        let w = (env.card_width() - 48.).max(0.);
+        let w = (env.content_width() - 48.).max(0.);
         let ink = env.pal.text_secondary;
         match kind {
             Example::TextBox => {

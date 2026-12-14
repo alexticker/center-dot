@@ -92,7 +92,6 @@ pub trait Application: Sized + 'static {
     /// Client sizes in DIPs, including any custom title bar.
     const INITIAL_SIZE: (i32, i32) = (860, 630);
     const MIN_SIZE: (i32, i32) = (720, 410);
-    const LEFT: f32 = 192.;
     /// Positive values extend the client area into the caption. Paint this
     /// region in DIPs and leave the upper-right system buttons unobstructed.
     const TITLE_BAR_HEIGHT: i32 = 0;
@@ -290,17 +289,7 @@ impl<T: Application> Host<T> {
             dirty,
             |rt, dw, _, width, height, regions| {
                 input.begin_paint_regions(h, self.dpi, regions);
-                let mut ui = Ui {
-                    rt,
-                    dw,
-                    width,
-                    height,
-                    scale,
-                    pal,
-                    input,
-                    left: T::LEFT,
-                    padding: 24.,
-                };
+                let mut ui = Ui::new(crate::Surface { rt, dw, pal }, input, width, height, scale);
                 if T::INSPECTOR && ui.input.inspector_enabled() {
                     ui.inspect_view(T::fixed, |ui| {
                         ui.show(offset, T::fixed, |env| self.app.view(env))

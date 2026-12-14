@@ -167,7 +167,7 @@ impl Demo {
         };
         let sample = &SAMPLES[index];
         let x = env.left;
-        let w = env.card_width();
+        let w = env.content_width();
         let bottom = TOP + self.body_height(sample);
         let height = bottom - TOP + source::height(sample.code, self.opened);
         let source = source::show(env, bottom, sample.code, self.opened, self.copied);
@@ -199,7 +199,7 @@ impl Demo {
                     rect_f(x + 0.5, TOP + 0.5, w - 1., height - 1.),
                     7.5,
                     1.,
-                    s.pal.card_border,
+                    s.pal.surface_border,
                 );
             })
             .at(rect_f(x, TOP, w, height)),

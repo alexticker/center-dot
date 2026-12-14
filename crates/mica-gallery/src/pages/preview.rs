@@ -219,12 +219,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
             ui.label("Tab", rect_f(x - 55., y - 25., 90., 20.), 12., fg);
             icon("\u{E721}", 50., -15., 11., muted);
             line(-63., -4., 126., accent);
-            fill_rounded_rect(
-                rt,
-                rect_f(x - 60., y + 1., 120., 22.),
-                3.,
-                p.selected_bg,
-            );
+            fill_rounded_rect(rt, rect_f(x - 60., y + 1., 120., 22.), 3., p.selected_bg);
             ui.label("TabView", rect_f(x - 55., y + 1., 100., 22.), 12., fg);
         }
         TeachingTip => {
@@ -372,12 +367,7 @@ pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed
             if kind != BreadcrumbBar {
                 plate(150., 32.);
                 if kind == Segmented {
-                    fill_rounded_rect(
-                        rt,
-                        rect_f(x - 75., y - 16., 74., 32.),
-                        4.,
-                        p.selected_bg,
-                    );
+                    fill_rounded_rect(rt, rect_f(x - 75., y - 16., 74., 32.), 4., p.selected_bg);
                 }
                 line(-50., 13., 26., accent);
             } else {

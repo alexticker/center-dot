@@ -216,9 +216,9 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> ColorPickerControls<A, P> for Ui<
             swatches,
         } = picker;
         let x = ui.left + 18.;
-        let width = (ui.card_width() - 36.).max(0.);
-        let layout = PickerLayout::new(ui.card_width(), &labels, swatches.len());
-        let outer = rect_f(ui.left, top, ui.card_width(), layout.height);
+        let width = (ui.content_width() - 36.).max(0.);
+        let layout = PickerLayout::new(ui.content_width(), &labels, swatches.len());
+        let outer = rect_f(ui.left, top, ui.content_width(), layout.height);
         draw_fluent_card(ui.rt, outer, 0., false, ui.pal);
         let [field, sample] = row(
             rect_f(x, top + 18., width, 182.),

@@ -117,7 +117,7 @@ impl Gallery {
     fn home(&self, env: &Env) -> View<'_> {
         let x = env.left;
         let p = env.pal;
-        let compact = env.card_width() < 635.;
+        let compact = env.content_width() < 635.;
         let subtitle = if compact {
             format!("{} controls with Rust examples", SAMPLES.len())
         } else {
@@ -158,7 +158,7 @@ impl Gallery {
                 ],
                 selected,
             )
-            .at(rect_f(x, TOOLBAR, env.card_width() - 94., 40.)),
+            .at(rect_f(x, TOOLBAR, env.content_width() - 94., 40.)),
         ])
     }
 
@@ -167,11 +167,11 @@ impl Gallery {
         let x = env.left;
         let Page::Details(i) = self.page else {
             return View::canvas(move |s, r| label(s, title, r, 28., s.pal.text_primary))
-                .at(rect_f(x, 10., env.card_width() - 48., 50.));
+                .at(rect_f(x, 10., env.content_width() - 48., 50.));
         };
         let family = SAMPLES[i].family;
         let name = catalog::family_title(family);
-        let size = if env.card_width() < 585. { 19. } else { 24. };
+        let size = if env.content_width() < 585. { 19. } else { 24. };
         let width = label_width(name, size, WEIGHT_SEMIBOLD) + 2.;
         let link = View::interactive(
             Action::Link(Page::Group(family)),
@@ -210,7 +210,7 @@ impl Gallery {
     }
 
     pub(super) fn directory(&self, env: &Env) -> View<'_> {
-        let grid = self.directory_layout(env.card_width());
+        let grid = self.directory_layout(env.content_width());
         let home = self.page == Page::Home;
         let mut children = Vec::with_capacity(3 + self.results.len());
         if home {
@@ -218,7 +218,7 @@ impl Gallery {
         } else {
             children.push(self.heading(env));
             let width = label_width(catalog::title(self.page), 28., WEIGHT_SEMIBOLD);
-            if width + 184. < env.card_width() {
+            if width + 184. < env.content_width() {
                 let n = self.results.len();
                 let count = if n == 1 {
                     "1 control".to_owned()
@@ -266,13 +266,13 @@ impl Gallery {
                 View::canvas(move |s, r| {
                     draw_fluent_icon(s.rt, s.dw, icon, r, 28., s.pal.text_secondary)
                 })
-                .at(rect_f(env.left, grid.top + 12., env.card_width(), 40.)),
+                .at(rect_f(env.left, grid.top + 12., env.content_width(), 40.)),
             );
             children.push(
                 widget::centered(hint, 14., env.pal.text_secondary).at(rect_f(
                     env.left,
                     grid.top + 56.,
-                    env.card_width(),
+                    env.content_width(),
                     30.,
                 )),
             );
@@ -292,7 +292,7 @@ impl Gallery {
                         let ink = if selected || (p.high_contrast && over > 0.) {
                             p.accent
                         } else {
-                            p.card_border
+                            p.surface_border
                         };
                         let base = if p.high_contrast {
                             p.window_bg

@@ -129,7 +129,7 @@ fn measurement_label(title: &str, values: &[String; 3], delta: Option<&str>) -> 
 pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View<'static> {
     let pal = env.pal;
     let x = env.left;
-    let width = env.card_width();
+    let width = env.content_width();
     let preview = !active && rows.is_empty();
     let longest = rows.iter().map(|m| m.median_ms).fold(0., f64::max);
     let mut table = vec![
@@ -173,7 +173,11 @@ pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View
         let [title, median, p95, area, relative] = columns(r);
         table.push(
             View::canvas(move |s, _| {
-                fill_rect(s.rt, rect_f(x + 16., y, width - 32., 1.), pal.card_border)
+                fill_rect(
+                    s.rt,
+                    rect_f(x + 16., y, width - 32., 1.),
+                    pal.surface_border,
+                )
             })
             .at(r),
         );

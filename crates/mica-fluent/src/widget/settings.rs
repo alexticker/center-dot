@@ -27,7 +27,7 @@ pub fn described_setting<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
         move |(title, desc, child), ui, r| {
             in_card(ui, r, |ui, r| {
                 let card = SettingsCard::new(icon, &title).description(&desc);
-                let size = trailing(&child, ui.card_width(), width, false);
+                let size = trailing(&child, ui.content_width(), width, false);
                 ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
             })
         },
@@ -120,7 +120,7 @@ fn make_card<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>(
         move |child, c| measure_card(card, child, c, minimum, auto),
         move |child, ui, r| {
             in_card(ui, r, |ui, r| {
-                let size = trailing(&child, ui.card_width(), minimum, auto);
+                let size = trailing(&child, ui.content_width(), minimum, auto);
                 ui.setting_content(r.top, card, size, |ui, area| child.present(ui, area));
             })
         },
@@ -180,8 +180,8 @@ pub fn settings_expander<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a>
         move |body, ui, r| {
             in_card(ui, r, |ui, r| {
                 ui.settings_expander(r.top, card, id, expanded, |ui, y| {
-                    let h = body.height_for(ui.card_width());
-                    body.present(ui, rect_f(ui.left, y, ui.card_width(), h));
+                    let h = body.height_for(ui.content_width());
+                    body.present(ui, rect_f(ui.left, y, ui.content_width(), h));
                     y + h
                 });
             })

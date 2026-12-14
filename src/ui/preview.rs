@@ -67,7 +67,7 @@ pub(super) fn nav_crosshair(surface: Surface<'_>, area: D2D_RECT_F) {
 
 pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> Node<'a> {
     let scale = env.scale;
-    let card_width = env.card_width();
+    let card_width = env.content_width();
     let extra = mark_growth(env.height);
     let cy = 124. + extra / 2.;
     let (bg, fg, muted, grid) = if v.light {
@@ -86,7 +86,7 @@ pub(super) fn preview<'a>(env: &Env, c: &'a Config, v: &View, m: &'a Screen) -> 
     };
     let background = Node::canvas(move |s, area| {
         fill_rounded_rect(s.rt, area, 7., bg);
-        stroke_rounded_rect(s.rt, area, 7., 1., s.pal.card_border);
+        stroke_rounded_rect(s.rt, area, 7., 1., s.pal.surface_border);
         let cx = LEFT + card_width / 2.;
         let columns = ((card_width / 2. - 12.) / 16.) as i32;
         let rows = ((cy - 74.) / 16.) as i32;

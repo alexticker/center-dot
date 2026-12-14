@@ -217,7 +217,7 @@ impl Performance {
 impl WindowSamples {
     pub(super) fn panel(&self, env: &crate::Env, top: f32) -> View<'static> {
         let x = env.left;
-        let width = env.card_width();
+        let width = env.content_width();
         let pal = env.pal;
         let text = pal.text_primary;
         let id = Action::BenchTool;
@@ -242,7 +242,7 @@ impl WindowSamples {
             View::canvas(move |s, r| {
                 let key = mica_fluent::Key("bench.card", 0);
                 let mut version = 0u64;
-                for c in [s.pal.card_bg, s.pal.card_border] {
+                for c in [s.pal.surface_bg, s.pal.surface_border] {
                     for channel in [c.r, c.g, c.b, c.a] {
                         version = version.rotate_left(7) ^ u64::from(channel.to_bits());
                     }

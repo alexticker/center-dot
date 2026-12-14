@@ -32,7 +32,7 @@ impl Components {
             .child(self.tree(env).inset([0., 16., 0., 0.]))
             .into_element();
         View::overlay([
-            panels.at(rect_f(env.left, 64., env.card_width(), LIST_TOP - 64.)),
+            panels.at(rect_f(env.left, 64., env.content_width(), LIST_TOP - 64.)),
             self.items(env, scroll),
         ])
         .inset([0., 0., 0., 16.])
@@ -191,7 +191,7 @@ impl Components {
 
     fn tree(&self, env: &Env) -> View<'_> {
         let x = env.left;
-        let w = env.card_width();
+        let w = env.content_width();
         let count = if self.expanded { TITLES.len() } else { 1 };
         let rows = TITLES
             .iter()
@@ -256,7 +256,7 @@ impl Components {
 
     fn items(&self, env: &Env, scroll: f32) -> View<'_> {
         let x = env.left;
-        let w = env.card_width();
+        let w = env.content_width();
         let selected = self.selected;
         match self.collection {
             Collection::Grid => widget::virtual_grid(grid_view(x, w), scroll, move |index| {

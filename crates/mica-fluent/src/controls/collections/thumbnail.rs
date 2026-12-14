@@ -17,7 +17,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> ThumbnailControls<A, P> for Ui<'_
     fn list_item(&mut self, y: f32, item: ListItem<'_, A>) -> D2D_RECT_F {
         let right = self.right();
         let custom = item.actions.is_some();
-        let card = rect_f(self.left, y, self.card_width(), 64.);
+        let card = rect_f(self.left, y, self.content_width(), 64.);
         draw_fluent_card(self.rt, card, 0., false, self.pal);
         let tile = rect_f(self.left + 12., y + 8., 56., 48.);
         fill_rounded_rect(self.rt, tile, 5., rgb(0x202733));

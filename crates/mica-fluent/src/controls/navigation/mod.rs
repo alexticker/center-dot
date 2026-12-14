@@ -167,7 +167,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> NavigationControls<A, P> for Ui<'
                     let clip = rect_f(
                         ui.left - 4.,
                         clip_top,
-                        (ui.card_width() + 8.).max(0.),
+                        (ui.content_width() + 8.).max(0.),
                         bar.height,
                     );
                     ui.viewport(0., -scroll, clip, body);

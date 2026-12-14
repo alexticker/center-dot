@@ -248,7 +248,6 @@ impl Fixture {
                     height,
                     self.dpi as f32 / 96.,
                 )
-                .margins(Gallery::LEFT, 24.)
                 .show(scroll, Gallery::fixed, |env| {
                     use super::View;
                     if let Some(value) = self.corners {

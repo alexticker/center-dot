@@ -1,4 +1,5 @@
 //! Fixed-pitch compact rows and groups. Use SettingsCard for adaptive content.
+use super::SettingsControls;
 use crate::{ToggleLabels, Ui, draw::*, settings::ToggleCard};
 
 pub const ROW: f32 = 56.;
@@ -36,13 +37,13 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> RowsControls<A, P> for Ui<'_, A, 
         let height = group.bottom() - group.top;
         if !self
             .input
-            .needs_paint(rect_f(self.left, group.top, self.card_width(), height))
+            .needs_paint(rect_f(self.left, group.top, self.content_width(), height))
         {
             return;
         }
         draw_fluent_card(
             self.rt,
-            rect_f(self.left, group.top, self.card_width(), height),
+            rect_f(self.left, group.top, self.content_width(), height),
             0.,
             false,
             self.pal,
@@ -59,10 +60,10 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> RowsControls<A, P> for Ui<'_, A, 
                 rect_f(
                     self.left + inset,
                     y - 0.5,
-                    self.card_width() - inset - 16.,
+                    self.content_width() - inset - 16.,
                     1.,
                 ),
-                self.pal.card_border,
+                self.pal.surface_border,
             );
         }
     }
