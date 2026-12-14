@@ -21,3 +21,6 @@ pub use toggle::ToggleLabels;
 pub(crate) fn flag(value: bool) -> f32 {
     if value { 1. } else { 0. }
 }
+
+#[cfg(test)]
+mod tests;

@@ -67,6 +67,11 @@ pub struct D2dCanvas {
 }
 
 impl D2dCanvas {
+    #[cfg(test)]
+    pub(crate) fn test_dc(&self) -> HDC {
+        self.mem_dc
+    }
+
     fn create_target(factory: &ID2D1Factory) -> windows_core::Result<ID2D1DCRenderTarget> {
         unsafe {
             let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
