@@ -1,7 +1,7 @@
 //! Non-interactive thumbnails. Only the containing card is a UIA and hit target.
 use super::super::samples::Example;
-use super::{Color, Rect, View};
-use fluent_ui::{draw::*, feedback::Progress, rgb};
+use super::{Color, Rect};
+use fluent_ui::{Surface, draw::*, feedback::Progress, rgb};
 use std::sync::LazyLock;
 
 // Keep the color spectrum small enough to share one cached upload at any scale.
@@ -21,7 +21,7 @@ static SPECTRUM: LazyLock<Vec<u32>> = LazyLock::new(|| {
         .collect()
 });
 
-pub(super) fn paint(ui: &View<'_>, r: Rect, kind: Example, hover: f32, pressed: bool) {
+pub(super) fn paint(ui: Surface<'_>, r: Rect, kind: Example, hover: f32, pressed: bool) {
     use Example::*;
     let rt = ui.rt;
     let p = ui.pal;
@@ -293,14 +293,8 @@ pub(super) fn paint(ui: &View<'_>, r: Rect, kind: Example, hover: f32, pressed: 
             fill_rounded_rect(rt, b, 10., accent);
             ui.centered("3", b, 12., p.accent_text);
         }
-        ProgressBar => {
-            ui.surface()
-                .paint_progress_bar(center(142., 4.), Progress::Percent(68), false)
-        }
-        ProgressRing => {
-            ui.surface()
-                .paint_progress_ring(center(38., 38.), Progress::Percent(72), false)
-        }
+        ProgressBar => ui.paint_progress_bar(center(142., 4.), Progress::Percent(68), false),
+        ProgressRing => ui.paint_progress_ring(center(38., 38.), Progress::Percent(72), false),
         HyperlinkButton => ui.centered("Learn more", center(130., 30.), 14., accent),
         Chip => {
             fill_rounded_rect(rt, center(99., 30.), 15., paper);

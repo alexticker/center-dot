@@ -2,7 +2,13 @@
 //! side needs a full image. Its leftmost column supplies the title background.
 mod render;
 
-use fluent_ui::draw::{fill_rect, rect_f};
+use super::{Env, View};
+use fluent_ui::{
+    Surface,
+    draw::{fill_rect, rect_f},
+};
+use std::cell::RefCell;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT},
@@ -13,7 +19,7 @@ use windows::Win32::Graphics::{
 };
 
 #[derive(Default)]
-pub(super) struct Banner(Option<Plate>);
+pub(super) struct Banner(RefCell<Option<Plate>>);
 
 struct Plate {
     target: ID2D1DCRenderTarget,
@@ -54,16 +60,20 @@ impl Plate {
 }
 
 impl Banner {
-    pub(super) fn paint(&mut self, ui: &super::View<'_>, y: f32, height: f32) {
-        let x = ui.left - ui.padding;
-        let width = ui.width - x;
-        if width <= 0. || y >= ui.height || y + height <= 0. {
-            return;
-        }
-        let background = rect_f(x, y, width, height);
-        if !ui.input.needs_paint(background) {
-            return;
-        }
+    pub(super) fn view(&self, env: &Env, height: f32) -> View<'_> {
+        let x = env.left - env.padding;
+        let density = env.scale.clamp(1., 3.);
+        let reserved = if env.card_width() < 635. { 244. } else { 332. };
+        View::canvas(move |s, area| self.paint(s, area, density, reserved)).at(rect_f(
+            x,
+            0.,
+            env.width - x,
+            height,
+        ))
+    }
+    fn paint(&self, ui: Surface<'_>, background: Rect, density: f32, reserved: f32) {
+        let (x, y) = (background.left, background.top);
+        let (width, height) = (background.right - x, background.bottom - y);
         if ui.pal.high_contrast {
             fill_rect(ui.rt, background, ui.pal.window_bg);
             return;
@@ -73,27 +83,25 @@ impl Banner {
         // pane pinned open. The existing body viewport clips the right edge.
         // Rasterize at the displayed pixel size. A scaled bitmap can round
         // differently when a partial update changes the transform origin.
-        let density = ui.scale.clamp(1., 3.);
         let size = (
             (height * 520. / render::HEIGHT * density).round().max(1.) as u32,
             (height * density).round().max(1.) as u32,
         );
         let art_width = size.0 as f32 / density;
-        let reserved = if ui.card_width() < 635. { 244. } else { 332. };
         let visible = (width - reserved).clamp(0., art_width);
         let dark = ui.pal.is_dark;
-        if self
-            .0
+        let mut cached = self.0.borrow_mut();
+        if cached
             .as_ref()
             .is_none_or(|p| p.size != size || p.dark != dark || p.target != *ui.rt)
         {
-            self.0 = Plate::build(ui.rt, size, dark);
+            *cached = Plate::build(ui.rt, size, dark);
         }
-        let Some(plate) = &self.0 else {
+        let Some(plate) = &*cached else {
             fill_rect(ui.rt, background, ui.pal.window_bg);
             return;
         };
-        let seam = ((ui.width - visible) * density).round() / density;
+        let seam = ((background.right - visible) * density).round() / density;
         let sample = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
         unsafe {
             if seam > x {

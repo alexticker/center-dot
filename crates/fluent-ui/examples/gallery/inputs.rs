@@ -1,10 +1,10 @@
 //! Input examples and the profile-name prompt.
-use super::{Action, Gallery, View};
+use super::{Action, Env, Gallery, View};
 use fluent_ui::{
     SettingsCard,
     dialog::{Prompt, prompt_validated},
     draw::*,
-    layout::{Track, row},
+    layout::Track,
     number::{NumberBox, NumberEdit},
     window::Context,
 };
@@ -30,103 +30,129 @@ impl Default for Inputs {
 }
 
 impl Inputs {
-    pub(super) const HEIGHT: f32 = 572.;
+    const TOP: f32 = 64.;
 
-    pub(super) fn show(&self, ui: &mut View<'_>) {
+    pub(super) fn height(&self, width: f32) -> f32 {
+        Self::TOP + self.content().height_for(width) + 16.
+    }
+
+    pub(super) fn show(&self, env: &Env) -> View<'_> {
+        let content = self.content();
+        let width = env.card_width();
+        let height = content.height_for(width);
+        content.at(rect_f(env.left, Self::TOP, width, height))
+    }
+
+    fn content(&self) -> View<'_> {
         use Action::*;
-        let top = ui.setting(
-            64.,
-            SettingsCard::new("\u{E7C9}", "Buttons").description(&format!("{} clicks", self.count)),
-            250.,
-            |ui, r| {
-                let [a, b, c] = row(r, 6., [Track::flex(1.); 3]);
-                ui.button(a, "Add", Add, true);
-                ui.button(b, "Reset", Clear, false);
-                ui.disabled_action(c, "Disabled", Disabled);
-            },
+        let buttons = View::row(
+            6.,
+            [
+                (Track::flex(1.), View::button("Add", Add, true)),
+                (Track::flex(1.), View::button("Reset", Clear, false)),
+                (Track::flex(1.), View::disabled_action("Disabled", Disabled)),
+            ],
         );
-        let top = ui.setting(
-            top + 4.,
-            SettingsCard::new("\u{E77B}", "Text input").description(&self.profile),
-            96.,
-            |ui, r| {
-                ui.button(r, "Edit name", Rename, false);
-            },
+        let volume = View::overlay([
+            View::setting(
+                SettingsCard::new("\u{E767}", "Volume").compact(),
+                0.,
+                View::empty(),
+            ),
+            View::slider_number(
+                Slider,
+                (0, 100),
+                NumberBox {
+                    action: Number,
+                    name: "Volume",
+                    value: self.volume,
+                    bounds: (0, 100),
+                    unit: "%",
+                    edit: self.edit.as_ref(),
+                },
+            ),
+        ])
+        .sized(0., fluent_ui::ROW);
+        let language = View::combo_box(
+            "Text sample",
+            Language,
+            [
+                ("Multilingual", Sample(0)),
+                ("English", Sample(1)),
+                ("简体中文", Sample(2)),
+                ("日本語", Sample(3)),
+            ],
+            Sample(self.sample),
         );
-        ui.row(top + 8., "\u{E767}", "Volume");
-        ui.slider_number(
-            top + 8.,
-            Slider,
-            (0, 100),
-            NumberBox {
-                action: Number,
-                name: "Volume",
-                value: self.volume,
-                bounds: (0, 100),
-                unit: "%",
-                edit: self.edit.as_ref(),
-            },
-        );
-        let top = ui.setting(
-            top + 68.,
-            SettingsCard::new("\u{E8C1}", "Text sample").compact(),
-            158.,
-            |ui, r| {
-                ui.combo_box(
-                    r,
-                    "Text sample",
-                    Language,
-                    &[
-                        ("Multilingual", Sample(0)),
-                        ("English", Sample(1)),
-                        ("简体中文", Sample(2)),
-                        ("日本語", Sample(3)),
-                    ],
-                    Sample(self.sample),
-                );
-            },
-        );
-        ui.section_title(top + 12., "Typography");
-        let y = top + 50.;
-        draw_fluent_card(
-            ui.rt,
-            rect_f(ui.left, y, ui.card_width(), 178.),
-            0.,
-            false,
-            ui.pal,
-        );
-        for (label, size, weight, dy) in [
-            ("Title", 28., WEIGHT_SEMIBOLD, 10.),
-            ("Subtitle", 20., WEIGHT_SEMIBOLD, 54.),
-            ("Body", 14., WEIGHT_NORMAL, 94.),
-            ("Caption", 12., WEIGHT_NORMAL, 130.),
-        ] {
-            draw_text(
-                ui.rt,
-                ui.dw,
-                label,
-                rect_f(ui.left + 18., y + dy, 130., 36.),
-                size,
-                weight,
-                ui.pal.text_primary,
-                ALIGN_LEFT,
-            );
-            draw_text(
-                ui.rt,
-                ui.dw,
+        View::stack(
+            4.,
+            [
+                View::described_setting(
+                    "\u{E7C9}",
+                    "Buttons",
+                    format!("{} clicks", self.count),
+                    250.,
+                    buttons,
+                ),
+                View::setting(
+                    SettingsCard::new("\u{E77B}", "Text input").description(&self.profile),
+                    96.,
+                    View::button("Edit name", Rename, false),
+                ),
+                volume.inset([0., 4., 0., 0.]),
+                View::setting(
+                    SettingsCard::new("\u{E8C1}", "Text sample").compact(),
+                    158.,
+                    language,
+                ),
+                View::section_title("Typography").inset([0., 8., 0., 0.]),
+                self.typography(),
+            ],
+        )
+    }
+
+    fn typography(&self) -> View<'_> {
+        let sample = [
+            "Fluent UI  ·  系统设置",
+            "System settings",
+            "系统设置",
+            "システム設定",
+        ][self.sample];
+        let rows = [
+            ("Title", 28., WEIGHT_SEMIBOLD),
+            ("Subtitle", 20., WEIGHT_SEMIBOLD),
+            ("Body", 14., WEIGHT_NORMAL),
+            ("Caption", 12., WEIGHT_NORMAL),
+        ]
+        .map(|(name, size, weight)| {
+            let text = |label: &'static str| {
+                View::canvas(move |s, r| {
+                    draw_text(
+                        s.rt,
+                        s.dw,
+                        label,
+                        r,
+                        size,
+                        weight,
+                        s.pal.text_primary,
+                        ALIGN_LEFT,
+                    );
+                })
+                .sized(0., 36.)
+            };
+            View::row(
+                6.,
                 [
-                    "Fluent UI  ·  系统设置",
-                    "System settings",
-                    "系统设置",
-                    "システム設定",
-                ][self.sample],
-                rect_f(ui.left + 154., y + dy, ui.card_width() - 165., 36.),
-                size,
-                weight,
-                ui.pal.text_primary,
-                ALIGN_LEFT,
-            );
-        }
+                    (Track::fixed(130.), text(name)),
+                    (Track::flex(1.), text(sample)),
+                ],
+            )
+        });
+        View::overlay([
+            View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal)),
+            View::stack(4., rows).inset([18., 11., 11., 11.]),
+        ])
+        .sized(0., 178.)
     }
 
     pub(super) fn begin_edit(&mut self) {

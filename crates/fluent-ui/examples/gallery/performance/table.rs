@@ -122,53 +122,58 @@ fn measurement_label(title: &str, values: &[String; 3], delta: Option<&str>) -> 
     label
 }
 
-pub(super) fn show(ui: &mut View<'_>, rows: &[Measurement], active: bool) {
-    let pal = ui.pal;
-    let x = ui.left;
-    let width = ui.card_width();
+pub(super) fn show(env: &crate::Env, rows: &[Measurement], active: bool) -> View<'static> {
+    let pal = env.pal;
+    let x = env.left;
+    let width = env.card_width();
     let preview = !active && rows.is_empty();
     let longest = rows.iter().map(|m| m.median_ms).fold(0., f64::max);
-    draw_fluent_card(ui.rt, rect_f(x, TOP, width, TABLE_HEIGHT), 0., false, pal);
-    let [title, median, p95, area, relative] = columns(rect_f(x, TOP, width, HEADER));
-    let header = |text, r, align| {
-        draw_text(
-            ui.rt,
-            ui.dw,
-            text,
-            r,
-            12.,
-            WEIGHT_SEMIBOLD,
-            pal.text_secondary,
-            align,
-        );
-    };
-    header("Scenario", title, ALIGN_LEFT);
-    if preview {
-        header(
-            "What runs",
-            Rect {
-                right: relative.right,
-                ..median
-            },
-            ALIGN_LEFT,
-        );
-    } else {
-        header("Median (ms)", median, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        header("P95 (ms)", p95, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        header("Repainted", area, DWRITE_TEXT_ALIGNMENT_TRAILING);
-        header("Time vs. full", relative, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    }
+    let mut table = vec![
+        View::canvas(move |s, _| {
+            draw_fluent_card(s.rt, rect_f(x, TOP, width, TABLE_HEIGHT), 0., false, s.pal);
+            let [title, median, p95, area, relative] = columns(rect_f(x, TOP, width, HEADER));
+            let header = |text, r, align| {
+                draw_text(
+                    s.rt,
+                    s.dw,
+                    text,
+                    r,
+                    12.,
+                    WEIGHT_SEMIBOLD,
+                    pal.text_secondary,
+                    align,
+                );
+            };
+            header("Scenario", title, ALIGN_LEFT);
+            if preview {
+                header(
+                    "What runs",
+                    Rect {
+                        right: relative.right,
+                        ..median
+                    },
+                    ALIGN_LEFT,
+                );
+            } else {
+                header("Median (ms)", median, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                header("P95 (ms)", p95, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                header("Repainted", area, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                header("Time vs. full", relative, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            }
+        })
+        .at(rect_f(x, TOP, width, TABLE_HEIGHT)),
+    ];
     for (index, case) in CASES.into_iter().enumerate() {
         let y = TOP + HEADER + index as f32 * ROW;
         let r = rect_f(x, y, width, ROW);
         let [title, median, p95, area, relative] = columns(r);
-        let detail = Rect {
-            right: relative.right,
-            ..median
-        };
-        fill_rect(ui.rt, rect_f(x + 16., y, width - 32., 1.), pal.card_border);
+        table.push(
+            View::canvas(move |s, _| {
+                fill_rect(s.rt, rect_f(x + 16., y, width - 32., 1.), pal.card_border)
+            })
+            .at(r),
+        );
         let Some(result) = rows.get(index) else {
-            ui.label(case.title(), title, 14., pal.text_primary);
             let note = if preview {
                 description(case)
             } else if active && index == rows.len() {
@@ -178,61 +183,80 @@ pub(super) fn show(ui: &mut View<'_>, rows: &[Measurement], active: bool) {
             } else {
                 "No result"
             };
-            ui.label(note, detail, 13., pal.text_secondary);
-            ui.input.passive(r, Action::BenchRow(index), || {
-                (
+            table.push(
+                View::overlay([
+                    View::caption(case.title(), 14., pal.text_primary).at(title),
+                    View::caption(note, 13., pal.text_secondary).at(Rect {
+                        right: relative.right,
+                        ..median
+                    }),
+                ])
+                .passive(
+                    Action::BenchRow(index),
                     format!("{}, {note}, no measurement", case.title()),
                     Kind::Label,
                 )
-            });
+                .at(r),
+            );
             continue;
         };
         let (number, track) = median_slots(median);
-        let aligned = |cell: Rect| Rect {
-            bottom: number.bottom,
-            ..cell
-        };
-        ui.label(case.title(), aligned(title), 14., pal.text_primary);
         let delta = change(rows, index);
-        if let Some(bar) = bar_bounds(track, result.median_ms, longest) {
-            let color = if pal.high_contrast {
-                pal.text_primary
-            } else if baseline(index).is_some() {
-                pal.accent
-            } else {
-                pal.text_secondary
-            };
-            fill_rounded_rect(ui.rt, track, 3., pal.control_recessed);
-            fill_rounded_rect(ui.rt, bar, 3., color);
-        }
         let values = [
             format!("{:.3}", result.median_ms),
             format!("{:.3}", result.p95_ms),
             format!("{:.2}%", result.area_pct),
         ];
-        for (cell, text) in [
-            (number, values[0].as_str()),
-            (p95, values[1].as_str()),
-            (area, values[2].as_str()),
-            (relative, delta.as_deref().unwrap_or("—")),
-        ] {
-            draw_text(
-                ui.rt,
-                ui.dw,
-                text,
-                aligned(cell),
-                14.,
-                WEIGHT_NORMAL,
-                pal.text_primary,
-                DWRITE_TEXT_ALIGNMENT_TRAILING,
-            );
-        }
-        ui.input.passive(r, Action::BenchRow(index), || {
-            (
-                measurement_label(case.title(), &values, delta.as_deref()),
-                Kind::Label,
-            )
-        });
+        let label = measurement_label(case.title(), &values, delta.as_deref());
+        let ms = result.median_ms;
+        table.push(
+            View::canvas(move |s, _| {
+                let aligned = |cell: Rect| Rect {
+                    bottom: number.bottom,
+                    ..cell
+                };
+                draw_text(
+                    s.rt,
+                    s.dw,
+                    case.title(),
+                    aligned(title),
+                    14.,
+                    WEIGHT_NORMAL,
+                    pal.text_primary,
+                    ALIGN_LEFT,
+                );
+                if let Some(bar) = bar_bounds(track, ms, longest) {
+                    let color = if pal.high_contrast {
+                        pal.text_primary
+                    } else if baseline(index).is_some() {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    };
+                    fill_rounded_rect(s.rt, track, 3., pal.control_recessed);
+                    fill_rounded_rect(s.rt, bar, 3., color);
+                }
+                for (cell, text) in [
+                    (number, values[0].as_str()),
+                    (p95, values[1].as_str()),
+                    (area, values[2].as_str()),
+                    (relative, delta.as_deref().unwrap_or("—")),
+                ] {
+                    draw_text(
+                        s.rt,
+                        s.dw,
+                        text,
+                        aligned(cell),
+                        14.,
+                        WEIGHT_NORMAL,
+                        pal.text_primary,
+                        DWRITE_TEXT_ALIGNMENT_TRAILING,
+                    );
+                }
+            })
+            .passive(Action::BenchRow(index), label, Kind::Label)
+            .at(r),
+        );
     }
     let lines = [
         if preview {
@@ -243,16 +267,17 @@ pub(super) fn show(ui: &mut View<'_>, rows: &[Measurement], active: bool) {
         "Negative values mean a lower median time than the matching full redraw.",
         "Offscreen Direct2D timing excludes desktop composition and UI Automation.",
     ];
-    for (i, text) in lines.iter().enumerate() {
-        ui.label(
-            text,
-            rect_f(x, TOP + TABLE_HEIGHT + 8. + i as f32 * 20., width, 20.),
-            12.,
-            pal.text_secondary,
-        );
-    }
-}
 
+    table.extend(lines.into_iter().enumerate().map(|(i, text)| {
+        View::caption(text, 12., pal.text_secondary).at(rect_f(
+            x,
+            TOP + TABLE_HEIGHT + 8. + i as f32 * 20.,
+            width,
+            20.,
+        ))
+    }));
+    View::overlay(table)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,7 +1,7 @@
 //! The UI and the opt-in benchmark use exactly the same Gallery paint path.
 //! Keep all native drawing resources on the measuring thread.
 use super::super::{
-    Action, Gallery, Page, View,
+    Action, Gallery, Page,
     samples::{Command, SAMPLES},
     shell,
 };
@@ -224,19 +224,19 @@ impl Fixture {
             dirty,
             |rt, dw, _, width, height| {
                 self.input.begin_offscreen(false, self.dpi, dirty);
-                let mut ui = View {
-                    rt,
-                    dw,
+                fluent_ui::Frame::new(
+                    fluent_ui::Surface {
+                        rt,
+                        dw,
+                        pal: &self.palette,
+                    },
+                    &mut self.input,
                     width,
                     height,
-                    scale: self.dpi as f32 / 96.,
-                    pal: &self.palette,
-                    input: &mut self.input,
-                    left: Gallery::LEFT,
-                    padding: 24.,
-                };
-                self.gallery.paint(&mut ui, bar, scroll.min(bar.limit));
-                ui.finish(Gallery::fixed);
+                    self.dpi as f32 / 96.,
+                )
+                .margins(Gallery::LEFT, 24.)
+                .show(bar, scroll, Gallery::fixed, |env| self.gallery.view(env));
             },
         );
         if !presented || !unsafe { GdiFlush() }.as_bool() {

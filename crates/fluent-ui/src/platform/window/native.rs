@@ -176,7 +176,6 @@ pub fn run<T: Application>(app: T) -> Result<()> {
             system_motion: motion::enabled(),
             locale: "en-US".into(),
             modal: None,
-            bounded: false,
         };
         let host = Host {
             app,

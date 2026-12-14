@@ -131,11 +131,10 @@ impl Performance {
         "Ready   ·   Run the tests to compare full and local updates".into()
     }
 
-    pub(super) fn show(&self, ui: &mut View<'_>) {
-        let pal = ui.pal;
-        let x = ui.left;
-        let width = ui.card_width();
-        let right = ui.right();
+    pub(super) fn show(&self, env: &crate::Env) -> View<'_> {
+        let pal = env.pal;
+        let x = env.left;
+        let w = env.card_width();
         let active = self.job.is_some();
         let rows = &self.reports[self.selected].rows;
         let profile = if cfg!(debug_assertions) {
@@ -147,59 +146,50 @@ impl Performance {
             "{} × {} DIP   ·   {} frames per case   ·   {} build",
             DIPS.0, DIPS.1, SAMPLES_PER_CASE, profile
         );
-        ui.label(
-            &caption,
-            rect_f(x, 58., width, 24.),
-            14.,
-            pal.text_secondary,
-        );
-        let config = rect_f(x, 96., width, 64.);
-        draw_fluent_card(ui.rt, config, 0., false, pal);
-        ui.label(
-            "Scale",
-            rect_f(x + 16., 112., 60., 32.),
-            14.,
-            pal.text_primary,
-        );
-        let segments = rect_f(x + 80., 112., (width - 242.).clamp(195., 246.), 32.);
-        if active {
-            ui.label(
-                &format!("{}%", SCALES[self.selected]),
-                segments,
+        let scale = if active {
+            View::caption(
+                format!("{}%", SCALES[self.selected]),
                 14.,
                 pal.text_secondary,
-            );
+            )
         } else {
-            ui.segments(
-                segments,
-                &[
+            View::segments(
+                [
                     ("100%", Action::BenchScale(0)),
                     ("150%", Action::BenchScale(1)),
                     ("225%", Action::BenchScale(2)),
                 ],
                 Action::BenchScale(self.selected),
-            );
-        }
-        ui.button(
-            rect_f(right - 142., 112., 126., 32.),
-            if active { "Cancel" } else { "Run tests" },
-            Action::Benchmark,
-            !active,
-        );
+            )
+        };
         let status = self.status();
-        let status_area = rect_f(x, 169., width, 30.);
-        ui.label(&status, status_area, 14., pal.text_secondary);
-        ui.input
-            .passive(status_area, Action::BenchStatus, || (status, Kind::Label));
-        if active {
-            ui.progress_bar(
-                rect_f(x, 201., width, 4.),
-                "Tests completed",
-                Action::BenchProgress,
-                Progress::Percent((rows.len() * 100 / CASES.len()) as u8),
-            );
-        }
-        table::show(ui, rows, active);
+        View::overlay([
+            View::caption(caption, 14., pal.text_secondary).at(rect_f(x, 58., w, 24.)),
+            View::canvas(|s, r| draw_fluent_card(s.rt, r, 0., false, s.pal))
+                .at(rect_f(x, 96., w, 64.)),
+            View::caption("Scale", 14., pal.text_primary).at(rect_f(x + 16., 112., 60., 32.)),
+            scale.at(rect_f(x + 80., 112., (w - 242.).clamp(195., 246.), 32.)),
+            View::button(
+                if active { "Cancel" } else { "Run tests" },
+                Action::Benchmark,
+                !active,
+            )
+            .at(rect_f(env.right() - 142., 112., 126., 32.)),
+            View::caption(status.clone(), 14., pal.text_secondary)
+                .passive(Action::BenchStatus, status, Kind::Label)
+                .at(rect_f(x, 169., w, 30.)),
+            if active {
+                View::progress_bar(
+                    "Tests completed",
+                    Action::BenchProgress,
+                    Progress::Percent((rows.len() * 100 / CASES.len()) as u8),
+                )
+                .at(rect_f(x, 201., w, 4.))
+            } else {
+                View::empty()
+            },
+            table::show(env, rows, active),
+        ])
     }
 }
 

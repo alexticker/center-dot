@@ -104,8 +104,16 @@ pub trait Application: Sized + 'static {
         input.text_caret().is_some()
     }
 
-    fn content_height(&self, width: f32) -> f32;
-    fn paint(&mut self, ui: &mut Ui<'_, Self::Action, Self::Page>, bar: ScrollBar, offset: f32);
+    /// Extent of the scrollable content in DIPs. Non-scrolling windows need no override.
+    fn content_height(&self, _width: f32) -> f32 {
+        0.
+    }
+    /// Declare the whole window. The returned tree may borrow the model
+    /// until the framework has finished layout and presentation.
+    fn view(
+        &mut self,
+        env: crate::ViewContext<Self::Action>,
+    ) -> crate::Element<'_, Self::Action, Self::Page>;
     /// Return true to consume keyboard input before default navigation.
     fn event(&mut self, ctx: &mut Context<Self>, event: Event<Self::Action>) -> bool;
 }
@@ -124,17 +132,17 @@ pub struct Context<T: Application> {
     system_motion: bool,
     hwnd: HWND,
     modal: Option<Modal<T>>,
-    bounded: bool,
 }
 impl<T: Application> Context<T> {
-    /// Opt out of the default full repaint for this event only. Use when
-    /// all changes are tracked by retained bindings or Input::invalidate.
-    pub fn repaint_from_bindings(&mut self) {
-        self.bounded = true;
+    /// Force a full frame if an event changes ordinary data outside the
+    /// regions already covered by its signal writes.
+    pub fn refresh(&self) {
+        self.input.reactive().wake(crate::damage::Damage::Full);
     }
 
     pub fn set_theme(&mut self, dark: Option<bool>) {
         self.dark = dark;
+        self.refresh();
         self.palette =
             theme::current_palette(dark.unwrap_or_else(|| !theme::system_apps_light_theme()));
         self.backdrop = apply_win11_backdrop(self.hwnd, self.palette.is_dark, false);
@@ -199,12 +207,18 @@ impl<T: Application> Host<T> {
             return true;
         }
         let rt = self.ctx.input.reactive().clone();
-        self.ctx.bounded = false;
-        let handled = rt.batch(|| self.app.event(&mut self.ctx, e));
-        if !self.ctx.bounded {
-            repaint(self.ctx.hwnd);
-        }
-        handled
+        let fallback = !matches!(e, Event::Key { .. });
+        let old = (self.ctx.scroll, self.ctx.input.focus, self.ctx.animate);
+        rt.window_event(
+            || {
+                let handled = self.app.event(&mut self.ctx, e);
+                if old != (self.ctx.scroll, self.ctx.input.focus, self.ctx.animate) {
+                    self.ctx.refresh();
+                }
+                handled
+            },
+            fallback,
+        )
     }
     fn bar(&self) -> ScrollBar {
         let top = self.app.page_top().clamp(0., self.ctx.height);
@@ -256,8 +270,8 @@ impl<T: Application> Host<T> {
                     left: T::LEFT,
                     padding: 24.,
                 };
-                self.app.paint(&mut ui, bar, offset);
-                ui.finish(T::fixed);
+                let root = self.app.view(ui.context(bar, offset));
+                ui.present(root, T::fixed);
                 if ui.input.top_layer().is_some() || unsafe { GetFocus() } != h {
                     self.tip.reset();
                 } else {
@@ -328,6 +342,7 @@ impl<T: Application> Host<T> {
             Navigation::Focus(action) => self.focus(action),
             Navigation::Activate(a) => {
                 self.dispatch(Event::Activate(a));
+                return true;
             }
             Navigation::Select(a) => {
                 self.dispatch(Event::Activate(a));
@@ -335,6 +350,7 @@ impl<T: Application> Host<T> {
             }
             Navigation::Set(a, v) => {
                 self.dispatch(Event::Set(a, v));
+                return true;
             }
             Navigation::Page(dir) => self.ctx.scroll += dir as f32 * self.bar().page_step(),
             Navigation::Start => self.ctx.scroll = 0.,

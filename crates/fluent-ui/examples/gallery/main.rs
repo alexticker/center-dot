@@ -19,7 +19,6 @@ use picker::Picker;
 use settings::Settings;
 
 use fluent_ui::{
-    ScrollBar, Ui,
     draw::{fill_rounded_rect, rect_f},
     picker::Channel,
     search::SearchBox,
@@ -82,7 +81,8 @@ enum Action {
     // Debug output is the public UI Automation ID for this example.
     Extra(components::Command),
 }
-type View<'a> = Ui<'a, Action, Page>;
+type View<'a> = fluent_ui::Element<'a, Action, Page>;
+type Env = fluent_ui::ViewContext<Action>;
 
 #[derive(Default)]
 struct Gallery {
@@ -138,11 +138,9 @@ impl Gallery {
                 self.search.set_text("");
                 self.filter(c);
             }
-            Action::Demo(command) => {
-                if self.demo.bound_command(command) {
-                    c.repaint_from_bindings();
-                }
+            Action::Demo(_) => {
                 self.demo.event(Event::Activate(action));
+                self.demo.apply_focus(c);
             }
             Action::GoPicker => self.activate(c, Action::Page(Page::Picker)),
             Action::Extra(command) => self.components.handle(command),
@@ -264,48 +262,57 @@ impl Application for Gallery {
         match self.page {
             Page::Home | Page::Results | Page::Group(_) | Page::All => self.directory_height(area),
             Page::Details(index) => self.demo.height(index, area),
-            Page::Basics => Inputs::HEIGHT,
+            Page::Basics => self.inputs.height(area),
             Page::Picker => Picker::HEIGHT,
             Page::More => self.components.height(area),
             Page::Performance => performance::Performance::HEIGHT,
-            Page::Settings => self.settings.height(),
+            Page::Settings => self.settings.height(area),
         }
     }
 
-    fn paint(&mut self, ui: &mut View<'_>, bar: ScrollBar, scroll: f32) {
+    fn view(&mut self, mut env: Env) -> View<'_> {
         self.performance.poll();
-        let layout = self.layout(ui.width);
-        ui.padding = layout.pad;
-        ui.left = layout.pane + layout.pad;
-        let animation = ui.input.motion.begin(self.page, Self::fixed);
-        self.chrome(ui, layout);
-        let bg = pages::background(ui);
-        fill_rounded_rect(
-            ui.rt,
-            rect_f(
-                layout.pane,
-                shell::TOP,
-                ui.width - layout.pane + 10.,
-                ui.height - shell::TOP + 10.,
-            ),
-            8.,
-            bg,
+        let layout = self.layout(env.width);
+        env.padding = layout.pad;
+        env.left = layout.pane + layout.pad;
+        let top = shell::chrome(
+            &env,
+            layout,
+            self.page,
+            &self.search,
+            !self.history.is_empty(),
         );
-        ui.scroll_body(bar, scroll, animation, |ui| match self.page {
-            Page::Home | Page::All | Page::Results | Page::Group(_) => self.directory(ui),
+        let bg = pages::background(&env);
+        let panel = rect_f(
+            layout.pane,
+            shell::TOP,
+            env.width - layout.pane + 10.,
+            env.height - shell::TOP + 10.,
+        );
+        let chrome = View::overlay([
+            top,
+            View::canvas(move |s, r| fill_rounded_rect(s.rt, r, 8., bg)).at(panel),
+        ]);
+        let (left, pad, bar, offset) = (env.left, env.padding, env.bar, env.scroll);
+        env.height -= shell::TOP;
+        let body = match self.page {
+            Page::Home | Page::All | Page::Results | Page::Group(_) => self.directory(&env),
             p => {
-                self.heading(ui);
-                match p {
-                    Page::Details(index) => self.demo.show(ui, index),
-                    Page::Basics => self.inputs.show(ui),
-                    Page::More => self.components.show(ui, scroll),
-                    Page::Picker => self.picker.show(ui),
-                    Page::Performance => self.performance.show(ui),
-                    Page::Settings => self.settings.show(ui),
+                let heading = self.heading(&env);
+                let content = match p {
+                    Page::Details(index) => self.demo.show(&env, index),
+                    Page::Basics => self.inputs.show(&env),
+                    Page::More => self.components.show(&env, offset),
+                    Page::Picker => self.picker.show(&env),
+                    Page::Performance => self.performance.show(&env),
+                    Page::Settings => self.settings.show(&env),
                     _ => unreachable!(),
-                }
+                };
+                View::overlay([heading, content])
             }
-        });
+        };
+        body.scrolling(self.page, Self::fixed, bar, offset, chrome)
+            .margins(left, pad)
     }
     fn event(&mut self, c: &mut Context<Self>, e: Event<Action>) -> bool {
         if matches!(e, Event::Back) {
@@ -319,7 +326,9 @@ impl Application for Gallery {
             return true;
         }
         if matches!(self.page, Page::Details(_)) && !matches!(e, Event::Activate(_)) {
-            return self.demo.event(e);
+            let used = self.demo.event(e);
+            self.demo.apply_focus(c);
+            return used;
         }
         match e {
             Event::Activate(a) => self.activate(c, a),

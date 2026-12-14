@@ -2,7 +2,7 @@
 use super::{
     Action::Demo as Act,
     Command::{self, *},
-    Demo, Example, Kind, PERCENT, TOP, View,
+    Demo, Env, Example, Kind, PERCENT, TOP, View,
 };
 use fluent_ui::{
     CommandItem as Item, SettingsCard, ToggleLabels,
@@ -23,21 +23,16 @@ const LABELS: ToggleLabels<'static> = ToggleLabels {
 };
 const FOLDERS: [&str; 3] = ["Documents", "Music", "Pictures"];
 
-fn result(ui: &mut View<'_>, y: f32, height: f32, title: &str, value: &str) {
-    let x = ui.right() - 165.;
-    fill_rect(ui.rt, rect_f(x, y, 1., height), ui.pal.card_border);
-    let top = y + (height - 44.) * 0.5;
-    ui.label(
-        title,
-        rect_f(x + 20., top, 138., 18.),
-        12.,
-        ui.pal.text_secondary,
-    );
-    let area = rect_f(x + 20., top + 20., 138., 24.);
-    ui.label(value, area, 14., ui.pal.text_primary);
-    ui.input.passive(area, Act(Result), || {
-        (format!("{title}: {value}"), Kind::Label)
-    });
+fn result<'a>(env: &Env, height: f32, title: &'static str, value: &str) -> View<'a> {
+    let x = env.right() - 165.;
+    let top = TOP + (height - 44.) * 0.5;
+    View::overlay([
+        View::canvas(|s, r| fill_rect(s.rt, r, s.pal.card_border)).at(rect_f(x, TOP, 1., height)),
+        View::caption(title, 12., env.pal.text_secondary).at(rect_f(x + 20., top, 138., 18.)),
+        View::caption(value.to_owned(), 14., env.pal.text_primary)
+            .passive(Act(Result), format!("{title}: {value}"), Kind::Label)
+            .at(rect_f(x + 20., top + 20., 138., 24.)),
+    ])
 }
 
 fn buttons(clicks: Signal<u32>) -> V<super::Action> {
@@ -117,35 +112,36 @@ fn with_summary(
 }
 
 impl Demo {
-    pub(super) fn preview(&mut self, ui: &mut View<'_>, kind: Example) {
+    pub(super) fn preview(&mut self, env: &Env, kind: Example) -> View<'_> {
         use Example::*;
-        let x = ui.left + 24.;
-        let w = ui.card_width() - 48.;
-        let area = rect_f(x, TOP + 32., w, 32.);
-        let mini = |width| rect_f(x, area.top, width, 32.);
+        let x = env.left + 24.;
+        let w = env.card_width() - 48.;
+        let mini = |width| rect_f(x, TOP + 32., width, 32.);
+        let text = env.pal.text_primary;
+        let selected = Act(Choice(self.selected));
         match kind {
-            ToggleButton => {
-                ui.command_toggle(
-                    rect_f(x, TOP + 24., 120., 32.),
-                    Item::new("Pin", Act(Toggle))
-                        .icon("\u{E718}")
-                        .enabled(!self.dismissed),
-                    self.checked,
-                );
-                ui.checkbox(
-                    rect_f(x, TOP + 68., 188., 32.),
-                    "Disable button",
-                    Act(Dismiss),
-                    self.dismissed,
-                );
+            ToggleButton => View::overlay([
+                View::stack(
+                    12.,
+                    [
+                        View::command_toggle(
+                            Item::new("Pin", Act(Toggle))
+                                .icon("\u{E718}")
+                                .enabled(!self.dismissed),
+                            self.checked,
+                        )
+                        .inset([0., 0., 68., 0.]),
+                        View::checkbox("Disable button", Act(Dismiss), self.dismissed),
+                    ],
+                )
+                .at(rect_f(x, TOP + 24., 188., 76.)),
                 result(
-                    ui,
-                    TOP,
+                    env,
                     128.,
                     "Status",
                     if self.checked { "Pinned" } else { "Unpinned" },
-                );
-            }
+                ),
+            ]),
             DropDownButton => {
                 let items = [
                     Item::new("Name", Act(Choice(0))),
@@ -153,12 +149,11 @@ impl Demo {
                     Item::new("Size", Act(Choice(2))),
                     Item::new("Relevance", Act(Choice(3))).enabled(false),
                 ];
-                ui.drop_down_button(
-                    mini(144.),
-                    Item::new("Sort by", Act(Menu)).icon("\u{E8CB}"),
-                    &items,
-                );
-                result(ui, TOP, 96., "Sort by", items[self.selected].label);
+                View::overlay([
+                    View::drop_down_button(Item::new("Sort by", Act(Menu)).icon("\u{E8CB}"), items)
+                        .at(mini(144.)),
+                    result(env, 96., "Sort by", items[self.selected].label),
+                ])
             }
             SplitButton => {
                 let choices = [
@@ -167,24 +162,37 @@ impl Demo {
                     Item::new("Warning", Act(Choice(2))),
                 ];
                 let label = ["Apply accent", "Apply success", "Apply warning"][self.selected];
-                ui.split_button(
-                    mini(176.),
-                    Item::new(label, Act(Add)).icon("\u{E790}"),
-                    Item::new("Choose color", Act(Menu)),
-                    &choices,
-                );
                 let name = self.applied.map_or("None", |i| choices[i].label);
-                result(ui, TOP, 96., "Applied color", name);
+                let mut children = vec![
+                    View::split_button(
+                        Item::new(label, Act(Add)).icon("\u{E790}"),
+                        Item::new("Choose color", Act(Menu)),
+                        choices,
+                    )
+                    .at(mini(176.)),
+                    result(env, 96., "Applied color", name),
+                ];
                 if let Some(i) = self.applied {
-                    draw_fluent_icon(
-                        ui.rt,
-                        ui.dw,
-                        "\u{EA3B}",
-                        rect_f(ui.right() - 44., TOP + 46., 24., 24.),
-                        16.,
-                        [ui.pal.accent, ui.pal.success, ui.pal.caution][i],
+                    children.push(
+                        View::canvas(move |s, r| {
+                            draw_fluent_icon(
+                                s.rt,
+                                s.dw,
+                                "\u{EA3B}",
+                                r,
+                                16.,
+                                [s.pal.accent, s.pal.success, s.pal.caution][i],
+                            )
+                        })
+                        .at(rect_f(
+                            env.right() - 44.,
+                            TOP + 46.,
+                            24.,
+                            24.,
+                        )),
                     );
                 }
+                View::overlay(children)
             }
             CommandBar => {
                 let commands = [
@@ -195,139 +203,141 @@ impl Demo {
                     Item::new("Share", Act(Choice(4))).icon("\u{E72D}"),
                     Item::new("Details", Act(Choice(5))).icon("\u{E946}"),
                 ];
-                let r = rect_f(x, TOP + 28., (ui.right() - x - 189.).clamp(0., 316.), 56.);
-                ui.command_bar(
-                    r,
-                    "File",
-                    &commands[..4],
-                    Item::new("More commands", Act(Menu)),
-                    &commands[4..],
-                );
+                let r = rect_f(x, TOP + 28., (env.right() - x - 189.).clamp(0., 316.), 56.);
                 let label = self
                     .applied
                     .and_then(|i| commands.get(i))
                     .map_or("None", |item| item.label);
-                result(ui, TOP, 112., "Last command", label);
+                let [new, open, save, print, share, details] = commands;
+                View::overlay([
+                    View::command_bar(
+                        "File",
+                        [new, open, save, print],
+                        Item::new("More commands", Act(Menu)),
+                        [share, details],
+                    )
+                    .at(r),
+                    result(env, 112., "Last command", label),
+                ])
             }
             Button => {
-                let clicks = self
-                    .clicks
-                    .get_or_insert_with(|| ui.input.reactive().signal(0));
-                let body = rect_f(x, TOP, ui.right() - x, 96.);
-                ui.mount("button-example", body, || buttons(clicks.clone()));
+                let clicks = self.clicks.get_or_insert_with(|| env.runtime.signal(0));
+                View::bound("button-example", move || buttons(clicks.clone())).at(rect_f(
+                    x,
+                    TOP,
+                    env.right() - x,
+                    96.,
+                ))
             }
             CheckBox => {
                 let selection = self
                     .check_selection
-                    .get_or_insert_with(|| ui.input.reactive().signal(self.parts));
-                let body = rect_f(x, TOP, ui.right() - x, 144.);
-                ui.mount("checkbox-example", body, || checkboxes(selection.clone()));
+                    .get_or_insert_with(|| env.runtime.signal(self.parts));
+                View::bound("checkbox-example", move || checkboxes(selection.clone())).at(rect_f(
+                    x,
+                    TOP,
+                    env.right() - x,
+                    144.,
+                ))
             }
             RadioButtons => {
                 let labels = ["Email", "Text message", "Push"];
-                for (i, title) in labels.iter().enumerate() {
-                    ui.radio(
-                        rect_f(x, TOP + 24. + 32. * i as f32, 196., 32.),
-                        title,
-                        Act(Choice(i)),
-                        self.selected == i,
-                    );
-                }
-                result(ui, TOP, 144., "Delivery", labels[self.selected]);
+                View::overlay([
+                    View::stack(
+                        0.,
+                        labels.into_iter().enumerate().map(|(i, title)| {
+                            View::radio(title, Act(Choice(i)), self.selected == i)
+                        }),
+                    )
+                    .at(rect_f(x, TOP + 24., 196., 96.)),
+                    result(env, 144., "Delivery", labels[self.selected]),
+                ])
             }
-            ToggleSwitch => {
-                ui.label("Notifications", mini(114.), 14., ui.pal.text_primary);
-                ui.toggle(
-                    (x + 212., TOP + 48.),
-                    Act(Toggle),
-                    ("Notifications", self.checked),
-                    LABELS,
-                );
+            ToggleSwitch => View::overlay([
+                View::caption("Notifications", 14., text).at(mini(114.)),
+                View::toggle(Act(Toggle), ("Notifications", self.checked), LABELS).at(rect_f(
+                    x + 130.,
+                    TOP + 32.,
+                    82.,
+                    32.,
+                )),
                 result(
-                    ui,
-                    TOP,
+                    env,
                     96.,
                     "Status",
                     if self.checked { "Enabled" } else { "Disabled" },
-                );
-            }
+                ),
+            ]),
             ComboBox => {
-                ui.combo_box(
-                    mini(164.),
-                    "Text size",
-                    Act(Menu),
-                    &[
-                        ("Small", Act(Choice(0))),
-                        ("Medium", Act(Choice(1))),
-                        ("Large", Act(Choice(2))),
-                    ],
-                    Act(Choice(self.selected)),
-                );
+                let sizes = [
+                    ("Small", Act(Choice(0))),
+                    ("Medium", Act(Choice(1))),
+                    ("Large", Act(Choice(2))),
+                ];
                 let size = [12., 16., 22.][self.selected];
-                let sample = rect_f(ui.right() - 142., TOP + 28., 132., 40.);
-                ui.label("Sample", sample, size, ui.pal.text_primary);
-                ui.input.passive(sample, Act(Result), || {
-                    (format!("Sample, {size}"), Kind::Label)
-                });
+                View::overlay([
+                    View::combo_box("Text size", Act(Menu), sizes, selected).at(mini(164.)),
+                    View::caption("Sample", size, text)
+                        .passive(Act(Result), format!("Sample, {size}"), Kind::Label)
+                        .at(rect_f(env.right() - 142., TOP + 28., 132., 40.)),
+                ])
             }
-            Example::Slider => {
-                ui.slider(
-                    rect_f(x + 12., TOP + 38., w - 176., 20.),
-                    RangeSlider {
-                        name: "Volume",
-                        action: Act(Command::Slider),
-                        bounds: PERCENT,
-                        value: self.value,
-                    },
-                );
-                result(ui, TOP, 96., "Volume", &format!("{}%", self.value));
-            }
-            NumberBox => {
-                ui.number_box(
-                    mini(96.),
-                    fluent_ui::number::NumberBox {
-                        name: "Zoom",
-                        action: Act(Field),
-                        bounds: PERCENT,
-                        value: self.value,
-                        unit: "%",
-                        edit: self.edit.as_ref(),
-                    },
-                );
-                result(ui, TOP, 96., "Zoom", &format!("{}%", self.value));
-            }
-            RatingControl => {
-                let stars = [0, 1, 2, 3, 4].map(|i| Act(Choice(i)));
-                ui.rating(mini(160.), "Rating", self.selected + 1, &stars);
-                result(
-                    ui,
-                    TOP,
-                    96.,
+            Example::Slider => View::overlay([
+                View::slider(RangeSlider {
+                    name: "Volume",
+                    action: Act(Command::Slider),
+                    bounds: PERCENT,
+                    value: self.value,
+                })
+                .at(rect_f(x + 12., TOP + 38., w - 176., 20.)),
+                result(env, 96., "Volume", &format!("{}%", self.value)),
+            ]),
+            NumberBox => View::overlay([
+                View::number_box(fluent_ui::number::NumberBox {
+                    name: "Zoom",
+                    action: Act(Field),
+                    bounds: PERCENT,
+                    value: self.value,
+                    unit: "%",
+                    edit: self.edit.as_ref(),
+                })
+                .at(mini(96.)),
+                result(env, 96., "Zoom", &format!("{}%", self.value)),
+            ]),
+            RatingControl => View::overlay([
+                View::rating(
                     "Rating",
-                    &format!("{} of 5", self.selected + 1),
-                );
-            }
+                    self.selected + 1,
+                    [0, 1, 2, 3, 4].map(|i| Act(Choice(i))),
+                )
+                .at(mini(160.)),
+                result(env, 96., "Rating", &format!("{} of 5", self.selected + 1)),
+            ]),
             HyperlinkButton => {
-                ui.hyperlink(
-                    mini(128.),
+                let link = View::hyperlink(
                     if self.checked {
                         "Hide details"
                     } else {
                         "Show details"
                     },
                     Act(Toggle),
-                );
+                )
+                .at(mini(128.));
                 if self.checked {
-                    let details = rect_f(x + 144., area.top, w - 144., 32.);
-                    ui.label("Last updated yesterday", details, 14., ui.pal.text_primary);
-                    ui.input.passive(details, Act(Result), || {
-                        ("Last updated yesterday".into(), Kind::Label)
-                    });
+                    let details = "Last updated yesterday";
+                    View::overlay([
+                        link,
+                        View::caption(details, 14., text)
+                            .passive(Act(Result), details, Kind::Label)
+                            .at(rect_f(x + 144., TOP + 32., w - 144., 32.)),
+                    ])
+                } else {
+                    link
                 }
             }
-            SearchBox => self.search(ui),
-            ColorSpectrum => self.color_controls(ui),
-            ListView | GridView | TreeView => self.collection(ui, kind),
+            SearchBox => self.search(env),
+            ColorSpectrum => self.color_controls(env),
+            ListView | GridView | TreeView => self.collection(env, kind),
             TabView => {
                 let names = ["Overview", "Activity", "Members"];
                 let tabs = std::array::from_fn::<_, 3, _>(|i| Tab {
@@ -335,58 +345,55 @@ impl Demo {
                     id: Act(Choice(i)),
                     close: None,
                 });
-                ui.tab_strip(
-                    rect_f(x, TOP + 22., w, 32.),
-                    &tabs,
-                    Act(Choice(self.selected)),
-                );
-                let body = rect_f(x + 12., TOP + 68., w - 24., 32.);
-                let text = [
+                let label = [
                     "Project summary",
                     "Three changes this week",
                     "Four active members",
                 ][self.selected];
-                ui.label(text, body, 14., ui.pal.text_primary);
-                ui.input
-                    .passive(body, Act(Result), || (text.into(), Kind::Label));
+                View::overlay([
+                    View::tab_strip(tabs, selected).at(rect_f(x, TOP + 22., w, 32.)),
+                    View::caption(label, 14., text)
+                        .passive(Act(Result), label, Kind::Label)
+                        .at(rect_f(x + 12., TOP + 68., w - 24., 32.)),
+                ])
             }
             BreadcrumbBar => {
-                let path = [
+                const PATH: [(&str, super::Action); 3] = [
                     ("Home", Act(Choice(0))),
                     ("Photos", Act(Choice(1))),
                     ("Trips", Act(Choice(2))),
                 ];
-                ui.breadcrumb(
-                    mini(w - 116.),
-                    &path[..=self.selected],
-                    ("Home", Act(Choice(0))),
-                );
+                let crumbs = View::breadcrumb(&PATH[..=self.selected], PATH[0]).at(mini(w - 116.));
                 if self.selected < 2 {
-                    ui.button(
-                        rect_f(x + w - 102., area.top, 102., 32.),
-                        "Restore",
-                        Act(Choice(2)),
-                        false,
-                    );
+                    View::overlay([
+                        crumbs,
+                        View::button("Restore", Act(Choice(2)), false).at(rect_f(
+                            x + w - 102.,
+                            TOP + 32.,
+                            102.,
+                            32.,
+                        )),
+                    ])
+                } else {
+                    crumbs
                 }
             }
-            Chip => {
+            Chip => View::overlay([
                 if self.dismissed {
-                    ui.hyperlink(mini(140.), "Restore filter", Act(Dismiss));
+                    View::hyperlink("Restore filter", Act(Dismiss)).at(mini(140.))
                 } else {
-                    ui.chip(
-                        mini(132.),
+                    View::chip(
                         Tab {
                             title: "Favorites",
                             id: Act(Toggle),
                             close: Some((Act(Dismiss), "Remove filter")),
                         },
                         self.checked,
-                    );
-                }
+                    )
+                    .at(mini(132.))
+                },
                 result(
-                    ui,
-                    TOP,
+                    env,
                     96.,
                     "Showing",
                     if !self.dismissed && self.checked {
@@ -394,130 +401,118 @@ impl Demo {
                     } else {
                         "All items"
                     },
-                );
-            }
-            InfoBar => self.notice(ui),
+                ),
+            ]),
+            InfoBar => self.notice(env),
             InfoBadge => {
-                draw_fluent_icon(
-                    ui.rt,
-                    ui.dw,
-                    "\u{E715}",
-                    mini(40.),
-                    24.,
-                    ui.pal.text_primary,
-                );
-                ui.info_badge(
-                    (x + 38., TOP + 36.),
-                    "Unread",
-                    Act(Indicator),
-                    Badge::Count(self.count),
-                );
-                ui.button(
-                    rect_f(x + w - 232., area.top, 104., 32.),
-                    "Add one",
-                    Act(Add),
-                    true,
-                );
-                ui.button(
-                    rect_f(x + w - 120., area.top, 120., 32.),
-                    "Mark all read",
-                    Act(Reset),
-                    false,
-                );
+                View::overlay([
+                    View::canvas(move |s, r| {
+                        draw_fluent_icon(s.rt, s.dw, "\u{E715}", r, 24., s.pal.text_primary)
+                    })
+                    .at(mini(40.)),
+                    View::info_badge("Unread", Act(Indicator), Badge::Count(self.count))
+                        .at(rect_f(x + 28., TOP + 26., 20., 20.)),
+                    View::row(
+                        8.,
+                        [
+                            (Track::fixed(104.), View::button("Add one", Act(Add), true)),
+                            (
+                                Track::fixed(120.),
+                                View::button("Mark all read", Act(Reset), false),
+                            ),
+                        ],
+                    )
+                    .at(rect_f(x + w - 232., TOP + 32., 232., 32.)),
+                ])
             }
-            ProgressBar | ProgressRing => self.progress(ui, kind),
-            SettingsCard | SettingsExpander => self.settings(ui, kind),
+            ProgressBar | ProgressRing => self.progress(env, kind),
+            SettingsCard | SettingsExpander => self.settings(env, kind),
             Segmented => {
                 let views = [
                     ("Day", Act(Choice(0))),
                     ("Week", Act(Choice(1))),
                     ("Month", Act(Choice(2))),
                 ];
-                ui.segments(mini(236.), &views, Act(Choice(self.selected)));
-                result(ui, TOP, 96., "Calendar view", views[self.selected].0);
+                View::overlay([
+                    View::segments(views, selected).at(mini(236.)),
+                    result(env, 96., "Calendar view", views[self.selected].0),
+                ])
             }
         }
     }
 
-    fn search(&self, ui: &mut View<'_>) {
-        let x = ui.left + 24.;
-        let width = ui.card_width() - 212.;
-        ui.search_box(
-            rect_f(x, TOP + 24., width, 32.),
-            Act(Query),
-            Act(ClearQuery),
-            "Find a folder",
-            &self.query,
-        );
+    fn search(&self, env: &Env) -> View<'_> {
+        let x = env.left + 24.;
+        let width = env.card_width() - 212.;
         let filter = self.query.text().trim().to_lowercase();
-        let mut rows = 0;
-        for (i, folder) in FOLDERS.iter().enumerate() {
-            if !folder.to_lowercase().contains(&filter) {
-                continue;
+        let mut rows = Vec::new();
+        for (i, folder) in FOLDERS.into_iter().enumerate() {
+            if folder.to_lowercase().contains(&filter) {
+                rows.push(
+                    View::caption(folder, 14., env.pal.text_primary)
+                        .passive(Act(Match(i)), folder, Kind::Label)
+                        .sized(0., 32.),
+                );
             }
-            let r = rect_f(x + 8., TOP + 70. + rows as f32 * 34., width - 16., 32.);
-            ui.label(folder, r, 14., ui.pal.text_primary);
-            ui.input
-                .passive(r, Act(Match(i)), || (folder.to_string(), Kind::Label));
-            rows += 1;
         }
-        if rows == 0 {
-            ui.label(
-                "No matching folders",
-                rect_f(x + 8., TOP + 70., width - 16., 32.),
-                14.,
-                ui.pal.text_secondary,
+        let matches = format!("{} of {}", rows.len(), FOLDERS.len());
+        if rows.is_empty() {
+            rows.push(
+                View::caption("No matching folders", 14., env.pal.text_secondary).sized(0., 32.),
             );
         }
-        result(
-            ui,
-            TOP,
-            196.,
-            "Matches",
-            &format!("{rows} of {}", FOLDERS.len()),
-        );
+        View::overlay([
+            View::search_box(Act(Query), Act(ClearQuery), "Find a folder", &self.query).at(rect_f(
+                x,
+                TOP + 24.,
+                width,
+                32.,
+            )),
+            View::stack(2., rows).at(rect_f(x + 8., TOP + 70., width - 16., 100.)),
+            result(env, 196., "Matches", &matches),
+        ])
     }
 
-    fn color_controls(&mut self, ui: &mut View<'_>) {
-        let x = ui.left + 24.;
-        let w = ui.card_width() - 48.;
+    fn color_controls(&mut self, env: &Env) -> View<'_> {
+        let x = env.left + 24.;
+        let w = env.card_width() - 48.;
         let edge = x + w - 190.;
-        ui.color_spectrum(
-            rect_f(x, TOP + 24., w - 212., 152.),
-            Act(Color),
-            "Color",
-            self.color,
-            &mut self.spectrum,
-        );
-        ui.color_preview(rect_f(edge, TOP + 30., 44., 44.), self.color);
         let hex = format!("#{:06X}", self.color.argb() & 0xffffff);
-        let r = rect_f(edge + 56., TOP + 36., 134., 32.);
-        ui.label(&hex, r, 14., ui.pal.text_primary);
-        ui.input.passive(r, Act(Result), || (hex, Kind::Label));
         let hue = self.color.channel(Channel::Hue);
-        ui.label(
-            &format!("Hue  {hue}°"),
-            rect_f(edge, TOP + 96., 184., 28.),
-            14.,
-            ui.pal.text_secondary,
-        );
-        ui.slider(
-            rect_f(edge + 12., TOP + 136., 166., 20.),
-            RangeSlider {
+        View::overlay([
+            View::color_spectrum(Act(Color), "Color", self.color, &mut self.spectrum).at(rect_f(
+                x,
+                TOP + 24.,
+                w - 212.,
+                152.,
+            )),
+            View::color_preview(self.color).at(rect_f(edge, TOP + 30., 44., 44.)),
+            View::caption(hex.clone(), 14., env.pal.text_primary)
+                .passive(Act(Result), hex, Kind::Label)
+                .at(rect_f(edge + 56., TOP + 36., 134., 32.)),
+            View::caption(format!("Hue  {hue}°"), 14., env.pal.text_secondary).at(rect_f(
+                edge,
+                TOP + 96.,
+                184.,
+                28.,
+            )),
+            View::slider(RangeSlider {
                 name: "Hue",
                 action: Act(Hue),
                 bounds: (0, 359),
                 value: hue,
-            },
-        );
+            })
+            .at(rect_f(edge + 12., TOP + 136., 166., 20.)),
+        ])
     }
 
-    fn collection(&self, ui: &mut View<'_>, kind: Example) {
-        let x = ui.left + 24.;
-        let w = ui.card_width() - 48.;
+    fn collection<'a>(&self, env: &Env, kind: Example) -> View<'a> {
+        let x = env.left + 24.;
+        let w = env.card_width() - 48.;
         if kind == Example::GridView {
-            let width = (w - 16.) / 3.;
-            for (i, (label, icon)) in [
+            use fluent_ui::layout::{Grid, GridCell};
+            let grid = Grid::new([Track::flex(1.); 3], [Track::fixed(88.); 2]).gap(8., 8.);
+            let items = [
                 ("Documents", "\u{E8A5}"),
                 ("Music", "\u{E8D6}"),
                 ("Pictures", "\u{E91B}"),
@@ -527,57 +522,57 @@ impl Demo {
             ]
             .into_iter()
             .enumerate()
-            {
-                let r = rect_f(
-                    x + (i % 3) as f32 * (width + 8.),
-                    TOP + 20. + (i / 3) as f32 * 96.,
-                    width,
-                    88.,
-                );
-                ui.grid_tile(
-                    r,
+            .map(|(i, (label, icon))| {
+                let tile = View::grid_tile(
                     label,
                     Act(Choice(i)),
-                    self.selected == i,
-                    |ui, slot, ink| {
-                        draw_fluent_icon(ui.rt, ui.dw, icon, slot, 24., ink);
-                    },
+                    i == self.selected,
+                    move |s, slot, ink| draw_fluent_icon(s.rt, s.dw, icon, slot, 24., ink),
                 );
-            }
-            return;
+                (GridCell::new(i / 3, i % 3), tile)
+            });
+            return View::grid(grid, items).at(rect_f(x, TOP + 20., w, 184.));
         }
         let labels = if kind == Example::TreeView {
             ["Library", "Music", "Pictures"]
         } else {
             FOLDERS
         };
-        let area = |i| rect_f(x, TOP + 23. + i as f32 * 36., w - 164., 34.);
-        if kind == Example::TreeView {
+        let content = if kind == Example::TreeView {
             let count = if self.expanded { labels.len() } else { 1 };
-            let rows = labels.iter().take(count).enumerate().map(|(i, label)| {
-                (
-                    area(i),
-                    TreeItem {
-                        name: label,
-                        depth: usize::from(i > 0),
-                        selected: self.selected == i,
-                        id: Act(Choice(i)),
-                        expand: (i == 0).then_some((Act(Expand), self.expanded)),
-                    },
-                )
-            });
-            ui.tree_view("library", "Library folders", rows);
+            let (selected, expanded) = (self.selected, self.expanded);
+            let rows = labels
+                .into_iter()
+                .take(count)
+                .enumerate()
+                .map(move |(i, name)| {
+                    (
+                        rect_f(x, TOP + 23. + i as f32 * 36., w - 164., 34.),
+                        TreeItem {
+                            name,
+                            depth: usize::from(i > 0),
+                            selected: selected == i,
+                            id: Act(Choice(i)),
+                            expand: (i == 0).then_some((Act(Expand), expanded)),
+                        },
+                    )
+                });
+            View::tree_view("library", "Library folders", rows)
         } else {
-            for (i, label) in labels.iter().enumerate() {
-                ui.list_row(area(i), label, Act(Choice(i)), self.selected == i);
-            }
-        }
-        result(ui, TOP, 152., "Selected folder", labels[self.selected]);
+            let rows = labels.into_iter().enumerate().map(|(i, label)| {
+                View::list_row(label, Act(Choice(i)), i == self.selected).sized(0., 34.)
+            });
+            View::stack(2., rows).at(rect_f(x, TOP + 23., w - 164., 106.))
+        };
+        View::overlay([
+            content,
+            result(env, 152., "Selected folder", labels[self.selected]),
+        ])
     }
 
-    fn notice(&self, ui: &mut View<'_>) {
-        let x = ui.left + 24.;
-        let w = ui.card_width() - 48.;
+    fn notice<'a>(&self, env: &Env) -> View<'a> {
+        let x = env.left + 24.;
+        let w = env.card_width() - 48.;
         let notices = [
             (
                 "Info",
@@ -588,39 +583,34 @@ impl Demo {
             ("Caution", Severity::Caution, "Your storage is nearly full."),
             ("Error", Severity::Error, "Could not save changes."),
         ];
-        for (i, (label, _, _)) in notices.iter().enumerate() {
-            let width = w / 4.;
-            ui.radio(
-                rect_f(x + width * i as f32, TOP + 24., width, 32.),
-                label,
-                Act(Choice(i)),
-                i == self.selected,
-            );
-        }
-        if self.dismissed {
-            ui.hyperlink(
-                rect_f(x, TOP + 88., 138., 32.),
-                "Show message",
-                Act(Dismiss),
-            );
+        let choices = std::array::from_fn::<_, 4, _>(|i| {
+            (
+                Track::flex(1.),
+                View::radio(notices[i].0, Act(Choice(i)), i == self.selected),
+            )
+        });
+        let banner = if self.dismissed {
+            View::hyperlink("Show message", Act(Dismiss)).at(rect_f(x, TOP + 88., 138., 32.))
         } else {
             let (title, severity, message) = notices[self.selected];
-            ui.info_bar(
-                rect_f(x, TOP + 72., w, 68.),
-                InfoBar {
-                    id: Act(Indicator),
-                    severity,
-                    title,
-                    message,
-                    dismiss: Some((Act(Dismiss), "Dismiss message")),
-                },
-            );
-        }
+            View::info_bar(InfoBar {
+                id: Act(Indicator),
+                severity,
+                title,
+                message,
+                dismiss: Some((Act(Dismiss), "Dismiss message")),
+            })
+            .at(rect_f(x, TOP + 72., w, 68.))
+        };
+        View::overlay([
+            View::row(0., choices).at(rect_f(x, TOP + 24., w, 32.)),
+            banner,
+        ])
     }
 
-    fn progress(&self, ui: &mut View<'_>, kind: Example) {
-        let x = ui.left + 24.;
-        let w = ui.card_width() - 48.;
+    fn progress<'a>(&self, env: &Env, kind: Example) -> View<'a> {
+        let x = env.left + 24.;
+        let w = env.card_width() - 48.;
         let progress = self
             .busy
             .map_or(Progress::Percent(self.value as u8), Progress::Busy);
@@ -628,83 +618,76 @@ impl Demo {
             Some(_) => "Working…".to_owned(),
             None => format!("{}%", self.value),
         };
-        let ring = kind == Example::ProgressRing;
-        let end = if ring {
-            ui.progress_ring(
-                rect_f(x, TOP + 20., 44., 44.),
-                "Transfer",
-                Act(Indicator),
-                progress,
-            );
-            ui.label(
-                &status,
+        let (indicator, label, end) = if kind == Example::ProgressRing {
+            (
+                View::progress_ring("Transfer", Act(Indicator), progress).at(rect_f(
+                    x,
+                    TOP + 20.,
+                    44.,
+                    44.,
+                )),
                 rect_f(x + 60., TOP + 26., 148., 32.),
-                14.,
-                ui.pal.text_primary,
-            );
-            TOP + 88.
+                TOP + 88.,
+            )
         } else {
-            ui.progress_bar(
-                rect_f(x, TOP + 32., w - 94., 12.),
-                "Transfer",
-                Act(Indicator),
-                progress,
-            );
-            ui.label(
-                &status,
+            (
+                View::progress_bar("Transfer", Act(Indicator), progress).at(rect_f(
+                    x,
+                    TOP + 32.,
+                    w - 94.,
+                    12.,
+                )),
                 rect_f(x + w - 82., TOP + 22., 82., 32.),
-                14.,
-                ui.pal.text_primary,
-            );
-            TOP + 72.
+                TOP + 72.,
+            )
         };
-        ui.checkbox(
-            rect_f(x, end, 156., 32.),
-            "Indeterminate",
-            Act(Busy),
-            self.busy.is_some(),
-        );
+        let mut nodes = vec![
+            indicator,
+            View::caption(status, 14., env.pal.text_primary).at(label),
+            View::checkbox("Indeterminate", Act(Busy), self.busy.is_some())
+                .at(rect_f(x, end, 156., 32.)),
+        ];
         if self.busy.is_none() {
-            ui.slider(
-                rect_f(x + 184., end + 6., w - 196., 20.),
-                RangeSlider {
+            nodes.push(
+                View::slider(RangeSlider {
                     name: "Progress",
                     action: Act(Command::Slider),
                     bounds: PERCENT,
                     value: self.value,
-                },
+                })
+                .at(rect_f(x + 184., end + 6., w - 196., 20.)),
             );
         }
+        View::overlay(nodes)
     }
 
-    fn settings(&self, ui: &mut View<'_>, kind: Example) {
-        let (left, padding) = (ui.left, ui.padding);
-        ui.left += 24.;
-        ui.padding += 24.;
+    fn settings<'a>(&self, env: &Env, kind: Example) -> View<'a> {
         let row = SettingsCard::new("\u{EA8F}", "Alerts");
-        if kind == Example::SettingsCard {
-            ui.toggle_row(
-                TOP + 24.,
+        let contents = if kind == Example::SettingsCard {
+            View::toggle_row(
                 row.description("Show desktop notifications")
                     .toggle(Act(Toggle), self.checked),
                 LABELS,
-            );
+            )
         } else {
-            ui.settings_expander(TOP + 24., row, Act(Expand), self.expanded, |ui, top| {
-                for (i, label) in ["Sound", "Desktop banners"].iter().enumerate() {
-                    let row = SettingsCard::new("", label)
-                        .compact()
-                        .toggle(Act(Part(i)), self.parts[i]);
-                    ui.toggle_row(top + (fluent_ui::ROW + 1.) * i as f32, row, LABELS);
-                }
-                top + 2. * fluent_ui::ROW + 1.
-            });
-        }
-        ui.left = left;
-        ui.padding = padding;
+            let rows = ["Sound", "Desktop banners"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    View::toggle_row(
+                        SettingsCard::new("", name)
+                            .compact()
+                            .toggle(Act(Part(i)), self.parts[i]),
+                        LABELS,
+                    )
+                });
+            View::settings_expander(row, Act(Expand), self.expanded, View::stack(1., rows))
+        };
+        let width = env.card_width() - 48.;
+        let height = contents.height_for(width);
+        contents.at(rect_f(env.left + 24., TOP + 24., width, height))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

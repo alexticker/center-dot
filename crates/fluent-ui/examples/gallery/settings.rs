@@ -1,6 +1,6 @@
 //! Theme, animation and notification controls.
-use super::{Action, Gallery, View};
-use fluent_ui::{SettingsCard, ToggleLabels, window::Context};
+use super::{Action, Env, Gallery, View};
+use fluent_ui::{SettingsCard, ToggleLabels, draw::rect_f, window::Context};
 
 const LABELS: ToggleLabels<'_> = ToggleLabels {
     on: "On",
@@ -30,61 +30,65 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub(super) fn height(&self) -> f32 {
-        if self.advanced { 548. } else { 350. }
+    const TOP: f32 = 64.;
+
+    pub(super) fn height(&self, width: f32) -> f32 {
+        Self::TOP + self.cards().height_for(width) + 16.
     }
 
-    pub(super) fn show(&self, ui: &mut View<'_>) {
+    pub(super) fn show(&self, env: &Env) -> View<'_> {
+        let cards = self.cards();
+        let width = env.card_width();
+        let height = cards.height_for(width);
+        cards.at(rect_f(env.left, Self::TOP, width, height))
+    }
+
+    fn cards(&self) -> View<'_> {
         use Action::*;
-        let top = ui.setting(
-            64.,
-            SettingsCard::new("\u{E790}", "Appearance"),
-            218.,
-            |ui, r| {
-                ui.segments(
-                    r,
-                    &[
-                        ("System", Theme(0)),
-                        ("Light", Theme(1)),
-                        ("Dark", Theme(2)),
-                    ],
-                    Theme(self.theme),
-                );
-            },
+        let choices = View::segments(
+            [
+                ("System", Theme(0)),
+                ("Light", Theme(1)),
+                ("Dark", Theme(2)),
+            ],
+            Theme(self.theme),
         );
-        ui.toggle_row(
-            top + 4.,
-            SettingsCard::new("\u{E7C1}", "Motion")
-                .description("Respect the Windows animation setting")
-                .toggle(Animate, self.animate),
-            LABELS,
-        );
-        let top = ui.settings_expander(
-            top + 76.,
-            SettingsCard::new("\u{EA8F}", "Notifications")
-                .description("Choose how you receive alerts"),
-            Advanced,
-            self.advanced,
-            |ui, top| {
-                for (i, title, a, v) in [
-                    (0, "Desktop alerts", Alert, self.enabled),
-                    (1, "Play a sound", Sound, self.sound),
-                    (2, "Quiet hours", Quiet, self.quiet),
-                ] {
-                    ui.toggle_row(
-                        top + 57. * i as f32,
-                        SettingsCard::new("", title).compact().toggle(a, v),
-                        LABELS,
-                    );
-                }
-                top + 170.
-            },
-        );
-        ui.setting_link(
-            top + 12.,
-            SettingsCard::new("\u{E2B1}", "Choose a color").description("Open the color picker"),
-            Action::GoPicker,
-        );
+        let notifications = [
+            ("Desktop alerts", Alert, self.enabled),
+            ("Play a sound", Sound, self.sound),
+            ("Quiet hours", Quiet, self.quiet),
+        ]
+        .map(|(title, id, checked)| {
+            View::toggle_row(
+                SettingsCard::new("", title).compact().toggle(id, checked),
+                LABELS,
+            )
+        });
+        View::stack(
+            4.,
+            [
+                View::setting(SettingsCard::new("\u{E790}", "Appearance"), 218., choices),
+                View::toggle_row(
+                    SettingsCard::new("\u{E7C1}", "Motion")
+                        .description("Respect the Windows animation setting")
+                        .toggle(Animate, self.animate),
+                    LABELS,
+                ),
+                View::settings_expander(
+                    SettingsCard::new("\u{EA8F}", "Notifications")
+                        .description("Choose how you receive alerts"),
+                    Advanced,
+                    self.advanced,
+                    View::stack(1., notifications),
+                ),
+                View::setting_link(
+                    SettingsCard::new("\u{E2B1}", "Choose a color")
+                        .description("Open the color picker"),
+                    GoPicker,
+                )
+                .inset([0., 8., 0., 0.]),
+            ],
+        )
     }
 
     pub(super) fn set_theme(&mut self, c: &mut Context<Gallery>, n: usize) {

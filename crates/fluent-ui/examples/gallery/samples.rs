@@ -3,7 +3,7 @@ mod catalog;
 mod preview;
 mod source;
 
-use super::{Action, View};
+use super::{Action, Env, View};
 pub(super) use catalog::Example;
 use fluent_ui::{
     draw::*,
@@ -148,59 +148,62 @@ impl Demo {
         TOP + self.body_height(sample) + source::height(sample.code, self.opened) + 24.
     }
 
-    pub(super) fn show(&mut self, ui: &mut View<'_>, index: usize) {
-        self.select_page(index);
+    pub(super) fn apply_focus(&mut self, ctx: &mut fluent_ui::window::Context<super::Gallery>) {
         if let Some(next) = self.next_focus.take() {
-            ui.input.focus = Some(Action::Demo(next));
+            ctx.input.focus_action(Action::Demo(next));
         }
-        self.focus = match ui.input.focus {
+    }
+    pub(super) fn show(&mut self, env: &Env, index: usize) -> View<'_> {
+        self.select_page(index);
+        self.focus = match env.focus {
             Some(Action::Demo(c)) => Some(c),
             _ => None,
         };
         let sample = &SAMPLES[index];
-        let x = ui.left;
-        let w = ui.card_width();
-        let description = rect_f(x, 64., w, 24.);
-        ui.label(sample.description, description, 14., ui.pal.text_primary);
-        ui.input
-            .passive(description, Action::Demo(Command::Description), || {
-                (sample.description.into(), Kind::Label)
-            });
-        draw_text(
-            ui.rt,
-            ui.dw,
-            sample.heading,
-            rect_f(x, 100., w, 24.),
-            14.,
-            WEIGHT_SEMIBOLD,
-            ui.pal.text_primary,
-            ALIGN_LEFT,
-        );
+        let x = env.left;
+        let w = env.card_width();
         let bottom = TOP + self.body_height(sample);
         let height = bottom - TOP + source::height(sample.code, self.opened);
-        let frame = rect_f(x, TOP, w, height);
-        fill_rounded_rect(ui.rt, frame, 8., ui.pal.window_bg);
-        stroke_rounded_rect(
-            ui.rt,
-            rect_f(x + 0.5, TOP + 0.5, w - 1., height - 1.),
-            7.5,
-            1.,
-            ui.pal.card_border,
-        );
-        self.preview(ui, sample.kind);
-        source::show(ui, bottom, sample.code, self.opened, self.copied);
+        let source = source::show(env, bottom, sample.code, self.opened, self.copied);
+        View::overlay([
+            View::caption(sample.description, 14., env.pal.text_primary)
+                .passive(
+                    Action::Demo(Command::Description),
+                    sample.description,
+                    Kind::Label,
+                )
+                .at(rect_f(x, 64., w, 24.)),
+            View::canvas(move |s, r| {
+                draw_text(
+                    s.rt,
+                    s.dw,
+                    sample.heading,
+                    r,
+                    14.,
+                    WEIGHT_SEMIBOLD,
+                    s.pal.text_primary,
+                    ALIGN_LEFT,
+                )
+            })
+            .at(rect_f(x, 100., w, 24.)),
+            View::canvas(move |s, r| {
+                fill_rounded_rect(s.rt, r, 8., s.pal.window_bg);
+                stroke_rounded_rect(
+                    s.rt,
+                    rect_f(x + 0.5, TOP + 0.5, w - 1., height - 1.),
+                    7.5,
+                    1.,
+                    s.pal.card_border,
+                );
+            })
+            .at(rect_f(x, TOP, w, height)),
+            self.preview(env, sample.kind),
+            source,
+        ])
     }
 
     pub(super) fn editing(&self) -> bool {
         self.focus == Some(Command::Query) || self.edit.is_some()
-    }
-
-    pub(super) fn bound_command(&self, command: Command) -> bool {
-        match command {
-            Command::Add | Command::Reset => self.clicks.is_some(),
-            Command::Toggle | Command::Part(_) => self.check_selection.is_some(),
-            _ => false,
-        }
     }
 
     pub(super) fn event(&mut self, e: Event<Action>) -> bool {

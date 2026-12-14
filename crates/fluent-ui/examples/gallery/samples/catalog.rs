@@ -1,4 +1,4 @@
-//! Descriptions, layout metrics and complete, copyable Rust paint functions.
+//! Descriptions, layout metrics and complete, copyable Rust view functions.
 use super::{Family, Sample};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,11 @@ pub(crate) enum Example {
 }
 
 macro_rules! sample {
-    ($kind:ident,$family:ident,$icon:literal,$description:literal,$heading:literal,$body:literal,$source:literal $(,)?) => {
+    (@signature) => { "fn example() -> fluent_ui::Element<'static, u8> {" };
+    (@signature $arg:literal) => {
+        concat!("fn example(", $arg, ")\n    -> fluent_ui::Element<'_, u8> {")
+    };
+    ($kind:ident,$family:ident,$icon:literal,$description:literal,$heading:literal,$body:literal,$source:literal $(, $param:literal)? $(,)?) => {
         Sample {
             title: stringify!($kind),
             family: Family::$family,
@@ -44,7 +48,8 @@ macro_rules! sample {
             heading: $heading,
             body: $body,
             code: concat!(
-                "fn example(ui: &mut fluent_ui::Ui<'_, u8, u8>) {\n",
+                sample!(@signature $($param)?),
+                "\n    use fluent_ui::Element as View;\n",
                 $source,
                 "\n}",
             ),
@@ -60,14 +65,12 @@ pub(super) const ITEMS: &[Sample] = &[
         "Runs a command when pressed.",
         "Primary and secondary buttons",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::{layout::Track, rendering::View};
-    let r = rect_f(ui.left, 0., 216., 32.);
-    ui.mount("buttons", r, || View::row(8., [
-        (Track::fixed(104.),
-         View::button("Add", 1).accent()),
-        (Track::fixed(104.), View::button("Reset", 2)),
-    ]));"#,
+        r#"    use fluent_ui::layout::Track;
+    let button = Track::fixed(104.);
+    View::row(8., [
+        (button, View::button("Add", 1, true)),
+        (button, View::button("Reset", 2, false)),
+    ])"#,
     ),
     sample!(
         CheckBox,
@@ -76,17 +79,11 @@ pub(super) const ITEMS: &[Sample] = &[
         "Selects one or more independent options.",
         "A parent check box with a mixed state",
         144.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::{layout::Track, rendering::View};
-    let r = rect_f(ui.left, 0., 180., 96.);
-    ui.mount("choices", r, || View::column(0., [
-        (Track::fixed(32.),
-         View::checkbox("Select all", 1, None)),
-        (Track::fixed(32.),
-         View::checkbox("Music", 2, true)),
-        (Track::fixed(32.),
-         View::checkbox("Photos", 3, false)),
-    ]));"#,
+        r#"    View::stack(0., [
+        View::checkbox("Select all", 1, None),
+        View::checkbox("Music", 2, true),
+        View::checkbox("Photos", 3, false),
+    ])"#,
     ),
     sample!(
         RadioButtons,
@@ -95,14 +92,11 @@ pub(super) const ITEMS: &[Sample] = &[
         "Selects one option from a visible group.",
         "Choose a delivery method",
         144.,
-        r#"    use fluent_ui::draw::rect_f;
-    let selected = 0;
-    let names = ["Email", "Text message", "Push"];
-    for (i, name) in names.iter().enumerate() {
-        let y = 32. * i as f32;
-        let r = rect_f(ui.left, y, 180., 32.);
-        ui.radio(r, name, i as u8, i == selected);
-    }"#,
+        r#"    let names = ["Email", "Text message", "Push"];
+    let rows = names.into_iter().enumerate();
+    View::stack(0., rows.map(|(i, name)| {
+        View::radio(name, i as u8, i == 0)
+    })).selection_group(true)"#,
     ),
     sample!(
         ToggleSwitch,
@@ -112,11 +106,8 @@ pub(super) const ITEMS: &[Sample] = &[
         "A switch with a state label",
         96.,
         r#"    use fluent_ui::ToggleLabels;
-
-    ui.toggle((ui.left + 100., 16.), 1,
-        ("Notifications", true),
-        ToggleLabels { on: "On", off: "Off" },
-    );"#,
+    let labels = ToggleLabels { on: "On", off: "Off" };
+    View::toggle(1, ("Notifications", true), labels)"#,
     ),
     sample!(
         ComboBox,
@@ -125,11 +116,10 @@ pub(super) const ITEMS: &[Sample] = &[
         "Picks a value from a drop-down list.",
         "Select a text size",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    let sizes = [("Small", 1), ("Medium", 2),
-                 ("Large", 3)];
-    let r = rect_f(ui.left, 0., 160., 32.);
-    ui.combo_box(r, "Text size", 0, &sizes, 2);"#,
+        r#"    let sizes = [
+        ("Small", 1), ("Medium", 2), ("Large", 3),
+    ];
+    View::combo_box("Text size", 0, sizes, 2)"#,
     ),
     sample!(
         Slider,
@@ -138,16 +128,13 @@ pub(super) const ITEMS: &[Sample] = &[
         "Adjusts a value within a range.",
         "Set a volume from 0 to 100",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::number::Slider;
-
-    let r = rect_f(ui.left + 12., 6., 200., 20.);
-    ui.slider(r, Slider {
+        r#"    use fluent_ui::number::Slider;
+    View::slider(Slider {
         action: 1,
         name: "Volume",
         bounds: (0, 100),
         value: 45,
-    });"#,
+    })"#,
     ),
     sample!(
         NumberBox,
@@ -156,18 +143,15 @@ pub(super) const ITEMS: &[Sample] = &[
         "Accepts a number within a given range.",
         "Edit a percentage and press Enter to apply",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::number::NumberBox;
-
-    let r = rect_f(ui.left, 0., 96., 32.);
-    ui.number_box(r, NumberBox {
+        r#"    use fluent_ui::number::NumberBox;
+    View::number_box(NumberBox {
         action: 1,
         name: "Zoom",
         bounds: (0, 100),
         value: 45,
         unit: "%",
         edit: None,
-    });"#,
+    })"#,
     ),
     sample!(
         RatingControl,
@@ -176,10 +160,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Captures a rating on a scale.",
         "Rate an item with up to five stars",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    let r = rect_f(ui.left, 0., 160., 32.);
-    let stars = [1, 2, 3, 4, 5];
-    ui.rating(r, "Rating", 3, &stars);"#,
+        r#"    View::rating("Rating", 3, [1, 2, 3, 4, 5])"#,
     ),
     sample!(
         HyperlinkButton,
@@ -188,9 +169,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Displays an action as a text link.",
         "A link that reveals additional information",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    let r = rect_f(ui.left, 0., 144., 32.);
-    ui.hyperlink(r, "Show details", 1);"#,
+        r#"    View::hyperlink("Show details", 1)"#,
     ),
     sample!(
         ColorSpectrum,
@@ -199,13 +178,10 @@ pub(super) const ITEMS: &[Sample] = &[
         "Picks saturation and brightness for a hue.",
         "Drag in the spectrum or use the arrow keys",
         200.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::picker::{PickerColor, Spectrum};
-
-    let mut cache = Spectrum::default();
+        r#"    use fluent_ui::picker::PickerColor;
     let color = PickerColor::from_argb(0xff0067c0);
-    let r = rect_f(ui.left, 0., 200., 144.);
-    ui.color_spectrum(r, 1, "Color", color, &mut cache);"#,
+    View::color_spectrum(1, "Color", color, cache)"#,
+        "cache: &mut fluent_ui::picker::Spectrum",
     ),
     sample!(
         ListView,
@@ -214,13 +190,11 @@ pub(super) const ITEMS: &[Sample] = &[
         "Shows selectable items in a vertical list.",
         "Select a folder in a list",
         152.,
-        r#"    use fluent_ui::draw::rect_f;
-    let folders = ["Documents", "Music", "Pictures"];
-    for (i, name) in folders.iter().enumerate() {
-        let y = 36. * i as f32;
-        let r = rect_f(ui.left, y, 220., 34.);
-        ui.list_row(r, name, i as u8, i == 0);
-    }"#,
+        r#"    let folders = ["Documents", "Music", "Pictures"];
+    let rows = folders.into_iter().enumerate();
+    View::stack(2., rows.map(|(i, name)| {
+        View::list_row(name, i as u8, i == 0)
+    }))"#,
     ),
     sample!(
         GridView,
@@ -229,19 +203,17 @@ pub(super) const ITEMS: &[Sample] = &[
         "Arranges selectable items in a grid.",
         "Select an item in an icon grid",
         224.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::draw::draw_fluent_icon;
-
+        r#"    use fluent_ui::draw::draw_fluent_icon;
+    use fluent_ui::layout::Size;
     let names = ["Documents", "Music", "Pictures"];
-    for (i, name) in names.iter().enumerate() {
-        let x = ui.left + i as f32 * 120.;
-        let r = rect_f(x, 0., 112., 88.);
-        ui.grid_tile(r, name, i as u8, i == 0,
-            |ui, slot, ink| {
-                draw_fluent_icon(ui.rt, ui.dw,
+    let tiles = names.into_iter().enumerate();
+    View::wrap(Size::new(8., 8.), tiles.map(|(i, n)| {
+        View::grid_tile(n, i as u8, i == 0,
+            |s, slot, ink| {
+                draw_fluent_icon(s.rt, s.dw,
                     "\u{E8B7}", slot, 24., ink);
-            });
-    }"#,
+            }).sized(112., 88.)
+    }))"#,
     ),
     sample!(
         TreeView,
@@ -250,17 +222,14 @@ pub(super) const ITEMS: &[Sample] = &[
         "Groups nested items under expandable rows.",
         "Expand a folder to see its contents",
         152.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::collections::TreeItem;
-
-    let r = rect_f(ui.left, 0., 220., 34.);
-    ui.tree_item(r, TreeItem {
+        r#"    use fluent_ui::collections::TreeItem;
+    View::tree_item(TreeItem {
         name: "Library",
         id: 1,
         depth: 0,
         selected: true,
         expand: Some((2, true)),
-    });"#,
+    })"#,
     ),
     sample!(
         TabView,
@@ -269,15 +238,12 @@ pub(super) const ITEMS: &[Sample] = &[
         "Switches between related views.",
         "A tab strip with a shared content area",
         128.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::navigation::Tab;
-
+        r#"    use fluent_ui::navigation::Tab;
     let tabs = [
         Tab { title: "Overview", id: 1, close: None },
         Tab { title: "Activity", id: 2, close: None },
     ];
-    let r = rect_f(ui.left, 0., 280., 32.);
-    ui.tab_strip(r, &tabs, 1);"#,
+    View::tab_strip(tabs, 1)"#,
     ),
     sample!(
         BreadcrumbBar,
@@ -286,11 +252,9 @@ pub(super) const ITEMS: &[Sample] = &[
         "Shows a path through a hierarchy.",
         "Go to an ancestor, then restore the full path",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    let r = rect_f(ui.left, 0., 300., 32.);
-    let path = [("Home", 1), ("Photos", 2),
+        r#"    let path = [("Home", 1), ("Photos", 2),
                 ("Trips", 3)];
-    ui.breadcrumb(r, &path, ("More", 4));"#,
+    View::breadcrumb(path, ("More", 4))"#,
     ),
     sample!(
         Chip,
@@ -299,15 +263,12 @@ pub(super) const ITEMS: &[Sample] = &[
         "Represents a removable tag or filter.",
         "Select or remove a filter",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::navigation::Tab;
-
-    let r = rect_f(ui.left, 0., 132., 32.);
-    ui.chip(r, Tab {
+        r#"    use fluent_ui::navigation::Tab;
+    View::chip(Tab {
         title: "Favorites",
         id: 1,
         close: Some((2, "Remove filter")),
-    }, true);"#,
+    }, true)"#,
     ),
     sample!(
         InfoBar,
@@ -316,17 +277,14 @@ pub(super) const ITEMS: &[Sample] = &[
         "Shows an inline status message.",
         "Change the severity or dismiss the message",
         164.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::feedback::{InfoBar, Severity};
-
-    let r = rect_f(ui.left, 0., ui.card_width(), 68.);
-    ui.info_bar(r, InfoBar {
+        r#"    use fluent_ui::feedback::{InfoBar, Severity};
+    View::info_bar(InfoBar {
         id: 1,
         title: "Success",
         severity: Severity::Success,
         message: "Changes saved.",
         dismiss: Some((2, "Dismiss message")),
-    });"#,
+    })"#,
     ),
     sample!(
         InfoBadge,
@@ -336,9 +294,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Track unread messages",
         96.,
         r#"    use fluent_ui::feedback::Badge;
-
-    let center = (ui.left + 24., 16.);
-    ui.info_badge(center, "Unread", 1, Badge::Count(3));"#,
+    View::info_badge("Unread", 1, Badge::Count(3))"#,
     ),
     sample!(
         ProgressBar,
@@ -347,12 +303,9 @@ pub(super) const ITEMS: &[Sample] = &[
         "Shows task progress along a track.",
         "Determinate and indeterminate progress",
         128.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::feedback::Progress;
-
-    let r = rect_f(ui.left, 0., 240., 12.);
-    ui.progress_bar(r, "Transfer", 1,
-                    Progress::Percent(45));"#,
+        r#"    use fluent_ui::feedback::Progress;
+    let value = Progress::Percent(45);
+    View::progress_bar("Transfer", 1, value)"#,
     ),
     sample!(
         ProgressRing,
@@ -361,12 +314,9 @@ pub(super) const ITEMS: &[Sample] = &[
         "Shows task progress in a circle.",
         "Determinate and indeterminate progress",
         144.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::feedback::Progress;
-
-    let r = rect_f(ui.left, 0., 44., 44.);
-    ui.progress_ring(r, "Transfer", 1,
-                     Progress::Percent(45));"#,
+        r#"    use fluent_ui::feedback::Progress;
+    let value = Progress::Percent(45);
+    View::progress_ring("Transfer", 1, value)"#,
     ),
     sample!(
         SettingsCard,
@@ -376,12 +326,11 @@ pub(super) const ITEMS: &[Sample] = &[
         "A setting with an icon and a description",
         116.,
         r#"    use fluent_ui::{SettingsCard, ToggleLabels};
-
     let row = SettingsCard::new("\u{EA8F}", "Alerts")
         .description("Show desktop notifications")
         .toggle(1, true);
     let labels = ToggleLabels { on: "On", off: "Off" };
-    ui.toggle_row(0., row, labels);"#,
+    View::toggle_row(row, labels)"#,
     ),
     sample!(
         SettingsExpander,
@@ -391,17 +340,12 @@ pub(super) const ITEMS: &[Sample] = &[
         "Group notification settings in an expander",
         116.,
         r#"    use fluent_ui::{SettingsCard, ToggleLabels};
-
     let card = SettingsCard::new("\u{EA8F}", "Alerts");
-    ui.settings_expander(0., card, 1, true, |ui, y| {
-        let row = SettingsCard::new("", "Sound")
-            .compact().toggle(2, true);
-        let labels = ToggleLabels {
-            on: "On", off: "Off",
-        };
-        ui.toggle_row(y, row, labels);
-        y + fluent_ui::ROW
-    });"#,
+    let row = SettingsCard::new("", "Sound")
+        .compact().toggle(2, true);
+    let labels = ToggleLabels { on: "On", off: "Off" };
+    let child = View::toggle_row(row, labels);
+    View::settings_expander(card, 1, true, child)"#,
     ),
     sample!(
         Segmented,
@@ -410,10 +354,8 @@ pub(super) const ITEMS: &[Sample] = &[
         "Picks a single option from a compact row.",
         "Choose a calendar view",
         96.,
-        r#"    use fluent_ui::draw::rect_f;
-    let r = rect_f(ui.left, 0., 240., 32.);
-    let views = [("Day", 1), ("Week", 2), ("Month", 3)];
-    ui.segments(r, &views, 2);"#,
+        r#"    let views = [("Day", 1), ("Week", 2), ("Month", 3)];
+    View::segments(views, 2)"#,
     ),
     sample!(
         SearchBox,
@@ -422,12 +364,8 @@ pub(super) const ITEMS: &[Sample] = &[
         "Filters a list as you type.",
         "Search folders by name",
         196.,
-        r#"    use fluent_ui::draw::rect_f;
-    use fluent_ui::search::SearchBox;
-
-    let state = SearchBox::default();
-    let r = rect_f(ui.left, 0., 240., 32.);
-    ui.search_box(r, 1, 2, "Find a folder", &state);"#,
+        r#"    View::search_box(1, 2, "Find a folder", state)"#,
+        "state: &fluent_ui::search::SearchBox",
     ),
     sample!(
         ToggleButton,
@@ -436,16 +374,15 @@ pub(super) const ITEMS: &[Sample] = &[
         "Keeps a button pressed until toggled off.",
         "Pin and unpin an item",
         128.,
-        r#"    use fluent_ui::{CommandItem, draw::rect_f};
-
+        r#"    use fluent_ui::CommandItem;
     let pinned = false;
     let disabled = false;
     let button = CommandItem::new("Pin", 1)
         .icon("\u{E718}").enabled(!disabled);
-    let r = rect_f(ui.left, 0., 120., 32.);
-    ui.command_toggle(r, button, pinned);
-    let r = rect_f(ui.left, 44., 188., 32.);
-    ui.checkbox(r, "Disable button", 2, disabled);"#,
+    View::stack(12., [
+        View::command_toggle(button, pinned),
+        View::checkbox("Disable button", 2, disabled),
+    ])"#,
     ),
     sample!(
         DropDownButton,
@@ -454,15 +391,14 @@ pub(super) const ITEMS: &[Sample] = &[
         "Opens a menu of related commands.",
         "Choose a sort order",
         96.,
-        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
-    let r = rect_f(ui.left, 0., 144., 32.);
+        r#"    use fluent_ui::CommandItem as Item;
     let sort = Item::new("Sort by", 1).icon("\u{E8CB}");
-    ui.drop_down_button(r, sort, &[
+    View::drop_down_button(sort, [
         Item::new("Name", 2),
         Item::new("Date modified", 3),
         Item::new("Size", 4),
         Item::new("Relevance", 5).enabled(false),
-    ]);"#,
+    ])"#,
     ),
     sample!(
         SplitButton,
@@ -471,18 +407,17 @@ pub(super) const ITEMS: &[Sample] = &[
         "Pairs a primary action with a menu.",
         "Choose a color, then apply it",
         96.,
-        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
-    let r = rect_f(ui.left, 0., 176., 32.);
+        r#"    use fluent_ui::CommandItem as Item;
     let choices = [
         Item::new("Accent", 3),
         Item::new("Success", 4),
         Item::new("Warning", 5),
     ];
-    ui.split_button(r,
+    View::split_button(
         Item::new("Apply accent", 1).icon("\u{E790}"),
         Item::new("Choose color", 2),
-        &choices,
-    );"#,
+        choices,
+    )"#,
     ),
     sample!(
         CommandBar,
@@ -491,8 +426,7 @@ pub(super) const ITEMS: &[Sample] = &[
         "Moves extra actions into an overflow menu.",
         "A file toolbar that adapts to the available width",
         112.,
-        r#"    use fluent_ui::{CommandItem as Item, draw::rect_f};
-    let r = rect_f(ui.left, 0., ui.card_width(), 56.);
+        r#"    use fluent_ui::CommandItem as Item;
     let actions = [
         Item::new("New", 1).icon("\u{E710}"),
         Item::new("Open", 2).icon("\u{E8E5}"),
@@ -500,9 +434,9 @@ pub(super) const ITEMS: &[Sample] = &[
         Item::new("Print", 4).icon("\u{E749}"),
     ];
     let more = Item::new("More commands", 5);
-    ui.command_bar(r, "File", &actions, more, &[
+    View::command_bar("File", actions, more, [
         Item::new("Share", 6).icon("\u{E72D}"),
         Item::new("Details", 7).icon("\u{E946}"),
-    ]);"#,
+    ])"#,
     ),
 ];
