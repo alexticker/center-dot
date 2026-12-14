@@ -3,6 +3,7 @@
 mod actions;
 mod canvas;
 mod color;
+mod editors;
 mod feedback;
 mod flyouts;
 mod navigation;

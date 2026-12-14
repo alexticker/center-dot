@@ -13,9 +13,19 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
         placeholder: &str,
         state: &SearchBox,
     ) {
-        self.text_field(area, id, placeholder, &state.edit, true);
-        let p = self.pal;
+        let w = area.right - area.left;
         let h = area.bottom - area.top;
+        if w <= 0. || h <= 0. {
+            return;
+        }
+        // Reserve the trailing icon only when the remaining text area is
+        // usable. A narrow field must never register a button over a sibling.
+        let show_icon = w > 50. && h >= 16.;
+        self.text_field(area, id, placeholder, &state.edit, show_icon);
+        if !show_icon {
+            return;
+        }
+        let p = self.pal;
         let populated = !state.text().is_empty();
         let icon = rect_f(area.right - 31., area.top + 2., 29., h - 4.);
         if populated {
