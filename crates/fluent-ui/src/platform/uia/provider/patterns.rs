@@ -64,6 +64,7 @@ impl IRangeValueProvider_Impl for Child_Impl {
         Ok(f64::from(crate::primitives::range_step(lo, hi)))
     }
     fn SmallChange(&self) -> Result<f64> {
+        self.range()?;
         Ok(1.)
     }
 }
@@ -96,6 +97,7 @@ impl IValueProvider_Impl for Child_Impl {
         }
     }
     fn IsReadOnly(&self) -> Result<BOOL> {
+        self.node()?;
         Ok(false.into())
     }
 }

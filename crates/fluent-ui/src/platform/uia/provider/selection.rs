@@ -35,6 +35,7 @@ impl ISelectionItemProvider_Impl for Child_Impl {
         self.Select()
     }
     fn RemoveFromSelection(&self) -> Result<()> {
+        self.node()?;
         Err(operation_error())
     }
     fn IsSelected(&self) -> Result<BOOL> {

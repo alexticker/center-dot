@@ -42,7 +42,12 @@ fn native_fragment_navigation_and_range_validation() -> Result<()> {
         for value in [-1., 101., f64::NAN] {
             assert_eq!(range.SetValue(value).unwrap_err().code(), E_INVALIDARG);
         }
+        assert_eq!(range.SmallChange()?, 1.);
         tree.data.lock().unwrap().publish(vec![button("settings")]);
+        assert_eq!(
+            range.SmallChange().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
         assert_eq!(
             range.Value().unwrap_err().code().0 as u32,
             UIA_E_ELEMENTNOTAVAILABLE
@@ -495,4 +500,239 @@ fn repeated_ambiguous_frames_cannot_reuse_provider_ids() {
         snapshot.publish(vec![button("same"), button("same")]);
         assert!(previous.iter().all(|&id| snapshot.index(id).is_none()));
     }
+}
+
+#[test]
+fn a_provider_tracks_button_enablement_and_progress_mode_without_changing_identity() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let root: IRawElementProviderFragment = tree.root().into();
+    let publish = |enabled| {
+        let mut action = button("start").with_focusable(enabled);
+        action.focus = enabled;
+        let mut status = button("status").with_focusable(false);
+        status.kind = if enabled {
+            Kind::Progress(0, 100, 100)
+        } else {
+            action.kind = Kind::DisabledButton;
+            Kind::Indeterminate
+        };
+        tree.data.lock().unwrap().publish(vec![action, status]);
+    };
+    publish(true);
+    unsafe {
+        let action: IRawElementProviderSimple =
+            root.Navigate(NavigateDirection_FirstChild)?.cast()?;
+        let status: IRawElementProviderSimple =
+            root.Navigate(NavigateDirection_LastChild)?.cast()?;
+        for enabled in [true, false, true] {
+            publish(enabled);
+            assert_eq!(
+                i32::try_from(&action.GetPropertyValue(UIA_ControlTypePropertyId)?)?,
+                UIA_ButtonControlTypeId.0
+            );
+            assert_eq!(
+                i32::try_from(&status.GetPropertyValue(UIA_ControlTypePropertyId)?)?,
+                UIA_ProgressBarControlTypeId.0
+            );
+            for flag in [
+                UIA_IsKeyboardFocusablePropertyId,
+                UIA_HasKeyboardFocusPropertyId,
+            ] {
+                assert_eq!(bool::try_from(&action.GetPropertyValue(flag)?)?, enabled);
+                assert!(!bool::try_from(&status.GetPropertyValue(flag)?)?);
+            }
+            assert_eq!(
+                action.GetPatternProvider(UIA_InvokePatternId).is_ok(),
+                enabled
+            );
+            assert_eq!(
+                status.GetPatternProvider(UIA_RangeValuePatternId).is_ok(),
+                enabled
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn queued_expand_and_collapse_do_not_toggle_an_already_satisfied_state() {
+    for control in [Kind::Combo, Kind::Expander] {
+        let mut snapshot = Snapshot::default();
+        let frame = |open| {
+            let mut node = button("disclosure");
+            node.kind = control(open);
+            vec![node]
+        };
+        snapshot.publish(frame(false));
+        let id = snapshot.nodes[0].id;
+        for desired in [true, false] {
+            for _ in 0..2 {
+                snapshot
+                    .pending
+                    .push_back((id, Request::Activate, Some(desired)));
+            }
+            assert_eq!(snapshot.take().unwrap().request, Request::Activate);
+            snapshot.publish(frame(desired));
+            assert!(snapshot.take().is_none());
+            assert!(snapshot.pending.is_empty());
+        }
+    }
+}
+
+#[test]
+fn edit_providers_reject_invalid_values_and_follow_the_live_snapshot() -> Result<()> {
+    use windows_core::{HSTRING, PCWSTR, w};
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let frame = |query: &str| {
+        let mut edit = button("offset");
+        edit.kind = Kind::Edit(-9999, 9999, "-3".into());
+        let mut search = button("search");
+        search.kind = Kind::Search(query.into());
+        vec![edit, search]
+    };
+    tree.data.lock().unwrap().publish(frame("中文😀"));
+    let root: IRawElementProviderFragment = tree.root().into();
+    unsafe {
+        let edit: IRawElementProviderSimple =
+            root.Navigate(NavigateDirection_FirstChild)?.cast()?;
+        assert!(edit.GetPatternProvider(UIA_RangeValuePatternId).is_err());
+        let offset: IValueProvider = edit.GetPatternProvider(UIA_ValuePatternId)?.cast()?;
+        let field: IRawElementProviderSimple =
+            root.Navigate(NavigateDirection_LastChild)?.cast()?;
+        let search: IValueProvider = field.GetPatternProvider(UIA_ValuePatternId)?.cast()?;
+        assert_eq!(String::from_utf16(&offset.Value()?).unwrap(), "-3");
+        assert_eq!(String::from_utf16(&search.Value()?).unwrap(), "中文😀");
+        assert!(!search.IsReadOnly()?.as_bool());
+        for bad in [
+            w!("-10000"),
+            w!("10000"),
+            w!("3.5"),
+            w!("2147483648"),
+            w!(" "),
+        ] {
+            assert_eq!(offset.SetValue(bad).unwrap_err().code(), E_INVALIDARG);
+        }
+        let invalid_utf16 = [0xd800u16, 0];
+        let long = HSTRING::from("😀".repeat(crate::primitives::search::LIMIT + 1));
+        for bad in [
+            PCWSTR::null(),
+            PCWSTR(invalid_utf16.as_ptr()),
+            w!("a\nb"),
+            PCWSTR(long.as_ptr()),
+        ] {
+            assert_eq!(search.SetValue(bad).unwrap_err().code(), E_INVALIDARG);
+        }
+        assert!(tree.data.lock().unwrap().pending.is_empty());
+        tree.data.lock().unwrap().publish(frame("new"));
+        assert_eq!(String::from_utf16(&search.Value()?).unwrap(), "new");
+        tree.data.lock().unwrap().publish(vec![]);
+        assert_eq!(
+            search.IsReadOnly().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn tabs_keep_a_single_required_selection_and_detach_removed_items() -> Result<()> {
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let frame = |first_selected| {
+        let mut a = button("a").with_parent(0);
+        a.kind = Kind::TabItem(first_selected);
+        let mut b = button("b").with_parent(0);
+        b.kind = Kind::TabItem(!first_selected);
+        vec![region("tabs", Container::Tab), a, b]
+    };
+    tree.data.lock().unwrap().publish(frame(true));
+    let root: IRawElementProviderFragment = tree.root().into();
+    unsafe {
+        let tabs = root.Navigate(NavigateDirection_FirstChild)?;
+        let group: IRawElementProviderSimple = tabs.cast()?;
+        let selection: ISelectionProvider =
+            group.GetPatternProvider(UIA_SelectionPatternId)?.cast()?;
+        assert!(!selection.CanSelectMultiple()?.as_bool());
+        assert!(selection.IsSelectionRequired()?.as_bool());
+        let a: IRawElementProviderSimple = tabs.Navigate(NavigateDirection_FirstChild)?.cast()?;
+        let item: ISelectionItemProvider =
+            a.GetPatternProvider(UIA_SelectionItemPatternId)?.cast()?;
+        item.AddToSelection()?;
+        assert_eq!(
+            item.RemoveFromSelection().unwrap_err().code().0 as u32,
+            UIA_E_INVALIDOPERATION
+        );
+        tree.data.lock().unwrap().publish(frame(false));
+        assert!(!item.IsSelected()?.as_bool());
+        assert_eq!(
+            item.AddToSelection().unwrap_err().code().0 as u32,
+            UIA_E_INVALIDOPERATION
+        );
+        assert!(tree.data.lock().unwrap().pending.is_empty());
+        tree.data.lock().unwrap().publish(vec![]);
+        assert_eq!(
+            item.RemoveFromSelection().unwrap_err().code().0 as u32,
+            UIA_E_ELEMENTNOTAVAILABLE
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn focus_and_runtime_ids_follow_the_instance_across_reordering() -> Result<()> {
+    use windows::Win32::System::{
+        Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound, SafeArrayGetVartype},
+        Variant::VT_I4,
+    };
+    let tree = Tree {
+        hwnd: 0,
+        data: Arc::default(),
+    };
+    let root: IRawElementProviderFragmentRoot = tree.root().into();
+    let focused_id = || -> Result<[i32; 2]> {
+        unsafe {
+            let id = root.GetFocus()?.GetRuntimeId()?;
+            let mut parts = [0i32; 2];
+            assert_eq!(SafeArrayGetVartype(id)?, VT_I4);
+            assert_eq!(SafeArrayGetUBound(id, 1)?, 1);
+            for (index, part) in parts.iter_mut().enumerate() {
+                SafeArrayGetElement(id, &(index as i32), std::ptr::from_mut(part).cast())?;
+            }
+            SafeArrayDestroy(id)?;
+            Ok(parts)
+        }
+    };
+    let mut a = button("a");
+    let mut b = button("b");
+    assert!(focused_id().is_err());
+    a.focus = true;
+    tree.data
+        .lock()
+        .unwrap()
+        .publish(vec![a.clone(), b.clone()]);
+    let first = focused_id()?;
+    assert_eq!(first[0], UiaAppendRuntimeId as i32);
+    tree.data
+        .lock()
+        .unwrap()
+        .publish(vec![b.clone(), a.clone()]);
+    assert_eq!(focused_id()?, first);
+    b.focus = true;
+    a.focus = false;
+    tree.data.lock().unwrap().publish(vec![b, a]);
+    assert_ne!(focused_id()?, first);
+    tree.data.lock().unwrap().dead = true;
+    assert_eq!(
+        focused_id().unwrap_err().code().0 as u32,
+        UIA_E_ELEMENTNOTAVAILABLE
+    );
+    Ok(())
 }
