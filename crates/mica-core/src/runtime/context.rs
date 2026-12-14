@@ -1,5 +1,5 @@
 //! Drawing resources for a single element projection.
-use crate::{Input, draw::*, theme::ThemePalette};
+use crate::{WindowRuntime, draw::*, theme::ThemePalette};
 use windows::Win32::Graphics::{
     Direct2D::{
         Common::{D2D_RECT_F, D2D1_COLOR_F as Color},
@@ -49,11 +49,11 @@ pub fn rgb(c: u32) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
 /// Application views only receive immutable [crate::ViewContext] inputs.
 /// Coordinates are in device-independent pixels.
 #[non_exhaustive]
-pub struct Ui<'a, A, P> {
+pub struct WidgetContext<'a, A, P> {
     pub rt: &'a ID2D1RenderTarget,
     pub dw: &'a IDWriteFactory,
     pub pal: &'a ThemePalette,
-    pub input: &'a mut Input<A, P>,
+    pub input: &'a mut WindowRuntime<A, P>,
     pub width: f32,
     pub height: f32,
     pub scale: f32,
@@ -61,11 +61,11 @@ pub struct Ui<'a, A, P> {
     pub padding: f32,
 }
 
-impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'a, A, P> {
+impl<'a, A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'a, A, P> {
     /// Native, custom and offscreen hosts all start at the client edges.
     pub(crate) fn new(
         surface: Surface<'a>,
-        input: &'a mut Input<A, P>,
+        input: &'a mut WindowRuntime<A, P>,
         width: f32,
         height: f32,
         scale: f32,

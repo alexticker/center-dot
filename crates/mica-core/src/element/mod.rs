@@ -6,46 +6,18 @@ pub mod builders;
 mod component;
 pub mod custom;
 mod layout;
-pub(crate) mod live;
+pub(crate) use layout::during_presentation;
 mod observe;
 mod repeater;
+mod retained;
 pub use repeater::ItemsRepeater;
 
 use crate::{
-    Key, Surface, Ui,
-    draw::rect_f,
+    Key, Surface, WidgetContext,
     layout::{Constraints, Size},
-    reactive::Runtime,
-    theme::ThemePalette,
     uia::Kind,
 };
 pub use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
-
-/// Immutable inputs for building a view. No native drawing target or mutable
-/// input state is available to application code during this phase.
-#[derive(Clone)]
-pub struct ViewContext<A> {
-    pub width: f32,
-    pub height: f32,
-    pub left: f32,
-    pub padding: f32,
-    pub scale: f32,
-    pub pal: ThemePalette,
-    pub focus: Option<A>,
-    pub runtime: Runtime,
-    pub scroll: f32,
-}
-impl<A> ViewContext<A> {
-    pub fn right(&self) -> f32 {
-        self.width - self.padding
-    }
-    pub fn content_width(&self) -> f32 {
-        (self.right() - self.left).max(0.)
-    }
-    pub fn bounds(&self) -> Rect {
-        rect_f(0., 0., self.width, self.height)
-    }
-}
 
 type Measure<'a> = Box<dyn Fn(Constraints) -> Size + 'a>;
 /// A declarative subtree. Geometry belongs to the parent. Use `at` for an
@@ -54,6 +26,9 @@ type Measure<'a> = Box<dyn Fn(Constraints) -> Size + 'a>;
 pub struct Element<'a, A, P = ()> {
     trace: crate::input::inspector::Measurement,
     pending: std::cell::Cell<bool>,
+    // Conservative summary computed at construction. A pure static tree
+    // can paint directly without retaining a second copy of its visuals.
+    pub(crate) may_bind: bool,
     node: Box<dyn layout::Node<A, P> + 'a>,
     key: Option<Key>,
     slot: Option<Rect>,
@@ -63,7 +38,7 @@ pub struct Element<'a, A, P = ()> {
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// Declare a leaf with access to input and paint resources during projection.
     /// Use [Self::with_content] when its desired size depends on borrowed state.
-    pub fn widget(present: impl FnOnce(&mut Ui<'_, A, P>, Rect) + 'a) -> Self {
+    pub fn widget(present: impl FnOnce(&mut WidgetContext<'_, A, P>, Rect) + 'a) -> Self {
         Self::with_content((), |_, _| Size::default(), move |(), ui, r| present(ui, r))
     }
     pub fn empty() -> Self {
@@ -113,14 +88,18 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
 
     /// Resolve local state before a custom host asks for intrinsic sizes.
     /// Ordinary panels and decorators propagate this step automatically.
-    pub fn prepare(&self, ui: &mut Ui<'_, A, P>) {
+    pub fn prepare(&self, ui: &mut WidgetContext<'_, A, P>) {
         if self.pending.get() {
             let parent = crate::input::mount::Parent::of(ui.input.parent);
             self.prepare_under(ui.input, parent);
         }
     }
 
-    fn prepare_under(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+    fn prepare_under(
+        &self,
+        input: &mut crate::WindowRuntime<A, P>,
+        parent: crate::input::mount::Parent,
+    ) {
         if !self.pending.replace(false) {
             return;
         }
@@ -131,10 +110,10 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         self.node.prepare(input, parent);
     }
 
-    pub fn present(self, ui: &mut Ui<'_, A, P>, parent: Rect) {
+    pub fn present(self, ui: &mut WidgetContext<'_, A, P>, parent: Rect) {
         self.prepare(ui);
         let area = self.slot.unwrap_or(parent);
-        ui.input.stats.visited += 1;
+        ui.input.frame.stats.visited += 1;
         let damage = ui.input.project_area(area);
         let paint = self.node.paint();
         if matches!(paint, layout::Paint::Immediate) {
@@ -142,6 +121,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         }
         let painted = ui
             .input
+            .frame
             .paint_clip
             .is_none_or(|clip| damage.intersects(clip))
             && !matches!(paint, layout::Paint::Children);
@@ -149,9 +129,9 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
             ui.input.trace_element(self.key, area, self.trace, painted);
         }
         if painted {
-            ui.input.stats.painted += 1;
+            ui.input.frame.stats.painted += 1;
         }
-        let render = |ui: &mut Ui<'_, A, P>| self.node.present(ui, area, damage);
+        let render = |ui: &mut WidgetContext<'_, A, P>| self.node.present(ui, area, damage);
         if let Some(key) = self.key {
             ui.keyed(key, render)
         } else {
@@ -162,11 +142,15 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     /// A custom visual has no access to input registration. The renderer
     /// can skip it entirely when the invalid region misses its bounds.
     pub fn canvas(paint: impl FnOnce(Surface<'_>, Rect) + 'a) -> Self {
-        Self::widget(move |ui, r| {
-            if ui.input.needs_paint(r) {
-                paint(ui.surface(), r)
-            }
-        })
+        Self::with_content(
+            (),
+            |_, _| Default::default(),
+            move |(), ui, r| {
+                if ui.input.needs_paint(r) {
+                    paint(ui.surface(), r)
+                }
+            },
+        )
     }
     pub fn viewport(self, dx: f32, dy: f32, clip: Rect) -> Self {
         self.scope(move |child, ui, r| ui.viewport(dx, dy, clip, |ui| child.present(ui, r)))
@@ -205,76 +189,15 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         paint: impl FnOnce(Surface<'_>, Rect, f32, bool) + 'a,
     ) -> Self {
         let text = name.into();
-        Self::widget(move |ui, r| {
-            let (over, down) = ui.input.register(r, id, || (text, kind));
-            if ui.input.needs_paint(r) {
-                paint(ui.surface(), r, over, down)
-            }
-        })
-    }
-}
-
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
-    pub fn context(&self, scroll: f32) -> ViewContext<A> {
-        ViewContext {
-            width: self.width,
-            height: self.height,
-            left: self.left,
-            padding: self.padding,
-            scale: self.scale,
-            pal: *self.pal,
-            focus: self.input.focus,
-            runtime: self.input.reactive().clone(),
-            scroll: scroll.max(0.),
-        }
-    }
-    pub(crate) fn present<'a>(&mut self, root: Element<'a, A, P>, fixed: fn(A) -> bool)
-    where
-        A: 'a,
-        P: 'a,
-    {
-        self.input
-            .motion
-            .start_frame(self.input.clock.unwrap_or_else(std::time::Instant::now));
-        let area = rect_f(0., 0., self.width, self.height);
-        self.input.client_pixels = Some((
-            (self.width * self.scale).round() as i32,
-            (self.height * self.scale).round() as i32,
-        ));
-        self.input.scene = Some(live::Scene::new(self));
-        layout::during_presentation(|| root.present(self, area));
-        self.finish(fixed);
-        live::Scene::commit(self);
-    }
-}
-
-/// One presentation on a custom Direct2D host. Only the completed
-/// declaration reaches the renderer. A frame can be consumed exactly once.
-pub struct Frame<'r, A, P>(Ui<'r, A, P>);
-impl<'r, A: Copy + PartialEq, P: Copy + PartialEq> Frame<'r, A, P> {
-    pub fn new(
-        surface: Surface<'r>,
-        input: &'r mut crate::Input<A, P>,
-        width: f32,
-        height: f32,
-        scale: f32,
-    ) -> Self {
-        Self(Ui::new(surface, input, width, height, scale))
-    }
-    pub fn margins(mut self, left: f32, padding: f32) -> Self {
-        self.0.left = left;
-        self.0.padding = padding;
-        self
-    }
-    pub fn show<'a>(
-        mut self,
-        scroll: f32,
-        fixed: fn(A) -> bool,
-        view: impl FnOnce(ViewContext<A>) -> Element<'a, A, P>,
-    ) where
-        A: 'a,
-        P: 'a,
-    {
-        self.0.show(scroll, fixed, view);
+        Self::with_content(
+            (),
+            |_, _| Default::default(),
+            move |(), ui, r| {
+                let (over, down) = ui.input.register(r, id, || (text, kind));
+                if ui.input.needs_paint(r) {
+                    paint(ui.surface(), r, over, down)
+                }
+            },
+        )
     }
 }

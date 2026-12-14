@@ -1,7 +1,7 @@
 //! Nested wheel routing uses the same transforms and clips as hit testing.
-use super::{Hit, Input, Phase, Rect};
+use super::{Hit, Phase, Rect, WindowRuntime};
 use crate::{
-    Element, Key, ScrollBar, Ui,
+    Element, Key, ScrollBar, WidgetContext,
     draw::{fill_rounded_rect, hit_test, rect_f},
     layout::{Constraints, Size},
 };
@@ -92,7 +92,7 @@ impl Scrolls {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub(crate) fn scroll_unchanged(&self, scroll: f32) -> bool {
         self.scrolls.reveal.is_none()
             && self.scroll_position() == scroll
@@ -183,7 +183,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             bar = self.scrollbar(height, offset);
         }
         self.scrolls.offset = offset;
-        if let Some((width, _)) = self.client_pixels {
+        if let Some((width, _)) = self.frame.client_pixels {
             let viewport = rect_f(0., top, width as f32 / self.scale, height - top);
             self.track_scroll(None, offset.into(), viewport);
         }
@@ -320,7 +320,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     /// Register the text viewport without including the editor's own hit
     /// rectangle in the nested scroll targets.
     pub fn editor_scope(&mut self, area: Rect, offset: &ScrollOffset, limit: f64) {
@@ -392,9 +392,9 @@ mod tests {
     use super::*;
     #[test]
     fn dragging_a_nested_thumb_survives_relayout_and_cancels_on_removal() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let scroll = ScrollOffset::default();
-        let draw = |input: &mut Input<u8>| {
+        let draw = |input: &mut WindowRuntime<u8>| {
             input.begin_pass(false);
             input.begin_scroll(rect_f(10., 40., 100., 100.), &scroll, 300.);
             input.register(rect_f(10., 40., 100., 100.), 1, || unreachable!());
@@ -419,7 +419,7 @@ mod tests {
     }
     #[test]
     fn wheel_respects_clips_and_bubbles_only_to_ancestors() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let outer = ScrollOffset::default();
         let first = ScrollOffset::default();
         let inner = ScrollOffset::default();
@@ -443,7 +443,7 @@ mod tests {
     }
     #[test]
     fn reveal_maps_the_target_back_for_the_outer_scroller() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let scroll = ScrollOffset::default();
         input.begin_pass(false);
         input.begin_scroll(rect_f(10., 100., 90., 90.), &scroll, 800.);

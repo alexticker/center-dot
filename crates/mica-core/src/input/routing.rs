@@ -1,8 +1,8 @@
 //! Per-projection routes point at retained control state on the owning node.
 //! Only controls with custom input handling register here. Plain targets do
 //! not carry a callback or allocate a state object.
-use super::{Input, Navigation, NodeId};
-use crate::{Ui, theme::ThemePalette};
+use super::{Navigation, NodeId, WindowRuntime};
+use crate::{WidgetContext, theme::ThemePalette};
 use std::{any::TypeId, ops::Range, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -18,11 +18,15 @@ pub trait Behavior<A, P>: Default + 'static {
     /// A nonmodal surface keeps text input on its owner while painting
     /// suggestions above siblings and outside the containing scroll clip.
     const NONMODAL: bool = false;
-    fn event(input: &mut Input<A, P>, owner: NodeId, event: ControlEvent<A>) -> Navigation<A>;
-    fn paint_layer(_ui: &mut Ui<'_, A, P>, _owner: NodeId) {}
+    fn event(
+        input: &mut WindowRuntime<A, P>,
+        owner: NodeId,
+        event: ControlEvent<A>,
+    ) -> Navigation<A>;
+    fn paint_layer(_ui: &mut WidgetContext<'_, A, P>, _owner: NodeId) {}
 }
 
-type Handler<A, P> = fn(&mut Input<A, P>, NodeId, ControlEvent<A>) -> Navigation<A>;
+type Handler<A, P> = fn(&mut WindowRuntime<A, P>, NodeId, ControlEvent<A>) -> Navigation<A>;
 
 #[derive(Clone)]
 pub(super) struct Route<A, P> {
@@ -31,12 +35,12 @@ pub(super) struct Route<A, P> {
     proxy: Option<NodeId>,
     kind: TypeId,
     event: Handler<A, P>,
-    paint: fn(&mut Ui<'_, A, P>, NodeId),
+    paint: fn(&mut WidgetContext<'_, A, P>, NodeId),
     nonmodal: bool,
     palette: Option<Rc<ThemePalette>>,
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     // Action values may borrow from the host. Keep them in a reusable
     // projection buffer instead of imposing A: 'static on the runtime.
     pub fn record_actions(&mut self, items: impl Iterator<Item = A>) -> Range<usize> {
@@ -135,7 +139,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             == Navigation::Handled
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     fn paint_route(&mut self, route: Route<A, P>) {
         if let Some(palette) = route.palette {
             self.with_palette(&palette, |ui| (route.paint)(ui, route.owner));
@@ -184,11 +188,11 @@ mod tests {
     impl<const FLOAT: bool> Behavior<u8, ()> for Popup<FLOAT> {
         const NONMODAL: bool = FLOAT;
 
-        fn event(_: &mut Input<u8>, _: NodeId, _: ControlEvent<u8>) -> Navigation<u8> {
+        fn event(_: &mut WindowRuntime<u8>, _: NodeId, _: ControlEvent<u8>) -> Navigation<u8> {
             Navigation::Pass
         }
 
-        fn paint_layer(ui: &mut Ui<'_, u8, ()>, owner: NodeId) {
+        fn paint_layer(ui: &mut WidgetContext<'_, u8, ()>, owner: NodeId) {
             let column = ui.input.command(owner).unwrap();
             let area = rect_f(8. + f32::from(column) * 40., 64., 24., text_size(10.));
             fill_rect(ui.rt, area, ui.pal.accent);
@@ -203,16 +207,20 @@ mod tests {
     }
 
     fn trigger<const FLOAT: bool>(command: u8) -> Element<'static, u8> {
-        Element::widget(move |ui, area| {
-            let owner = ui
-                .input
-                .button_base(area, command, || ("Show".into(), Kind::Button))
-                .node;
-            ui.input.bind_behavior::<Popup<FLOAT>>(owner, None);
-            if !FLOAT {
-                ui.input.open_control_layer(owner, Policy::FLYOUT);
-            }
-        })
+        Element::with_content(
+            (),
+            |_, _| Default::default(),
+            move |(), ui, area| {
+                let owner = ui
+                    .input
+                    .button_base(area, command, || ("Show".into(), Kind::Button))
+                    .node;
+                ui.input.bind_behavior::<Popup<FLOAT>>(owner, None);
+                if !FLOAT {
+                    ui.input.open_control_layer(owner, Policy::FLYOUT);
+                }
+            },
+        )
         .sized(30., 16.)
     }
 

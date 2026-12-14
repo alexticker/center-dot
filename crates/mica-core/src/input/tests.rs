@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-fn project(input: &mut Input<u8>, items: &[(u64, u8)]) {
+fn project(input: &mut WindowRuntime<u8>, items: &[(u64, u8)]) {
     input.begin_pass(true);
     for (i, &(key, action)) in items.iter().enumerate() {
         input.register_keyed(
@@ -21,7 +21,7 @@ fn project(input: &mut Input<u8>, items: &[(u64, u8)]) {
 
 #[test]
 fn reordered_focus_and_arrow_navigation_follow_nodes_with_repeated_commands() {
-    let mut input = Input::default();
+    let mut input = WindowRuntime::default();
     project(&mut input, &[(10, 1), (20, 1), (30, 1)]);
     let id = input.node_at(1).unwrap();
     assert!(input.focus_node(id));
@@ -43,8 +43,8 @@ fn reordered_focus_and_arrow_navigation_follow_nodes_with_repeated_commands() {
 
 #[test]
 fn projection_index_rejects_retired_slots_foreign_windows_and_truncated_overlays() {
-    let mut input = Input::<u8>::default();
-    let mut foreign = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
+    let mut foreign = WindowRuntime::<u8>::default();
     project(&mut input, &[(1, 10), (2, 20)]);
     project(&mut foreign, &[(1, 10), (2, 20)]);
     let anchor = input.node_at(0).unwrap();
@@ -72,7 +72,7 @@ fn projection_index_rejects_retired_slots_foreign_windows_and_truncated_overlays
 
 #[test]
 fn pointer_capture_ends_on_removal_or_rebinding() {
-    let mut input = Input::default();
+    let mut input = WindowRuntime::default();
     for next in [&[(2, 1)][..], &[(1, 2)][..]] {
         project(&mut input, &[(1, 1)]);
         input.pointer(Phase::Down, (10., 10.), None, |_| false);
@@ -93,11 +93,11 @@ fn pointer_capture_ends_on_removal_or_rebinding() {
 fn switching_a_retained_controls_gesture_cancels_the_old_press() {
     use std::any::TypeId;
 
-    let mut input = Input::<u8>::default();
-    let project = |input: &mut Input<u8>, drag| {
+    let mut input = WindowRuntime::<u8>::default();
+    let project = |input: &mut WindowRuntime<u8>, drag| {
         input.begin_pass(false);
         let state = input.register_leaf(
-            TypeId::of::<u8>(),
+            crate::runtime::Identity::Leaf(TypeId::of::<u8>()),
             rect_f(0., 0., 80., 32.),
             1,
             Some(drag),
@@ -125,7 +125,7 @@ fn switching_a_retained_controls_gesture_cancels_the_old_press() {
 
 #[test]
 fn a_command_cannot_inherit_an_editors_keyboard_focus_even_without_uia() {
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     let area = rect_f(0., 0., 120., 32.);
     input.begin_pass(false);
     input.register_editor(area, 1, || unreachable!());
@@ -142,7 +142,7 @@ fn a_command_cannot_inherit_an_editors_keyboard_focus_even_without_uia() {
 
 #[test]
 fn retained_scopes_follow_parents_and_drop_child_subscriptions_first() {
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     let signal = input.reactive().signal(0);
     let builds = Cell::new(0);
     let log = Rc::new(RefCell::new(vec![]));
@@ -187,7 +187,7 @@ fn retained_scopes_follow_parents_and_drop_child_subscriptions_first() {
 
 #[test]
 fn repeated_actions_have_independent_toggle_animation_and_clipped_anchors() {
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     input.motion.enabled = true;
     input.motion.begin((), |_| false);
     input.begin_pass(false);
@@ -254,7 +254,7 @@ fn visible_bounds_clip_in_window_coordinates() {
 #[test]
 fn closing_a_window_disposes_children_before_their_owners() {
     let log = Rc::new(RefCell::new(vec![]));
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     input.begin_pass(false);
     let mount = |name| {
         let log = log.clone();

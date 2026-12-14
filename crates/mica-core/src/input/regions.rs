@@ -1,8 +1,8 @@
 //! Track client-space bounds at the same point as input projection. These
 //! coordinates include scrolling and nested transforms, never the paint tile.
-use super::{Input, Rect};
+use super::{Rect, WindowRuntime};
 use crate::{
-    Key, NodeId, Ui,
+    Key, NodeId, WidgetContext,
     damage::{self, Damage, DamageSet, PaintRegion},
     motion::FrameQueue,
 };
@@ -75,7 +75,7 @@ impl Dependencies {
     }
 }
 
-impl<A, P> Ui<'_, A, P> {
+impl<A, P> WidgetContext<'_, A, P> {
     /// A subtree can paint outside its assigned slot. Accumulate all
     /// projected slots in client pixels before restoring the parent scope.
     pub(crate) fn project_dependency(
@@ -91,7 +91,7 @@ impl<A, P> Ui<'_, A, P> {
         let initial = self.input.mapped_damage(area, self.scale);
         let outer = self.input.dependencies.collecting.replace(initial);
         project(self);
-        let client = self.input.client_pixels;
+        let client = self.input.frame.client_pixels;
         let scopes = &mut self.input.dependencies;
         let bounds = std::mem::replace(&mut scopes.collecting, outer).unwrap();
         scopes.include(bounds);
@@ -114,7 +114,7 @@ impl<A, P> Ui<'_, A, P> {
     }
 }
 
-impl<A, P> Input<A, P> {
+impl<A, P> WindowRuntime<A, P> {
     fn mapped_damage(&self, area: Rect, scale: f32) -> Damage {
         let vp = self.viewport();
         Damage::area(vp.intersect(vp.map(area)), scale)
@@ -144,7 +144,7 @@ impl<A, P> Input<A, P> {
         // A completely off-client rectangle does not schedule WM_PAINT.
         // UIA still needs a successful frame before publishing its new value.
         // Wake with the smallest valid region and replay its background.
-        if let Some((width, height)) = self.client_pixels
+        if let Some((width, height)) = self.frame.client_pixels
             && let Damage::Area(r) = damage
             && (r.left >= width || r.top >= height || r.bottom <= 0 || r.right <= 0)
         {
@@ -170,7 +170,8 @@ impl<A, P> Input<A, P> {
     /// Use after registering nodes and sampling animations. A skipped visual
     /// must still participate in tab order, input, and accessibility.
     pub fn needs_paint(&self, area: Rect) -> bool {
-        self.paint_clip
+        self.frame
+            .paint_clip
             .is_none_or(|clip| self.mapped_damage(area, self.scale).intersects(clip))
     }
 
@@ -216,13 +217,22 @@ impl<A, P> Input<A, P> {
             .set_damage_waker(move |damage| wake(damage.regions()));
     }
 
+    // Explicit invalidation means that view-owned data may have changed.
+    // Even if a signal wakes the same frame, it cannot replay old visuals.
+    fn invalidate_model(&self, damage: Damage) {
+        if let Some(scene) = &self.frame.scene {
+            scene.invalidate();
+        }
+        self.graph.wake(damage);
+    }
+
     /// Request a repaint of local DIPs. Native windows merge overlapping requests.
     pub fn invalidate(&self, area: Rect) {
-        self.graph.wake(self.mapped_damage(area, self.scale));
+        self.invalidate_model(self.mapped_damage(area, self.scale));
     }
 
     pub(super) fn finish_dependencies(&mut self) {
-        if let (Some(clip), Some(size)) = (self.paint_clip, self.client_pixels) {
+        if let (Some(clip), Some(size)) = (self.frame.paint_clip, self.frame.client_pixels) {
             let missing = self.dependencies.uncovered(clip, size);
             if missing != Damage::Empty {
                 self.dependencies.follow_up = true;
@@ -238,9 +248,6 @@ impl<A, P> Input<A, P> {
     /// Repaint all declared dependents in a single wake. Returns false if
     /// a key was missing from the last frame (e.g. during navigation).
     pub fn invalidate_keys(&self, keys: impl IntoIterator<Item = Key>) -> bool {
-        if let Some(scene) = &self.scene {
-            scene.invalidate();
-        }
         let mut damage = Damage::Empty;
         for key in keys {
             let Some(region) = self.dependencies.current.get(&Dependency::Field(key)) else {
@@ -252,12 +259,12 @@ impl<A, P> Input<A, P> {
             // Clipped controls may still need to publish an updated value.
             damage = Damage::Full;
         }
-        self.graph.wake(damage);
+        self.invalidate_model(damage);
         true
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     /// Match the canvas' actual drawing scale, including scaled-down windows.
     pub fn begin_paint(&mut self, hwnd: HWND, dpi: u32, dirty: RECT) {
         self.begin_paint_regions(hwnd, dpi, dirty.into());
@@ -274,20 +281,15 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 
     pub fn begin_offscreen_regions(&mut self, accessible: bool, dpi: u32, dirty: DamageSet) {
-        if self.accessible == accessible
-            && self.scale == dpi.max(1) as f32 / 96.
-            && !self.needs_follow_up()
-            && let Some(scene) = &self.scene
-            && scene.pending(dirty)
-        {
-            self.paint_clip = Some(dirty);
-            self.stats = Default::default();
-            self.changed = Some(Vec::new());
-            return;
+        let scale = dpi.max(1) as f32 / 96.;
+        let stable =
+            self.accessible == accessible && self.scale == scale && !self.needs_follow_up();
+        let path = self.frame.plan(dirty, stable);
+        if path != crate::FramePath::Replay {
+            self.begin_pass(accessible);
+            self.scale = scale;
         }
-        self.begin_pass(accessible);
-        self.scale = dpi.max(1) as f32 / 96.;
-        self.paint_clip = Some(dirty);
+        self.frame.begin(dirty, path);
     }
 
     pub(crate) fn node_damage(&self, id: NodeId) -> Damage {
@@ -303,7 +305,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
 
     /// Request the projected paint bounds of one control, including shadows.
     pub fn invalidate_node(&self, id: NodeId) {
-        self.graph.wake(self.node_damage(id));
+        self.invalidate_model(self.node_damage(id));
     }
 
     fn next_frame(&self) -> Damage {
@@ -338,7 +340,7 @@ mod tests {
 
     #[test]
     fn reentrant_damage_is_merged_and_delivered_after_the_current_callback() {
-        let input = Rc::new(Input::<u8>::default());
+        let input = Rc::new(WindowRuntime::<u8>::default());
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         input.set_offscreen_waker({
             let target = Rc::downgrade(&input);
@@ -376,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_dirty_binding_paints_one_leaf_and_keeps_both_input_and_uia_nodes() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let rt = input.reactive().clone();
         let value = rt.signal(0);
         let wake = Rc::new(Cell::new(Damage::Empty));
@@ -384,7 +386,7 @@ mod tests {
             let wake = wake.clone();
             move |rect| wake.set(rect)
         });
-        let draw = |input: &mut Input<u8>, clip: Option<RECT>| {
+        let draw = |input: &mut WindowRuntime<u8>, clip: Option<RECT>| {
             let source = value.clone();
             let mut canvas = crate::draw::D2dCanvas::new().unwrap();
             let mut destination = crate::draw::D2dCanvas::new().unwrap();
@@ -471,7 +473,7 @@ mod tests {
 
     #[test]
     fn batches_keep_distant_regions_and_unbounded_effects_win() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let rt = input.reactive().clone();
         let owner = rt.scope();
         let log = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -539,7 +541,7 @@ mod tests {
 
     #[test]
     fn active_group_and_busy_progress_share_a_frame_without_full_invalidation() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         input.motion.enabled = true;
         for id in 0..3 {
@@ -589,7 +591,7 @@ mod tests {
 
     #[test]
     fn clipped_hover_does_not_force_full_animation_frames() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         input.motion.enabled = true;
         input.push_viewport(0., -50., rect_f(0., 0., 200., 100.));
@@ -608,7 +610,7 @@ mod tests {
 
     #[test]
     fn caret_uses_client_dpi_and_clips_scrolled_text_before_rounding() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         input.scale = 1.5;
         input.push_viewport(10., -10., rect_f(10., 3., 80., 27.));

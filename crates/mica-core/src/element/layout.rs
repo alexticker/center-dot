@@ -12,7 +12,7 @@ pub(super) enum Pass {
 thread_local! {
     static PRESENTING: Cell<bool> = const {Cell::new(false)};
 }
-pub(super) fn during_presentation(f: impl FnOnce()) {
+pub(crate) fn during_presentation(f: impl FnOnce()) {
     struct Guard(bool);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -32,7 +32,17 @@ pub(super) enum Paint {
 // Every declaration follows this protocol, including panels and bindings.
 // Only presentation consumes it. Layout never registers input or draws.
 pub(super) trait Node<A, P> {
-    fn prepare(&self, _input: &mut crate::Input<A, P>, _parent: crate::input::mount::Parent) {}
+    /// Unknown controls may present dynamic descendants. Opt out when
+    /// the complete subtree is known to have no bound leaves.
+    fn may_bind(&self) -> bool {
+        true
+    }
+    fn prepare(
+        &self,
+        _input: &mut crate::WindowRuntime<A, P>,
+        _parent: crate::input::mount::Parent,
+    ) {
+    }
     fn paint(&self) -> Paint {
         Paint::Immediate
     }
@@ -46,7 +56,12 @@ pub(super) trait Node<A, P> {
         None
     }
     fn measure(&self, limits: Constraints) -> Size;
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage);
+    fn present(
+        self: Box<Self>,
+        ui: &mut WidgetContext<'_, A, P>,
+        area: Rect,
+        _damage: crate::damage::Damage,
+    );
 }
 
 struct Custom<T, M, F> {
@@ -57,17 +72,23 @@ struct Custom<T, M, F> {
 impl<A, P, T, M, F> Node<A, P> for Custom<T, M, F>
 where
     M: Fn(&T, Constraints) -> Size,
-    F: FnOnce(T, &mut Ui<'_, A, P>, Rect),
+    F: FnOnce(T, &mut WidgetContext<'_, A, P>, Rect),
 {
     fn measure(&self, limits: Constraints) -> Size {
         (self.measure)(&self.child, limits)
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
+    fn present(
+        self: Box<Self>,
+        ui: &mut WidgetContext<'_, A, P>,
+        area: Rect,
+        _damage: crate::damage::Damage,
+    ) {
         (self.present)(self.child, ui, area);
     }
 }
 
 struct Panel<'a, A, P, F> {
+    may_bind: bool,
     children: Vec<Element<'a, A, P>>,
     arrange: F,
     cache: Cell<Option<LayoutCache>>,
@@ -125,10 +146,13 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a, F> Node<A, P> for P
 where
     F: for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>),
 {
+    fn may_bind(&self) -> bool {
+        self.may_bind
+    }
     fn paint(&self) -> Paint {
         Paint::Children
     }
-    fn prepare(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+    fn prepare(&self, input: &mut crate::WindowRuntime<A, P>, parent: crate::input::mount::Parent) {
         for child in &self.children {
             child.prepare_under(input, parent);
         }
@@ -145,8 +169,13 @@ where
             .zip(self.slots(area))
             .find_map(|(child, slot)| child.section(key, slot))
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
-        ui.input.stats.arranged += 1;
+    fn present(
+        self: Box<Self>,
+        ui: &mut WidgetContext<'_, A, P>,
+        area: Rect,
+        _damage: crate::damage::Damage,
+    ) {
+        ui.input.frame.stats.arranged += 1;
         let slots = self.slots(area);
         for (child, slot) in self.children.into_iter().zip(slots) {
             child.present(ui, slot);
@@ -175,8 +204,10 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a, M, L, F> Node<A, P>
 where
     M: Fn(&Element<'a, A, P>, Constraints) -> Size,
     L: Fn(&Element<'a, A, P>, Key, Rect) -> Option<Rect>,
-    F: FnOnce(Element<'a, A, P>, &mut Ui<'_, A, P>, Rect),
+    F: FnOnce(Element<'a, A, P>, &mut WidgetContext<'_, A, P>, Rect),
 {
+    // A wrapper callback can present siblings besides its measured child,
+    // including bound page chrome. Keep the conservative node default.
     fn paint(&self) -> Paint {
         if matches!(self.kind, WrapperKind::Immediate) {
             Paint::Immediate
@@ -184,7 +215,7 @@ where
             Paint::Children
         }
     }
-    fn prepare(&self, input: &mut crate::Input<A, P>, parent: crate::input::mount::Parent) {
+    fn prepare(&self, input: &mut crate::WindowRuntime<A, P>, parent: crate::input::mount::Parent) {
         let parent = match self.kind {
             WrapperKind::Selection => {
                 parent.child(input, crate::runtime::Identity::Group("selection".into()))
@@ -200,7 +231,12 @@ where
     fn measure(&self, limits: Constraints) -> Size {
         (self.measure)(&self.child, limits)
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
+    fn present(
+        self: Box<Self>,
+        ui: &mut WidgetContext<'_, A, P>,
+        area: Rect,
+        _damage: crate::damage::Damage,
+    ) {
         (self.present)(self.child, ui, area)
     }
 }
@@ -212,10 +248,13 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         self.slot.is_none() && self.measure.is_none() && self.node.can_measure_children()
     }
 
+    /// A custom control with borrowed state or multiple input targets.
+    /// Measurement may run more than once. Only presentation registers targets.
+    /// Use [Self::retained] for a single target with replayable paint.
     pub fn with_content<T: 'a>(
         child: T,
         measure: impl Fn(&T, Constraints) -> Size + 'a,
-        present: impl FnOnce(T, &mut Ui<'_, A, P>, Rect) + 'a,
+        present: impl FnOnce(T, &mut WidgetContext<'_, A, P>, Rect) + 'a,
     ) -> Self {
         Self::node(
             Custom {
@@ -232,6 +271,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         Self {
             trace: Default::default(),
             pending: Cell::new(pending),
+            may_bind: node.may_bind(),
             node: Box::new(node),
             key: None,
             slot: None,
@@ -245,7 +285,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         self,
         measure: impl Fn(&Self, Constraints) -> Size + 'a,
         locate: impl Fn(&Self, Key, Rect) -> Option<Rect> + 'a,
-        present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a,
+        present: impl FnOnce(Self, &mut WidgetContext<'_, A, P>, Rect) + 'a,
         immediate: bool,
     ) -> Self {
         self.wrap_in(
@@ -264,7 +304,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         self,
         measure: impl Fn(&Self, Constraints) -> Size + 'a,
         locate: impl Fn(&Self, Key, Rect) -> Option<Rect> + 'a,
-        present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a,
+        present: impl FnOnce(Self, &mut WidgetContext<'_, A, P>, Rect) + 'a,
         kind: WrapperKind,
     ) -> Self {
         let pending = self.pending.get() || matches!(kind, WrapperKind::Selection);
@@ -302,13 +342,19 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     }
 
     /// A wrapper that adds its own paint commands.
-    pub fn decorate(self, present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a) -> Self {
+    pub fn decorate(
+        self,
+        present: impl FnOnce(Self, &mut WidgetContext<'_, A, P>, Rect) + 'a,
+    ) -> Self {
         self.wrap_child(Self::measure, Self::section, present, true)
     }
 
     /// A layout or input scope with no additional drawing. If the scope
     /// paints chrome, declare that coverage with WindowRuntime::immediate_paint.
-    pub fn scope(self, present: impl FnOnce(Self, &mut Ui<'_, A, P>, Rect) + 'a) -> Self {
+    pub fn scope(
+        self,
+        present: impl FnOnce(Self, &mut WidgetContext<'_, A, P>, Rect) + 'a,
+    ) -> Self {
         self.wrap_child(Self::measure, Self::section, present, false)
     }
 
@@ -335,9 +381,18 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         children: Vec<Self>,
         arrange: impl for<'b> Fn(Constraints, &[Element<'b, A, P>]) -> (Size, Vec<Rect>) + 'a,
     ) -> Self {
-        let pending = children.iter().any(|child| child.pending.get());
+        let mut pending = false;
+        let mut may_bind = false;
+        for child in &children {
+            pending |= child.pending.get();
+            may_bind |= child.may_bind;
+            if pending && may_bind {
+                break;
+            }
+        }
         Self::node(
             Panel {
+                may_bind,
                 children,
                 arrange,
                 cache: Cell::new(None),
@@ -443,7 +498,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rendering::tests::Label;
+    use crate::{draw::rect_f, reactive::Runtime, rendering::tests::Label};
     use std::cell::Cell;
 
     type Item<'a> = Element<'a, u8>;

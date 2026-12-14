@@ -1,6 +1,6 @@
 use super::{Element, Rect, layout::Node};
 use crate::{
-    Input, Key, Ui,
+    Key, WidgetContext, WindowRuntime,
     damage::{Damage, PaintRegion},
     input::mount::Parent,
     layout::{Constraints, Size},
@@ -40,7 +40,7 @@ where
     fn paint(&self) -> super::layout::Paint {
         super::layout::Paint::Children
     }
-    fn prepare(&self, input: &mut Input<A, P>, parent: Parent) {
+    fn prepare(&self, input: &mut WindowRuntime<A, P>, parent: Parent) {
         let parent = parent.child(
             input,
             Identity::Component(self.key, TypeId::of::<Option<Effect>>()),
@@ -58,7 +58,7 @@ where
             self.child().section(key, area)
         }
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: Damage) {
+    fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, _damage: Damage) {
         // The prepared declaration owns the value for this pass. Later
         // changes invalidate it, so the effect needs no second copy of it.
         let Self {
@@ -70,7 +70,12 @@ where
         } = *self;
         let child = child.into_inner().expect("prepare before projection");
         let region = PaintRegion::subtree();
-        let invalidate = ui.input.scene.as_ref().map(super::live::Scene::invalidator);
+        let invalidate = ui
+            .input
+            .frame
+            .scene
+            .as_ref()
+            .map(crate::rendering::scene::Scene::invalidator);
         ui.subscribe(
             key,
             |scope| {

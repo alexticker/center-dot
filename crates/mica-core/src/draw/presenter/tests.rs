@@ -288,7 +288,7 @@ fn native_window_presentation_cost_and_recovery() -> Result<()> {
         // The compositor can finish a retargeted visual without scheduling
         // another UI frame. Include the native frame queue in the idle check.
         let frames = crate::motion::FrameQueue::new(window.0);
-        let input = crate::Input::<u8>::default();
+        let input = crate::WindowRuntime::<u8>::default();
         input.schedule_frame(&frames);
         let mut paints = 0;
         let mut timers = 0;

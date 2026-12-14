@@ -20,14 +20,15 @@ pub mod testing;
 pub mod text;
 
 pub use builders::IntoElement;
-pub use element::{Element, Frame, ItemsRepeater, ViewContext, builders};
-pub use input::{Hit, Input, Pointer};
+pub use element::{Element, ItemsRepeater, builders};
+pub use input::{Hit, Pointer, WindowRuntime as Input};
 pub use platform::{color_dialog, dialog, ime, popup, uia, window};
 pub use rendering::damage;
+pub(crate) use runtime::diagnostics;
 pub use runtime::{
-    FrameStats, Key, NodeId, ScrollBar, Surface, WidgetContext, WindowRuntime, motion, rgb,
+    Frame, FramePath, FrameStats, Key, NodeId, RebuildReason, ScrollBar, Surface, ViewContext,
+    WidgetContext, WindowRuntime, motion, rgb,
 };
-pub(crate) use runtime::{WidgetContext as Ui, diagnostics};
 pub use style::theme;
 
 /// Common imports for layout and reactive components.

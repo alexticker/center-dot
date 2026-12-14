@@ -1,5 +1,5 @@
 //! Scroll geometry and nested transforms shared by layout, input and automation.
-use crate::Ui;
+use crate::WidgetContext;
 use windows::Win32::Graphics::Direct2D::{Common::D2D_RECT_F, D2D1_ANTIALIAS_MODE_ALIASED};
 use windows_numerics::Matrix3x2;
 
@@ -81,7 +81,7 @@ impl ScrollBar {
 
 // Restore both stacks on every exit, including unwinding out of a custom control.
 struct Viewport<'s, 'a, A: Copy + PartialEq, P: Copy + PartialEq> {
-    ui: &'s mut Ui<'a, A, P>,
+    ui: &'s mut WidgetContext<'a, A, P>,
     parent: Matrix3x2,
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Drop for Viewport<'_, '_, A, P> {
@@ -94,7 +94,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Drop for Viewport<'_, '_, A, P> {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     /// Clip in the parent's coordinates, then translate the child origin.
     /// Drawing, input and automation share these nested scopes. Controls keep
     /// using local coordinates, and the host's dimensions stay unchanged.
@@ -142,7 +142,7 @@ mod tests {
         };
 
         let mut canvas = D2dCanvas::new()?;
-        let mut input = crate::Input::<u8, ()>::default();
+        let mut input = crate::WindowRuntime::<u8, ()>::default();
         input.begin_pass(false);
         let pal = crate::theme::current_palette(false);
         let dc = unsafe { CreateCompatibleDC(None) };
@@ -150,7 +150,7 @@ mod tests {
         let bitmap = unsafe { CreateBitmap(300, 200, 1, 32, None) };
         let previous = unsafe { SelectObject(dc, bitmap.into()) };
         canvas.render(dc, 300, 200, 144, |rt, dw, _, width, height| {
-            let mut ui = Ui {
+            let mut ui = WidgetContext {
                 rt,
                 dw,
                 width,

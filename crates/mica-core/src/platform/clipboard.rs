@@ -1,5 +1,5 @@
 //! Native clipboard operations only run for explicit copy, cut or paste keys.
-use crate::primitives::{EditResult, NumberEdit, SearchBox, TextEdit};
+use crate::text::{EditResult, NumberEdit, SearchBox, TextEdit};
 use windows::Win32::{
     Foundation::{GlobalFree, HANDLE, HGLOBAL},
     System::{DataExchange::*, Memory::*},

@@ -1,6 +1,6 @@
 use super::*;
 use crate::WindowRuntime;
-use std::any::TypeId;
+use crate::runtime::Identity;
 
 pub(crate) struct Target<'a, A, P> {
     input: &'a mut WindowRuntime<A, P>,
@@ -27,11 +27,11 @@ pub(crate) fn project<A: Copy + PartialEq, P: Copy + PartialEq>(
     input: &mut WindowRuntime<A, P>,
     action: A,
     area: Rect,
-    ty: TypeId,
+    identity: Identity<A>,
     mode: Option<Drag>,
     describe: impl FnOnce() -> (String, Kind),
 ) -> Target<'_, A, P> {
-    let button = input.register_leaf(ty, area, action, mode, describe);
+    let button = input.register_leaf(identity, area, action, mode, describe);
     Target {
         input,
         action,

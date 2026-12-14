@@ -1,12 +1,12 @@
 //! A binding owns property evaluation and layout dependencies. The scene
 //! records final leaf projections independently of their parent layout.
-mod scene;
 use super::{
     Element, Rect,
     layout::{Node, Paint},
 };
+use crate::rendering::scene::{self, Record, Shared, Ticket};
 use crate::{
-    Key, Surface, Ui,
+    Key, Surface, WidgetContext,
     accessibility::Kind,
     damage::{Damage, PaintRegion},
     input::Drag,
@@ -14,19 +14,70 @@ use crate::{
     reactive::{Effect, Scope},
     rendering::{Interaction, Retained},
 };
-pub(crate) use scene::{Scene, update};
+
 use std::{
     any::TypeId,
     cell::{Cell, RefCell},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
-#[derive(Default)]
-struct Queue {
-    leaves: RefCell<Vec<usize>>,
-    rebuild: Cell<bool>,
+struct Visual<F>(F);
+
+impl<A: Copy + PartialEq, P: Copy + PartialEq, F: Fn(Surface<'_>, Rect) + 'static> Node<A, P>
+    for Visual<F>
+{
+    fn may_bind(&self) -> bool {
+        false
+    }
+    fn can_measure_children(&self) -> bool {
+        false
+    }
+    fn paint(&self) -> Paint {
+        Paint::Retained
+    }
+    fn measure(&self, _: Constraints) -> Size {
+        Size::default()
+    }
+    fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, damage: Damage) {
+        scene::record_visual(ui, area, damage, self.0);
+    }
 }
-type Shared = Rc<RefCell<dyn Record>>;
+
+struct Static<A, T> {
+    action: A,
+    value: T,
+}
+
+impl<A: Copy + PartialEq, P: Copy + PartialEq, T: Retained> Node<A, P> for Static<A, T> {
+    fn may_bind(&self) -> bool {
+        false
+    }
+    fn can_measure_children(&self) -> bool {
+        false
+    }
+    fn paint(&self) -> Paint {
+        Paint::Retained
+    }
+    fn measure(&self, limits: Constraints) -> Size {
+        self.value.measure(limits)
+    }
+    fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, damage: Damage) {
+        if !T::MIN_SIZE.fits_in(area) {
+            return;
+        }
+        let Self { action, value } = *self;
+        let mut target = crate::rendering::project(
+            ui.input,
+            action,
+            area,
+            crate::runtime::Identity::Static(action, TypeId::of::<T>()),
+            value.interaction(),
+            || value.describe(),
+        );
+        let visual = value.project(&mut target);
+        scene::record_visual(ui, area, damage, move |s, r| value.paint(&visual, s, r));
+    }
+}
 
 struct Binding<A> {
     key: Key,
@@ -45,7 +96,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Node<A, P> for Binding<A> {
     fn section(&self, key: Key, area: Rect) -> Option<Rect> {
         (key == self.key).then_some(area)
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, damage: Damage) {
+    fn present(self: Box<Self>, ui: &mut WidgetContext<'_, A, P>, area: Rect, damage: Damage) {
         let item = *self;
         let region = PaintRegion::default();
         ui.subscribe(
@@ -69,6 +120,20 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Node<A, P> for Binding<A> {
 }
 
 impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
+    /// A replayable decoration, with no semantic or input target. Capture
+    /// owned data and draw within the assigned rectangle. Use [Self::canvas]
+    /// when the painter needs to borrow from the application for one frame.
+    pub fn visual(paint: impl Fn(Surface<'_>, Rect) + 'static) -> Self {
+        Self::node(Visual(paint), false)
+    }
+
+    /// Declare a replayable control without a reactive subscription. The
+    /// command and concrete control type identify the target within its parent.
+    /// Supply a stable key for repeated commands using [Self::key].
+    pub fn retained(action: A, value: impl Retained) -> Self {
+        Self::node(Static { action, value }, false)
+    }
+
     /// Bind a custom leaf to signals read by a pure function. Its measured
     /// size, paint state, input and accessibility share one identity. Stable
     /// geometry permits updating this leaf in place under any panel.
@@ -185,8 +250,7 @@ impl<T: Retained, F: FnMut() -> T + 'static> Source for RefCell<F> {
             visual: None,
             layout,
             region: region.clone(),
-            sink: None,
-            queued: false,
+            ticket: None,
         }));
         let writer = slot.clone();
         let effect = scope.bind(self.into_inner(), move |value| {
@@ -197,22 +261,12 @@ impl<T: Retained, F: FnMut() -> T + 'static> Source for RefCell<F> {
     }
 }
 
-trait Record {
-    fn fits(&self, area: Rect) -> bool;
-    fn listen(&mut self, sink: Weak<Queue>, index: usize);
-    fn target(&self) -> (TypeId, Option<Drag>);
-    fn describe(&self) -> (String, Kind);
-    fn project(&mut self, input: &mut dyn Interaction);
-    fn paint(&self, surface: Surface<'_>, area: Rect);
-}
-
 struct Subscription<T: Retained> {
     value: Option<T>,
     visual: Option<T::Visual>,
     layout: Layout,
     region: PaintRegion,
-    sink: Option<(Weak<Queue>, usize)>,
-    queued: bool,
+    ticket: Option<Ticket>,
 }
 
 impl<T: Retained> Subscription<T> {
@@ -226,12 +280,8 @@ impl<T: Retained> Subscription<T> {
         {
             self.region.set(Damage::Full);
         }
-        if !self.queued
-            && let Some((queue, i)) = &self.sink
-            && let Some(queue) = queue.upgrade()
-        {
-            queue.leaves.borrow_mut().push(*i);
-            self.queued = true;
+        if let Some(ticket) = &mut self.ticket {
+            ticket.enqueue();
         }
         self.value = Some(value);
     }
@@ -241,8 +291,8 @@ impl<T: Retained> Record for Subscription<T> {
     fn fits(&self, area: Rect) -> bool {
         T::MIN_SIZE.fits_in(area)
     }
-    fn listen(&mut self, sink: Weak<Queue>, index: usize) {
-        self.sink = Some((sink, index));
+    fn listen(&mut self, ticket: Ticket) {
+        self.ticket = Some(ticket);
     }
     fn target(&self) -> (TypeId, Option<Drag>) {
         (TypeId::of::<T>(), self.value().interaction())
@@ -251,7 +301,9 @@ impl<T: Retained> Record for Subscription<T> {
         self.value().describe()
     }
     fn project(&mut self, input: &mut dyn Interaction) {
-        self.queued = false;
+        if let Some(ticket) = &mut self.ticket {
+            ticket.acknowledge();
+        }
         self.visual = Some(self.value().project(input));
     }
     fn paint(&self, surface: Surface<'_>, area: Rect) {

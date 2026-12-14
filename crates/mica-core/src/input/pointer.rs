@@ -1,5 +1,5 @@
 //! Windowless pointer state machine. Native capture is owned by the host.
-use super::{Activation, Control, Drag, Input, Pointer};
+use super::{Activation, Control, Drag, Pointer, WindowRuntime};
 use crate::{NodeId, ScrollBar};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,7 +40,7 @@ impl<A: Copy + PartialEq> Control<A> {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub(crate) fn pressed_node(&self) -> Option<NodeId> {
         self.down.map(|c| c.id)
     }
@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn the_scrollbar_wins_over_an_underlying_button() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.register(rect_f(0., 0., 200., 32.), 1, || unreachable!());
         let scroll = Some((ScrollBar::new(100., 400., 0.), 200.));
         input.pointer(Phase::Down, (100., 20.), scroll, |_| false);
@@ -185,7 +185,7 @@ mod tests {
     }
     #[test]
     fn a_removed_scrollbar_never_leaves_the_pointer_captured() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let scroll = (ScrollBar::new(100., 400., 0.), 200.);
         input.pointer(Phase::Down, (190., 20.), Some(scroll), |_| false);
         assert!(input.scrolling());
@@ -198,7 +198,7 @@ mod tests {
     }
     #[test]
     fn scrolled_slider_clamps_drags_even_after_leaving_the_track() {
-        let mut input = Input::<u8, u8>::default();
+        let mut input = WindowRuntime::<u8, u8>::default();
         input.register(rect_f(0., 0., 120., 30.), 1, || unreachable!());
         input.push_viewport(0., -40., rect_f(0., 40., 120., 100.));
         input.register_control(
@@ -217,8 +217,8 @@ mod tests {
     }
     #[test]
     fn a_captured_slider_uses_its_new_track_and_range_without_losing_thumb_offset() {
-        let mut input = Input::<u8>::default();
-        let project = |input: &mut Input<u8>, x, width, bound: i32| {
+        let mut input = WindowRuntime::<u8>::default();
+        let project = |input: &mut WindowRuntime<u8>, x, width, bound: i32| {
             input.begin_pass(false);
             input.register_control(
                 rect_f(x, 0., width + 2. * GEOMETRY.inset, 32.),
@@ -229,7 +229,7 @@ mod tests {
             input.end_pass();
         };
         project(&mut input, 0., 100., 50);
-        let drag = |input: &mut Input<u8>, phase, x| {
+        let drag = |input: &mut WindowRuntime<u8>, phase, x| {
             input.pointer(phase, (x + GEOMETRY.inset + 5., 16.), None, |_| false)
         };
         assert_eq!(drag(&mut input, Phase::Down, 50.), Pointer::Idle);
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_stationary_clamped_thumb_does_not_commit_the_track_limit() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.register_control(
             rect_f(0., 0., 120., 32.),
             1,
@@ -260,7 +260,7 @@ mod tests {
     }
     #[test]
     fn releasing_on_another_button_with_the_same_command_does_not_activate() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         for x in [0., 100.] {
             input.register(rect_f(x, 0., 80., 32.), 1, || unreachable!());
         }

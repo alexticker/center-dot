@@ -1,7 +1,7 @@
 //! Logical groups have an identity but no pointer target or tab stop.
-use super::{Identity, Input, Key, NodeId, Rect};
+use super::{Identity, Key, NodeId, Rect, WindowRuntime};
 use crate::{
-    Ui,
+    WidgetContext,
     uia::{self, Container, Node},
 };
 use windows::Win32::Foundation::HWND;
@@ -14,7 +14,7 @@ pub(super) struct Region {
     key: Key,
     collection: Option<(usize, u64)>,
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     /// Declare an on-demand item source in the current list group. Change
     /// the revision when an index begins to refer to a different record.
     pub fn virtual_collection(&mut self, count: usize, revision: u64) {
@@ -283,7 +283,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         nodes
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     /// A named logical group, independent of the visual layout.
     pub fn group_scope<R>(
         &mut self,
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn modal_requests_cannot_invoke_even_the_dialog_opener() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(true);
         input.register(Rect::default(), 1, || ("Open".into(), Kind::Button));
         let owner = input.node_at(0).unwrap();
@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn automation_distinguishes_focus_scroll_and_invocation_with_shared_actions() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(true);
         input.group("files", "Files", Container::List, |input| {
             for name in ["First", "Second"] {

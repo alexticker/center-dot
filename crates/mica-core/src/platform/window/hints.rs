@@ -1,6 +1,6 @@
 //! Window-local hint timing and keyboard/pointer arbitration. The control
 //! library supplies the renderer and owns any cached text layouts.
-use crate::{Input, NodeId, Surface, Ui, element::Rect as D2D_RECT_F};
+use crate::{NodeId, Surface, WidgetContext, WindowRuntime, element::Rect as D2D_RECT_F};
 use std::time::{Duration, Instant};
 use windows_core::HSTRING;
 pub trait HintPainter {
@@ -141,7 +141,7 @@ impl<A: Copy + PartialEq> ToolTip<A> {
     /// focus shows the hint immediately. Stop the timer on None.
     pub fn paint<'a, P: Copy + PartialEq>(
         &mut self,
-        ui: &Ui<'_, A, P>,
+        ui: &WidgetContext<'_, A, P>,
         fixed: impl Fn(A) -> bool,
         hint: impl FnOnce(A) -> Option<&'a str>,
     ) -> Option<u32> {
@@ -181,7 +181,7 @@ impl<A: Copy + PartialEq> ToolTip<A> {
 
 // Use the final hit area after scrolling and nested viewport transforms.
 fn anchor<A: Copy + PartialEq, P: Copy + PartialEq>(
-    input: &Input<A, P>,
+    input: &WindowRuntime<A, P>,
     node: NodeId,
     fixed: bool,
     width: f32,
@@ -201,7 +201,7 @@ mod tests {
     use crate::draw::rect_f;
 
     fn targets() -> [(NodeId, u8); 4] {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         std::array::from_fn(|i| {
             let action = i as u8 + 1;
             input.register(Default::default(), action, || unreachable!());
@@ -258,7 +258,7 @@ mod tests {
         tip.wait(now);
         assert_eq!(tip.update(Some(targets[0]), None, true), None);
         assert!(!tip.dismiss());
-        let mut input = Input::<u8, u8>::default();
+        let mut input = WindowRuntime::<u8, u8>::default();
         input.clip_top = 32.;
         input.push_viewport(0., -10., rect_f(0., 0., 100., 70.));
         input.register(rect_f(1., 35., 40., 20.), 5, || unreachable!());
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn repeated_commands_follow_the_originating_node() {
         use crate::input::Phase;
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         for x in [10., 100.] {
             input.register(rect_f(x, 20., 70., 30.), 1, || unreachable!());
         }
@@ -295,7 +295,7 @@ mod tests {
         let second = input.node_at(1).unwrap();
         input.pointer(Phase::Move, (15., 30.), None, |_| false);
         let mut tip = ToolTip::default();
-        let mut update = |input: &Input<u8>| {
+        let mut update = |input: &WindowRuntime<u8>| {
             tip.update(
                 input.hovered_node().zip(input.hover),
                 input.focused_node().zip(input.focus),

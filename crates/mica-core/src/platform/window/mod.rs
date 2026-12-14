@@ -25,7 +25,7 @@ impl Default for Appearance {
 mod native;
 use crate::text::edit::Composition;
 use crate::{
-    Input, Pointer, Ui,
+    Pointer, WidgetContext, WindowRuntime,
     draw::*,
     motion,
     theme::{self, ThemePalette},
@@ -123,7 +123,7 @@ pub trait Application: Sized + 'static {
     }
     /// Override to accept composition immediately on editor activation,
     /// even if WM_PAINT has not yet supplied the first caret position.
-    fn editing(&self, input: &Input<Self::Action, Self::Page>) -> bool {
+    fn editing(&self, input: &WindowRuntime<Self::Action, Self::Page>) -> bool {
         input.text_caret().is_some()
     }
 
@@ -143,7 +143,7 @@ pub trait Application: Sized + 'static {
 
 type Modal<T> = Box<dyn FnOnce(HWND) -> Box<dyn FnOnce(&mut T)>>;
 pub struct Context<T: Application> {
-    pub input: Input<T::Action, T::Page>,
+    pub input: WindowRuntime<T::Action, T::Page>,
     pub scroll: f32,
     pub width: f32,
     pub height: f32,
@@ -309,7 +309,8 @@ impl<T: Application> Host<T> {
             dirty,
             |rt, dw, _, width, height, regions| {
                 input.begin_paint_regions(h, self.dpi, regions);
-                let mut ui = Ui::new(crate::Surface { rt, dw, pal }, input, width, height, scale);
+                let mut ui =
+                    WidgetContext::new(crate::Surface { rt, dw, pal }, input, width, height, scale);
                 if T::INSPECTOR && ui.input.inspector_enabled() {
                     ui.inspect_view(T::fixed, |ui| {
                         ui.show(offset, T::fixed, |env| self.app.view(env))
@@ -472,13 +473,15 @@ impl<T: Application> Host<T> {
                 if T::INSPECTOR {
                     self.ctx.input.inspector_pointer(None);
                 }
-                self.ctx.input.track_interaction(Input::mouse_leave);
+                self.ctx.input.track_interaction(WindowRuntime::mouse_leave);
                 if self.tip.visible() || self.ctx.input.inspector_enabled() {
                     repaint(h);
                 }
             }
             WM_CAPTURECHANGED => {
-                self.ctx.input.track_interaction(Input::cancel_capture);
+                self.ctx
+                    .input
+                    .track_interaction(WindowRuntime::cancel_capture);
             }
             WM_KILLFOCUS => {
                 self.cancel_composition();

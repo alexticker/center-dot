@@ -1,5 +1,5 @@
 //! Translate Win32 mouse messages at the boundary. State lives in WindowRuntime.
-use crate::{Input, Pointer, ScrollBar, input::Phase};
+use crate::{Pointer, ScrollBar, WindowRuntime, input::Phase};
 use windows::Win32::{
     Foundation::HWND,
     UI::{
@@ -21,7 +21,7 @@ impl Drop for NativeCapture {
         }
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub(crate) fn release_native_capture(&mut self) {
         // Remove first. ReleaseCapture can send WM_CAPTURECHANGED synchronously.
         drop(self.native_capture.take());

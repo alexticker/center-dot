@@ -1,6 +1,6 @@
 //! Window-local stack of anchored, modal input scopes. Overlay controls own
 //! their content. The window runtime owns dismissal, focus and hit isolation.
-use crate::{Input, NodeId, Ui};
+use crate::{NodeId, WidgetContext, WindowRuntime};
 use std::any::TypeId;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F as Rect;
 
@@ -56,7 +56,7 @@ impl Stack {
         self.scopes.clear();
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub fn top_layer(&self) -> Option<NodeId> {
         self.layers.top()
     }
@@ -188,7 +188,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         Some(result)
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     /// Project an already-open layer after base content, bottom to top.
     pub fn layer<R>(&mut self, owner: NodeId, content: impl FnOnce(&mut Self) -> R) -> Option<R> {
         if !self.input.begin_layer(owner) {
@@ -211,7 +211,7 @@ mod tests {
     use super::*;
     use crate::{draw::rect_f, input::Phase};
 
-    fn button(input: &mut Input<u8>, key: &'static str, x: f32) -> NodeId {
+    fn button(input: &mut WindowRuntime<u8>, key: &'static str, x: f32) -> NodeId {
         let index = input.cursor();
         input.register_keyed(key, rect_f(x, 0., 72., 32.), 1, || unreachable!());
         input.node_at(index).unwrap()
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn command_focus_and_keyboard_stay_in_the_top_layer() {
         use crate::input::Navigation;
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         input.begin_pass(false);
         let base = button(&mut input, "open", 0.);
         input.register(Default::default(), 2, || unreachable!());
@@ -244,7 +244,7 @@ mod tests {
     }
     #[test]
     fn nested_layers_restore_the_exact_owner_and_discard_closed_targets() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         input.begin_pass(false);
         let base = button(&mut input, "base", 0.);
         let owner = button(&mut input, "open", 100.);
@@ -280,7 +280,7 @@ mod tests {
     }
     #[test]
     fn removing_the_owner_prunes_children_before_they_can_be_projected() {
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         input.begin_pass(false);
         let owner = button(&mut input, "open", 0.);
         input.open_layer(owner, Policy::DIALOG);
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn a_flyout_owns_navigation_until_escape_then_the_page_resumes() {
         use crate::input::Navigation;
-        let mut input = Input::default();
+        let mut input = WindowRuntime::default();
         input.begin_pass(false);
         let owner = button(&mut input, "menu", 0.);
         assert!(input.layer(owner, |_| unreachable!()).is_none());

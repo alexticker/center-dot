@@ -53,8 +53,10 @@ pub(crate) enum Identity<A> {
     Control(A, InputRole),
     // Repeated semantic containers supplied by the controls themselves.
     Group(Key),
-    // A retained command slot. It carries no public automation key.
+    // A bound leaf already has a keyed parent. Unbound leaves also match
+    // the command so reordering sibling buttons preserves the pressed node.
     Leaf(TypeId),
+    Static(A, TypeId),
     Named(Key),
     Region(Key),
     // A change of state type replaces the entire mounted subtree.
@@ -65,7 +67,7 @@ impl<A> Identity<A> {
     fn explicit_key(&self) -> Option<Key> {
         match self {
             Self::Named(key) | Self::Region(key) | Self::Component(key, _) => Some(*key),
-            Self::Control(..) | Self::Group(_) | Self::Leaf(_) => None,
+            Self::Control(..) | Self::Group(_) | Self::Leaf(_) | Self::Static(..) => None,
         }
     }
 }

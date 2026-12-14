@@ -1,7 +1,7 @@
 //! Win32 window class, reentrancy guard, DPI changes and message pump.
 use super::{Application, Context, Host, frame, repaint};
 use crate::{
-    Input,
+    WindowRuntime,
     draw::{D2dCanvas, apply_win11_backdrop},
     motion, theme, uia,
 };
@@ -224,7 +224,7 @@ fn create<T: Application>(app: T, appearance: super::Appearance) -> Result<HWND>
             Some(instance),
             None,
         )?;
-        let input = Input::default();
+        let input = WindowRuntime::default();
 
         let palette = (appearance.palette)(!theme::system_apps_light_theme());
         let backdrop = apply_win11_backdrop(hwnd, palette.is_dark, false);

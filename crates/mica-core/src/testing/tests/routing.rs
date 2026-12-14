@@ -1,6 +1,6 @@
-use super::*;
+use super::super::*;
 use crate::{
-    Input,
+    WindowRuntime,
     draw::{fill_rect, rect_f},
     input::{Behavior, ControlEvent, ScrollOffset},
     rgb,
@@ -45,17 +45,21 @@ fn a_caret_press_stays_in_its_editor_even_with_shared_actions() {
         80.,
         vec![],
         |_, _| {
-            Element::widget(|ui, _| {
-                for (key, x) in [("first", 0.), ("second", 160.)] {
-                    ui.input
-                        .register_keyed(key, rect_f(x, 0., 100., 32.), 1, || {
-                            ("Name".into(), Kind::Button)
-                        });
-                }
-                if ui.input.focused_node().is_some() {
-                    ui.input.set_text_caret(rect_f(4., 4., 1., 18.));
-                }
-            })
+            Element::with_content(
+                (),
+                |_, _| Default::default(),
+                |(), ui, _| {
+                    for (key, x) in [("first", 0.), ("second", 160.)] {
+                        ui.input
+                            .register_keyed(key, rect_f(x, 0., 100., 32.), 1, || {
+                                ("Name".into(), Kind::Button)
+                            });
+                    }
+                    if ui.input.focused_node().is_some() {
+                        ui.input.set_text_caret(rect_f(4., 4., 1., 18.));
+                    }
+                },
+            )
         },
         |log, event| {
             match event {
@@ -130,7 +134,11 @@ fn pointer_damage_tracks_old_focus_and_new_press_without_invalidating_the_page()
 #[derive(Default)]
 struct Trigger;
 impl Behavior<u8, ()> for Trigger {
-    fn event(input: &mut Input<u8>, owner: NodeId, event: ControlEvent<u8>) -> Navigation<u8> {
+    fn event(
+        input: &mut WindowRuntime<u8>,
+        owner: NodeId,
+        event: ControlEvent<u8>,
+    ) -> Navigation<u8> {
         if let ControlEvent::Activate(..) = event {
             assert!(input.focus_node(owner));
             Navigation::Handled
@@ -147,20 +155,24 @@ fn revealing_an_offscreen_automation_target_preserves_its_activation_identity() 
         120.,
         (),
         |_, env| {
-            Element::widget(move |ui, _| {
-                let (_, offset) = ui
-                    .input
-                    .measure_scrollbar(120., 0., 400., env.scroll, |_| None);
-                for (key, y) in [("first", 0.), ("second", 300.)] {
-                    let i = ui.input.cursor();
-                    ui.input
-                        .register_keyed(key, rect_f(0., y - offset, 90., 28.), 1, || {
-                            (key.into(), Kind::Button)
-                        });
-                    let node = ui.input.node_at(i).unwrap();
-                    ui.input.bind_behavior::<Trigger>(node, None);
-                }
-            })
+            Element::with_content(
+                (),
+                |_, _| Default::default(),
+                move |(), ui, _| {
+                    let (_, offset) =
+                        ui.input
+                            .measure_scrollbar(120., 0., 400., env.scroll, |_| None);
+                    for (key, y) in [("first", 0.), ("second", 300.)] {
+                        let i = ui.input.cursor();
+                        ui.input
+                            .register_keyed(key, rect_f(0., y - offset, 90., 28.), 1, || {
+                                (key.into(), Kind::Button)
+                            });
+                        let node = ui.input.node_at(i).unwrap();
+                        ui.input.bind_behavior::<Trigger>(node, None);
+                    }
+                },
+            )
         },
         |_, _| false,
     );
@@ -183,21 +195,25 @@ fn automation_reveals_only_the_requested_viewport_when_clipped_rows_coincide() {
         200.,
         [ScrollOffset::default(), ScrollOffset::default()],
         |offsets, _| {
-            Element::widget(|ui, _| {
-                for (i, offset) in offsets.iter().enumerate() {
-                    let viewport = rect_f(0., i as f32 * 100., 180., 80.);
-                    ui.scroll_scope(viewport, offset, 300., |ui| {
-                        ui.viewport(0., -(offset.get() as f32), viewport, |ui| {
-                            ui.input.register_keyed(
-                                crate::Key("row", i as u64),
-                                rect_f(0., 240., 80., 20.),
-                                1,
-                                || ("Row".into(), Kind::Button),
-                            );
+            Element::with_content(
+                (),
+                |_, _| Default::default(),
+                |(), ui, _| {
+                    for (i, offset) in offsets.iter().enumerate() {
+                        let viewport = rect_f(0., i as f32 * 100., 180., 80.);
+                        ui.scroll_scope(viewport, offset, 300., |ui| {
+                            ui.viewport(0., -(offset.get() as f32), viewport, |ui| {
+                                ui.input.register_keyed(
+                                    crate::Key("row", i as u64),
+                                    rect_f(0., 240., 80., 20.),
+                                    1,
+                                    || ("Row".into(), Kind::Button),
+                                );
+                            });
                         });
-                    });
-                }
-            })
+                    }
+                },
+            )
         },
         |_, _| false,
     );

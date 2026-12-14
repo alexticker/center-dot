@@ -18,7 +18,7 @@ fn button(id: &str) -> Node {
 #[test]
 #[ignore = "requires a real window on the isolated test desktop"]
 fn native_window_hit_testing_maps_screen_points_to_live_controls() -> Result<()> {
-    use crate::{Input, draw::rect_f, platform::tests::Window};
+    use crate::{WindowRuntime, draw::rect_f, platform::tests::Window};
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
         UI::WindowsAndMessaging::{WM_GETOBJECT, WM_NCDESTROY},
@@ -27,7 +27,7 @@ fn native_window_hit_testing_maps_screen_points_to_live_controls() -> Result<()>
     let h = window.0;
     super::message(h, WM_GETOBJECT, WPARAM(0), LPARAM(UiaRootObjectId as isize));
     let root: IRawElementProviderFragmentRoot = super::lookup(h).unwrap().root().into();
-    let mut input = Input::<u8>::default();
+    let mut input = WindowRuntime::<u8>::default();
     input.begin_frame(h);
     input.register(rect_f(4., 2., 16., 8.), 1, || ("Save".into(), Kind::Button));
     input.end_pass();
@@ -305,8 +305,8 @@ fn text_pattern_reads_directwrite_lines_and_the_committed_selection() -> Result<
     use crate::{
         Element,
         draw::multiline_layout,
-        primitives::TextEdit,
         testing::TestApp,
+        text::TextEdit,
         text::{Editor, Geometry},
     };
     use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound};
@@ -325,23 +325,27 @@ fn text_pattern_reads_directwrite_lines_and_the_committed_selection() -> Result<
         120.,
         edit,
         |edit, _| {
-            Element::<u8>::widget(move |ui, area| {
-                ui.input
-                    .register(area, 1, || ("Notes".into(), Kind::Text(edit.text().into())));
-                ui.input.attach_editor(|| Editor {
-                    policy: edit.policy,
-                    selection: edit.selection(),
-                    geometry: Geometry {
-                        line: Some(
-                            multiline_layout(ui.dw, edit.text(), area.right - area.left)
-                                .expect("DirectWrite multiline layout"),
-                        ),
-                        origin: Default::default(),
-                        clip: area,
-                        multiline: true,
-                    },
-                });
-            })
+            Element::<u8>::with_content(
+                (),
+                |_, _| Default::default(),
+                move |(), ui, area| {
+                    ui.input
+                        .register(area, 1, || ("Notes".into(), Kind::Text(edit.text().into())));
+                    ui.input.attach_editor(|| Editor {
+                        policy: edit.policy,
+                        selection: edit.selection(),
+                        geometry: Geometry {
+                            line: Some(
+                                multiline_layout(ui.dw, edit.text(), area.right - area.left)
+                                    .expect("DirectWrite multiline layout"),
+                            ),
+                            origin: Default::default(),
+                            clip: area,
+                            multiline: true,
+                        },
+                    });
+                },
+            )
         },
         |_, _| false,
     );
@@ -777,7 +781,7 @@ fn projected_tree_keeps_input_order_but_branches_have_their_own_children() -> Re
         hwnd: 0,
         data: Arc::default(),
     };
-    let mut input = crate::Input::<u8, u8>::default();
+    let mut input = crate::WindowRuntime::<u8, u8>::default();
     let mut render = |open| {
         input.begin_pass(true);
         input.group("files", "Files", Container::Tree, |input| {

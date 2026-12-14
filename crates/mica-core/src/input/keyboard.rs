@@ -1,5 +1,5 @@
 //! Tab traversal, arrow-key groups and numeric range navigation.
-use super::{Activation, Drag, Input, Pointer};
+use super::{Activation, Drag, Pointer, WindowRuntime};
 pub(super) enum Group {
     Row,
     Column,
@@ -20,7 +20,7 @@ pub enum Navigation<A> {
     End,
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub fn advance(&mut self, delta: isize) {
         let current = self.focused_index();
         let len = self.targets.len();
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn tab_steps_skip_passive_items_wrap_and_accept_large_jumps() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.passive(Default::default(), 0, || unreachable!());
         input.advance(-1);
         assert_eq!(input.focused_node(), None);
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn keyboard_groups_ranges_and_passive_nodes() {
-        let mut input = Input::<u8, u8>::default();
+        let mut input = WindowRuntime::<u8, u8>::default();
         input.begin_pass(true);
         input.passive(Default::default(), 0, || {
             ("Loading".into(), Kind::Progress(0, 100, 32))
@@ -229,7 +229,7 @@ mod tests {
     }
     #[test]
     fn another_control_with_the_same_command_cannot_suppress_the_focus_ring() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.register(Default::default(), 1, || unreachable!());
         input.focus_action(1);
         input.register(Default::default(), 1, || unreachable!());
@@ -238,7 +238,7 @@ mod tests {
     }
     #[test]
     fn custom_focus_still_supports_keyboard_navigation() {
-        let mut input = Input::<u8, u8>::default();
+        let mut input = WindowRuntime::<u8, u8>::default();
         for i in [1, 2] {
             input.register(Default::default(), i, || unreachable!());
         }
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn slider_page_keys_saturate_at_integer_limits_before_clamping() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         for (value, page, boundary, expected) in [
             (i32::MAX - 1, 33, 35, i32::MAX),
             (i32::MIN + 1, 34, 36, i32::MIN),

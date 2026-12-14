@@ -3,7 +3,7 @@
 //! No duplicate builders, state cloning or speculative input registrations.
 use super::{Element, Rect, layout::Node};
 use crate::{
-    Input, Key, Ui,
+    Key, WidgetContext, WindowRuntime,
     input::mount::{Mount, Parent},
     layout::{Constraints, Size},
     reactive::{Runtime, Scope},
@@ -60,7 +60,7 @@ where
     fn paint(&self) -> super::layout::Paint {
         super::layout::Paint::Children
     }
-    fn prepare(&self, input: &mut Input<A, P>, parent: Parent) {
+    fn prepare(&self, input: &mut WindowRuntime<A, P>, parent: Parent) {
         let parent = parent.child(input, Identity::Component(self.key, TypeId::of::<T>()));
         let previous = parent.take(input);
         self.resolve(previous, input.reactive())
@@ -76,7 +76,12 @@ where
             self.child(|child| child.section(key, area))
         }
     }
-    fn present(self: Box<Self>, ui: &mut Ui<'_, A, P>, area: Rect, _damage: crate::damage::Damage) {
+    fn present(
+        self: Box<Self>,
+        ui: &mut WidgetContext<'_, A, P>,
+        area: Rect,
+        _damage: crate::damage::Damage,
+    ) {
         let prepared = self
             .prepared
             .into_inner()

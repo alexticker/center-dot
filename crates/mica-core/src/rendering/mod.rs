@@ -36,6 +36,7 @@
 //! ```
 pub mod damage;
 mod projection;
+pub(crate) mod scene;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -44,8 +45,8 @@ use crate::{
     accessibility::Kind,
     element::Rect,
     input::Drag,
+    input::{ButtonState, SliderState, ToggleState},
     layout::{Constraints, Size},
-    primitives::{ButtonState, SliderState, ToggleState},
 };
 pub(crate) use projection::project;
 
@@ -57,7 +58,8 @@ pub trait Interaction {
     fn slider(&mut self, value: i32, range: (i32, i32)) -> SliderState;
 }
 
-/// Data produced by [Element::bound](crate::Element::bound). Equality should
+/// Data for [Element::retained](crate::Element::retained) or a reactive
+/// [Element::bound](crate::Element::bound) declaration. Equality should
 /// include every property affecting layout, interaction, description or paint.
 /// The concrete type and key together identify a leaf across full frames.
 ///

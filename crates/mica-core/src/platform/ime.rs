@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn partial_commit_and_cancel_only_replace_the_initial_selection_once() {
-        use crate::primitives::TextEdit;
+        use crate::text::TextEdit;
         let mut field = TextEdit::new("A旧B");
         field.set_caret(1, false);
         field.set_caret(4, true);

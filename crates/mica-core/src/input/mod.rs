@@ -100,12 +100,11 @@ enum Activation<A> {
 /// One runtime per window, shared by the built-in host, custom hosts and tests.
 /// The tree owns lifetimes, the projection determines traversal and paint order.
 pub struct WindowRuntime<A, P = ()> {
+    pub(crate) frame: crate::runtime::FrameState<A>,
     wake: Option<WindowWake>,
     inspector: Option<Box<inspector::Inspector>>,
     text_caret: Option<Rect>,
     scale: f32,
-    pub(crate) paint_clip: Option<crate::damage::DamageSet>,
-    pub(crate) client_pixels: Option<(i32, i32)>,
     animation: crate::damage::Damage,
     dependencies: regions::Dependencies,
     pub(crate) native_capture: Option<crate::platform::NativeCapture>,
@@ -125,11 +124,6 @@ pub struct WindowRuntime<A, P = ()> {
     // The last projection index for each arena slot. Entries survive a pass
     // reset or overlay truncation. index_of checks the full live identity.
     target_by_slot: Vec<u32>,
-    pub(crate) changed: Option<Vec<usize>>,
-    pub(crate) scene: Option<crate::element::live::Scene<A>>,
-    pub(crate) patch_target: Option<usize>,
-    pub(crate) stats: crate::FrameStats,
-    pub(crate) clock: Option<std::time::Instant>,
     accessible: bool,
     groups: Vec<(std::ops::Range<usize>, keyboard::Group)>,
     thumb_offset: f32,
@@ -146,17 +140,15 @@ pub struct WindowRuntime<A, P = ()> {
     /// The command at the focus stop. Use focus_node for repeated commands.
     pub focus: Option<A>,
 }
-pub use WindowRuntime as Input;
 
 impl<A, P> Default for WindowRuntime<A, P> {
     fn default() -> Self {
         Self {
+            frame: Default::default(),
             wake: None,
             inspector: None,
             text_caret: None,
             scale: 1.,
-            paint_clip: None,
-            client_pixels: None,
             animation: Default::default(),
             dependencies: Default::default(),
             native_capture: None,
@@ -174,11 +166,6 @@ impl<A, P> Default for WindowRuntime<A, P> {
             clip_top: 0.,
             targets: vec![],
             target_by_slot: vec![],
-            changed: None,
-            scene: None,
-            patch_target: None,
-            stats: Default::default(),
-            clock: None,
             accessible: false,
             groups: vec![],
             thumb_offset: 0.,
@@ -207,7 +194,7 @@ impl<A, P> Drop for WindowRuntime<A, P> {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     pub fn reactive(&self) -> &reactive::Runtime {
         &self.graph
     }
@@ -239,26 +226,21 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         self.cancel_capture();
         self.wake = None;
     }
-    /// Start a projection without consulting a native window.
     pub(crate) fn changed_targets(&self) -> Option<&[usize]> {
-        self.changed.as_deref()
+        self.frame.changed_targets()
     }
     pub(crate) fn reset_projection(&mut self) {
-        let clip = self.paint_clip;
+        let clip = self.frame.paint_clip;
         let scale = self.scale;
         self.begin_pass(self.accessible);
-        self.paint_clip = clip;
+        self.frame.paint_clip = clip;
         self.scale = scale;
     }
 
+    /// Start a projection without consulting a native window.
     pub fn begin_pass(&mut self, accessible: bool) {
-        self.client_pixels = None;
-        self.patch_target = None;
-        self.scene = None;
-        self.changed = None;
-        self.stats = Default::default();
+        self.frame.reset();
         self.activation = None;
-        self.paint_clip = None;
         self.scale = 1.;
         self.text_caret = None;
         self.animation = Default::default();
@@ -479,7 +461,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
     }
 
     pub fn cursor(&self) -> usize {
-        self.patch_target.unwrap_or(self.targets.len())
+        self.frame.patch_target.unwrap_or(self.targets.len())
     }
     pub(crate) fn remove_overlay(&mut self, start: usize) {
         self.routes.retain(|route| route.index < start);
@@ -583,14 +565,14 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         describe: impl FnOnce(NodeId) -> (String, Kind),
     ) -> ButtonState {
         let passive = drag.is_none();
-        self.stats.projected += 1;
+        self.frame.stats.projected += 1;
         let key = match identity {
             Identity::Named(key) => Some(key),
             _ => None,
         };
         // A property update runs outside the original viewport and semantic
         // scopes. Reuse the existing projection's structural context.
-        let prior = self.patch_target.map(|i| &self.targets[i]);
+        let prior = self.frame.patch_target.map(|i| &self.targets[i]);
         let (id, viewport) = match prior {
             Some(t) => (t.control.id, t.control.viewport),
             None => (self.tree.visit(self.parent, identity), self.viewport()),
@@ -622,7 +604,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
             item: prior.and_then(|t| t.item),
         };
         let pressed = self.down.is_some_and(|held| target.control.continues(held));
-        if let Some(index) = self.patch_target {
+        if let Some(index) = self.frame.patch_target {
             self.targets[index] = target;
         } else {
             self.targets.push(target);

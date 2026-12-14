@@ -1,7 +1,7 @@
 //! Window and subtree resources. Scale text before looking up DirectWrite
 //! layouts so measurement and rasterization share the same cache key.
 pub mod theme;
-use crate::{Element, Ui, theme::ThemePalette};
+use crate::{Element, WidgetContext, theme::ThemePalette};
 use std::cell::Cell;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F as Color;
 
@@ -89,17 +89,17 @@ impl Resources {
     }
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     /// Project a subtree or a deferred layer with the same text resources.
     /// The focus ring and any nested layers are drawn after this scope ends.
     pub(crate) fn with_palette(
         &mut self,
         pal: &ThemePalette,
-        project: impl FnOnce(&mut Ui<'_, A, P>),
+        project: impl FnOnce(&mut WidgetContext<'_, A, P>),
     ) {
         let first = self.input.cursor();
         let first_route = self.input.route_count();
-        let mut local = Ui {
+        let mut local = WidgetContext {
             pal,
             input: self.input,
             ..*self

@@ -2,14 +2,14 @@
 //! damage, but a host must not present until the sequence has completed.
 use super::Event;
 use crate::{
-    Hit, Input, Pointer, ScrollBar,
+    Hit, Pointer, ScrollBar, WindowRuntime,
     damage::Damage,
     element::Rect,
     input::{Navigation, Phase},
     uia::Request,
 };
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     /// Compare projected identities, not commands. Two controls with the
     /// same command can occupy disjoint regions, including their focus rings.
     pub(crate) fn track_interaction<R>(&mut self, change: impl FnOnce(&mut Self) -> R) -> R {
@@ -38,7 +38,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
 /// Borrow the current projection and root viewport together. In particular
 /// revealing a provider target must not replace the projection that owns it.
 pub(crate) struct Route<'a, A, P> {
-    pub input: &'a mut Input<A, P>,
+    pub input: &'a mut WindowRuntime<A, P>,
     pub offset: &'a mut f32,
     pub size: (f32, f32),
     pub fixed: fn(A) -> bool,
@@ -71,7 +71,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Route<'_, A, P> {
         let before = *self.offset;
         self.move_root(before + delta, viewport);
         if *self.offset != before {
-            self.input.track_interaction(Input::mouse_leave);
+            self.input.track_interaction(WindowRuntime::mouse_leave);
         }
         delta - (*self.offset - before)
     }

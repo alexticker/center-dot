@@ -1,8 +1,8 @@
 //! The inspector is a paint-only overlay. It uses exactly the same viewport
 //! stack and hit test as the application, and never registers a focus stop.
-use super::{Input, Key, Kind, NodeId, Rect, hit_test};
+use super::{Key, Kind, NodeId, Rect, WindowRuntime, hit_test};
 use crate::{
-    Ui,
+    WidgetContext,
     draw::*,
     layout::{Constraints, Size},
 };
@@ -48,7 +48,7 @@ pub(super) struct Inspector {
     event: &'static str,
 }
 
-impl<A, P> Input<A, P> {
+impl<A, P> WindowRuntime<A, P> {
     pub fn inspector_enabled(&self) -> bool {
         self.inspector.is_some()
     }
@@ -160,7 +160,7 @@ fn size(s: Size) -> String {
     format!("{:.0} × {:.0}", s.width, s.height)
 }
 
-impl<A: Copy + PartialEq + Debug, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq + Debug, P: Copy + PartialEq> WindowRuntime<A, P> {
     fn path(&self, id: NodeId) -> String {
         let mut path = std::iter::successors(Some(id), |id| self.tree.parent(*id))
             .map(|id| format!("#{:x}", id.bits()))
@@ -267,7 +267,7 @@ impl<A: Copy + PartialEq + Debug, P: Copy + PartialEq> Input<A, P> {
     }
 }
 
-impl<A: Copy + PartialEq + Debug, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq + Debug, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     pub(crate) fn inspect_view(&mut self, fixed: fn(A) -> bool, view: impl FnOnce(&mut Self)) {
         struct Restore(bool);
         impl Drop for Restore {
@@ -356,12 +356,12 @@ mod tests {
         use crate::{Element, layout::Track, theme::ThemePalette};
         use windows::Win32::Foundation::RECT;
         let pal = ThemePalette::standard(false, crate::rgb(0x225599));
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let mut canvas = D2dCanvas::new().unwrap();
         let mut target = D2dCanvas::new().unwrap();
         assert!(target.ensure_size(720, 480));
         let calls = Cell::new(0);
-        let draw = |ui: &mut Ui<'_, u8, ()>| {
+        let draw = |ui: &mut WidgetContext<'_, u8, ()>| {
             ui.show(
                 0.,
                 |_| false,
@@ -418,7 +418,7 @@ mod tests {
                 480,
                 144,
                 |rt, dw, _, width, height| {
-                    let mut ui = Ui {
+                    let mut ui = WidgetContext {
                         rt,
                         dw,
                         width,
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn inspected_targets_use_real_z_order_transform_and_clip_without_changing_focus() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         assert!(!input.inspector_key(VK_F9.0 as usize, false));
         input.inspector_key(VK_F12.0 as usize, false);
         input.inspector_key(VK_F12.0 as usize, true);
@@ -476,8 +476,9 @@ mod tests {
         input.pop_viewport();
         input.end_pass();
         input.focus_action(1);
-        let info =
-            |input: &Input<u8>| input.inspector_lines(input.inspector.as_ref().unwrap(), |_| false);
+        let info = |input: &WindowRuntime<u8>| {
+            input.inspector_lines(input.inspector.as_ref().unwrap(), |_| false)
+        };
         input.inspector_pointer(Some((25., 16.)));
         let (lines, r) = info(&input);
         assert_eq!(r, Some(rect_f(24., 15., 50., 40.)));

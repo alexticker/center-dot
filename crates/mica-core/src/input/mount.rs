@@ -1,6 +1,7 @@
-use super::{Drag, Input, Rect};
+use super::{Drag, Rect, WindowRuntime};
 use crate::{
-    Key, NodeId, Ui, accessibility::Kind, primitives::ButtonState, reactive, runtime::Identity,
+    Key, NodeId, WidgetContext, accessibility::Kind, input::ButtonState, reactive,
+    runtime::Identity,
 };
 use std::{
     any::TypeId,
@@ -40,7 +41,7 @@ impl Parent {
     }
     pub(crate) fn child<A: Copy + PartialEq, P>(
         &self,
-        input: &mut Input<A, P>,
+        input: &mut WindowRuntime<A, P>,
         identity: Identity<A>,
     ) -> Self {
         let parent = match self {
@@ -53,7 +54,10 @@ impl Parent {
             .previous_child(parent, identity)
             .map_or(Self::New, Self::Previous)
     }
-    pub(crate) fn take<T: 'static, A, P>(self, input: &mut Input<A, P>) -> Option<Box<Mount<T>>> {
+    pub(crate) fn take<T: 'static, A, P>(
+        self,
+        input: &mut WindowRuntime<A, P>,
+    ) -> Option<Box<Mount<T>>> {
         match self {
             Self::Previous(id) => input.tree.take_state(id),
             _ => None,
@@ -74,18 +78,18 @@ fn project_scoped<H, S, R>(
     result.unwrap_or_else(|error| resume_unwind(error))
 }
 
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WindowRuntime<A, P> {
     /// Keep leaf identity separate from user-supplied automation IDs. Labels
     /// occupy a semantic slot but do not participate in pointer or Tab input.
     pub(crate) fn register_leaf(
         &mut self,
-        leaf: TypeId,
+        leaf: Identity<A>,
         area: Rect,
         action: A,
         drag: Option<Drag>,
         describe: impl FnOnce() -> (String, Kind),
     ) -> ButtonState {
-        self.add(Identity::Leaf(leaf), area, action, drag, |_| describe())
+        self.add(leaf, area, action, drag, |_| describe())
     }
 
     fn begin_mount<T: 'static>(
@@ -142,7 +146,7 @@ impl<A: Copy + PartialEq, P: Copy + PartialEq> Input<A, P> {
         )
     }
 }
-impl<A: Copy + PartialEq, P: Copy + PartialEq> Ui<'_, A, P> {
+impl<A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'_, A, P> {
     pub(crate) fn mount_prepared<T: 'static, S>(
         &mut self,
         key: Key,
@@ -222,7 +226,7 @@ mod tests {
 
     #[test]
     fn cleanup_writes_only_notify_surviving_components_once() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let n = input.reactive().signal(0);
         let log = Rc::new(RefCell::new(Vec::new()));
         let watch = |name| {
@@ -256,7 +260,7 @@ mod tests {
 
     #[test]
     fn window_teardown_does_not_run_effects_of_retiring_ancestors() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let value = input.reactive().signal(0);
         let log = Rc::new(RefCell::new(Vec::new()));
         let output = log.clone();
@@ -286,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_new_state_type_remounts_the_subtree_and_retires_children_first() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         let log = Rc::new(RefCell::new(Vec::new()));
         let mount = |name| {
             let log = log.clone();
@@ -313,7 +317,7 @@ mod tests {
 
     #[test]
     fn unwinding_projection_restores_parent_and_retained_state() {
-        let mut input = Input::<u8>::default();
+        let mut input = WindowRuntime::<u8>::default();
         input.begin_pass(false);
         let failure = catch_unwind(AssertUnwindSafe(|| {
             input.retained(

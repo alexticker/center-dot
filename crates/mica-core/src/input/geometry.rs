@@ -1,5 +1,5 @@
 //! Transform and clip stack shared by hit testing, focus and semantics.
-use super::{Input, Rect};
+use super::{Rect, WindowRuntime};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Viewport {
@@ -25,12 +25,12 @@ impl Viewport {
         r
     }
 }
-impl<A, P> Input<A, P> {
+impl<A, P> WindowRuntime<A, P> {
     pub(crate) fn viewport(&self) -> Viewport {
         self.viewports.last().copied().unwrap_or_default()
     }
     /// A viewport has its own window-space clip. Only the root relies on
-    /// the caller's fallback, since nested layouts can change Ui::height.
+    /// the caller's fallback, since nested layouts can change WidgetContext::height.
     pub fn visible_bounds(&self, area: Rect, fallback: Rect) -> Option<Rect> {
         let mut viewport = self.viewport();
         viewport.clip.get_or_insert(fallback);

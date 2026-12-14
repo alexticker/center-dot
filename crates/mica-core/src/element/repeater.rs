@@ -356,48 +356,51 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
     ) -> Self {
         let key = key.into();
         let height = state.extent().min(320.) as f32;
-        Self::widget(move |ui, r| {
-            let w = (r.right - r.left).max(0.);
-            let h = (r.bottom - r.top).max(0.);
-            ui.group_scope(key, name, Container::List, |ui| {
-                let mut item = item;
-                let (mut y, rows) = state.layout(
-                    w,
-                    h,
-                    &key_of,
-                    |index| {
-                        let el = item(index);
-                        let parent = crate::input::mount::Parent::of(ui.input.parent).child(
-                            ui.input,
-                            crate::runtime::Identity::Region(Key("item", key_of(index))),
-                        );
-                        el.prepare_under(ui.input, parent);
-                        el
-                    },
-                    |el, width| el.height_for(width),
-                );
-                let width = w / state.columns as f32;
-                let limit = (state.extent() - h as f64).max(0.);
-                ui.input.virtual_collection(state.len(), state.revision);
-                ui.scroll_scope(r, &state.offset, limit, |ui| {
-                    ui.viewport(r.left, r.top, r, |ui| {
-                        for row in rows {
-                            for (column, el) in row.items.into_iter().enumerate() {
-                                let index = row.first + column;
-                                let cursor = ui.input.cursor();
-                                let slot = rect_f(column as f32 * width, y, width, row.height);
-                                ui.keyed(Key("item", key_of(index)), |ui| el.present(ui, slot));
-                                if cursor < ui.input.cursor() {
-                                    ui.input.virtual_row(index, cursor);
+        Self::with_content(
+            (),
+            move |_, _| crate::layout::Size::new(200., height),
+            move |(), ui, r| {
+                let w = (r.right - r.left).max(0.);
+                let h = (r.bottom - r.top).max(0.);
+                ui.group_scope(key, name, Container::List, |ui| {
+                    let mut item = item;
+                    let (mut y, rows) = state.layout(
+                        w,
+                        h,
+                        &key_of,
+                        |index| {
+                            let el = item(index);
+                            let parent = crate::input::mount::Parent::of(ui.input.parent).child(
+                                ui.input,
+                                crate::runtime::Identity::Region(Key("item", key_of(index))),
+                            );
+                            el.prepare_under(ui.input, parent);
+                            el
+                        },
+                        |el, width| el.height_for(width),
+                    );
+                    let width = w / state.columns as f32;
+                    let limit = (state.extent() - h as f64).max(0.);
+                    ui.input.virtual_collection(state.len(), state.revision);
+                    ui.scroll_scope(r, &state.offset, limit, |ui| {
+                        ui.viewport(r.left, r.top, r, |ui| {
+                            for row in rows {
+                                for (column, el) in row.items.into_iter().enumerate() {
+                                    let index = row.first + column;
+                                    let cursor = ui.input.cursor();
+                                    let slot = rect_f(column as f32 * width, y, width, row.height);
+                                    ui.keyed(Key("item", key_of(index)), |ui| el.present(ui, slot));
+                                    if cursor < ui.input.cursor() {
+                                        ui.input.virtual_row(index, cursor);
+                                    }
                                 }
+                                y += row.height;
                             }
-                            y += row.height;
-                        }
+                        });
                     });
                 });
-            });
-        })
-        .sized(200., height)
+            },
+        )
     }
 }
 

@@ -1,16 +1,16 @@
 //! Custom controls use the same layout, behavior and semantics as native skins.
 use super::{Element, Rect};
 use crate::{
-    Surface, Ui,
+    Surface, WidgetContext,
+    input::{ButtonState, SliderState, ToggleState},
     layout::{Constraints, Size},
-    primitives::{ButtonState, SliderState, ToggleState},
     uia::Kind,
 };
 
 /// Only the capabilities declared here can register input. Pure paint
 /// callbacks have no mutation access to focus, routing or capture.
 pub struct Control<'a, 'frame, A, P> {
-    ui: &'a mut Ui<'frame, A, P>,
+    ui: &'a mut WidgetContext<'frame, A, P>,
     pub bounds: Rect,
 }
 impl<A: Copy + PartialEq, P: Copy + PartialEq> Control<'_, '_, A, P> {
@@ -82,7 +82,7 @@ impl<'a, A: Copy + PartialEq + 'a, P: Copy + PartialEq + 'a> Element<'a, A, P> {
         })
     }
 }
-impl<'frame, A: Copy + PartialEq, P: Copy + PartialEq> Ui<'frame, A, P> {
+impl<'frame, A: Copy + PartialEq, P: Copy + PartialEq> WidgetContext<'frame, A, P> {
     pub fn control(&mut self, bounds: Rect) -> Control<'_, 'frame, A, P> {
         Control { ui: self, bounds }
     }
