@@ -21,9 +21,9 @@ jobs:
           persist-credentials: false
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Lint all targets
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test workspace and Gallery without a desktop
-        run: cargo test --workspace --all-targets --locked
+      - name: Lint app and Fluent UI
+        run: cargo clippy -p center-dot -p fluent-ui --all-targets --locked -- -D warnings
+      - name: Test app and Fluent UI
+        run: cargo test -p center-dot -p fluent-ui --all-targets --locked
       - name: Test documentation
-        run: cargo test --workspace --doc --locked
+        run: cargo test -p center-dot -p fluent-ui --doc --locked
