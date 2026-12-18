@@ -236,8 +236,8 @@ pub fn render_preset_thumbnail(style: &Style, screen: &ScreenInfo, _dark: bool) 
         [0x1E, 0x22, 0x28, 0xFF]
     };
     let mut pixels = vec![0u8; side * side * 4];
-    for chunk in pixels.chunks_exact_mut(4) {
-        chunk.copy_from_slice(&bg);
+    for chunk in pixels.as_chunks_mut::<4>().0 {
+        *chunk = bg;
     }
     let bmp = Bitmap::render(style, screen.width, screen.height);
     let max_dim = bmp.width.max(bmp.height).max(1) as usize;
