@@ -1,186 +1,478 @@
-//! Settings shell, tray menu and the shared preview surface.
+//! Pure NSH WinUI 3 `NavigationView` settings shell for CenterDot.
+mod controls;
 mod crosshair;
 mod display;
-mod fields;
 mod general;
 mod presets;
 mod preview;
-mod state;
-pub use fields::Field;
-pub use general::ToggleSetting;
-pub use state::{Action, ColorTarget, Page, SettingsState};
+pub mod store;
 
-use crate::platform::{Screen, selected};
-use center_dot::{
-    config::{Config, Shortcut},
-    mark::Bitmap,
+use crate::{OPEN_ON_LAUNCH, platform::overlay_service::OverlayService, update};
+use center_dot::config::{Shortcut, ThemeMode};
+use fluent_ui::{
+    ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
+    content_dialog_host, content_surface, navigation_pane, page_container,
+    theme::geometry::{TYPE_CAPTION, TYPE_SMALL_CAPTION, TYPE_TITLE},
+    title_bar, toggle_switch,
 };
-use mica_core::{
-    Surface, draw::draw_pixels, draw::rect_f, layout::Align, popup::Popup, prelude::IntoElement,
-    prelude::column, rgb,
+use nsh_core::{
+    KeyEvent,
+    desktop::{
+        Backdrop, QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes,
+        WindowKind, WindowPosition,
+    },
+    element::{
+        AdaptiveColor, FontWeight,
+        desktop::{self, MenuItem, tray},
+        set_color_scheme, spawn,
+    },
+    geometry::{Size, px},
+    platform::Appearance,
+    prelude::*,
 };
-use mica_fluent::{Icon, MenuItem, NavItem, PageExt, ToggleLabels, widget};
+use presets::PresetModal;
+use preview::{PreviewScale, StageBackdrop};
+use std::sync::atomic::Ordering;
+use store::{AppStore, ColorTarget};
 
-pub const WIDTH: i32 = 760;
-// Fits the General page even when the shortcut editor wraps at minimum width.
-pub const HEIGHT: i32 = 612;
-// Preserve the preview proportions at existing window sizes.
-const PREVIEW_BASE_HEIGHT: f32 = 540.;
-pub const MIN_WIDTH: i32 = 680;
-pub const MIN_HEIGHT: i32 = 340;
-pub const MENU: Popup = Popup::menu(206, 3, 1, 3, 1);
+pub const WIDTH: i32 = 900;
+pub const HEIGHT: i32 = 680;
+pub const MIN_WIDTH: i32 = 720;
+pub const MIN_HEIGHT: i32 = 500;
 
-fn toggle_labels(c: &Config) -> ToggleLabels<'static> {
-    ToggleLabels {
-        on: c.tr("开", "On"),
-        off: c.tr("关", "Off"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Mark,
+    Presets,
+    Display,
+    General,
+}
+
+fn to_appearance(mode: ThemeMode) -> Appearance {
+    match mode {
+        ThemeMode::System => Appearance::System,
+        ThemeMode::Dark => Appearance::Dark,
+        ThemeMode::Light => Appearance::Light,
     }
 }
-pub const LEFT: f32 = 192.;
-pub(crate) const PREVIEW: mica_core::Key = mica_core::Key("settings.preview", 0);
-pub(crate) const CENTER_GROUP: mica_core::Key = mica_core::Key("settings.center", 0);
-pub(crate) const OUTLINE_GROUP: mica_core::Key = mica_core::Key("settings.outline", 0);
-type Element<'a> = mica_core::Element<'a, Action, Page>;
-type ViewContext = mica_core::ViewContext<Action>;
-pub type Hit = mica_core::Hit<Action>;
-pub type WindowRuntime = mica_core::WindowRuntime<Action, Page>;
 
-// The title is drawn by PageExt. Its trailing command determines how much
-// vertical space to reserve above the first row, including at large text sizes.
-fn title_action(action: Element<'_>) -> Element<'_> {
-    action
-        .align(Align::End, Align::Center)
-        .inset([0., 18., 0., 12.])
+#[component]
+pub fn CenterDotApp() -> impl IntoElement {
+    let open_on_launch = OPEN_ON_LAUNCH.swap(false, Ordering::Relaxed);
+    let store = AppStore::init(open_on_launch);
+
+    desktop::set_quit_mode(QuitMode::Explicit);
+
+    desktop::on_reopen(move || {
+        store.reveal_window();
+    });
+
+    desktop::on_app_quit(move || async move {
+        store.flush_save();
+        if let Some(svc) = OverlayService::global() {
+            svc.stop();
+        }
+    });
+
+    // Each side-effect subscribes strictly to its own fine-grained signal.
+    effect(move || {
+        set_color_scheme(to_appearance(store.theme.get()));
+    });
+
+    effect(move || {
+        let shortcut = store.shortcut.get();
+        desktop::unregister_all_global_shortcuts();
+        if let Some(sc) = shortcut {
+            let ks = sc.nsh_keystroke();
+            let ans = desktop::register_global_shortcut(&ks, move || {
+                store.toggle_visible();
+            });
+            spawn(async move {
+                let ok = ans.await;
+                store.key_ok.set(ok);
+            });
+        } else {
+            store.key_ok.set(true);
+        }
+    });
+
+    effect(move || {
+        let english = store.english.get();
+        let vis = store.visible.get();
+        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+        let toggle_label = if vis {
+            tr("隐藏准星", "Hide crosshair")
+        } else {
+            tr("显示准星", "Show crosshair")
+        };
+        let settings_label = tr("打开设置", "Open settings");
+        let quit_label = tr("退出", "Quit");
+        let tip = if vis {
+            tr("CenterDot · 准星已显示", "CenterDot · Visible")
+        } else {
+            tr("CenterDot · 准星已隐藏", "CenterDot · Hidden")
+        };
+
+        desktop::set_tray(
+            tray()
+                .tooltip(tip)
+                .on_click(move |_| store.reveal_window())
+                .menu([
+                    MenuItem::new(toggle_label).on_select(move || store.toggle_visible()),
+                    MenuItem::new(settings_label).on_select(move || store.reveal_window()),
+                    MenuItem::separator(),
+                    MenuItem::new(quit_label).on_select(move || store.quit()),
+                ]),
+        );
+    });
+
+    let mut tb = TitleBarOptions::default();
+    tb.style = TitleBarStyle::Hidden;
+    tb.controls = TitleBarControls::System;
+    tb.height = Some(px(40.0));
+
+    let mut attrs = WindowAttributes::default();
+    attrs.title_bar = Some(tb);
+    attrs.backdrop = Some(Backdrop::Window);
+    attrs.min_size = Some(Some(Size::new(px(MIN_WIDTH as f32), px(MIN_HEIGHT as f32))));
+    attrs.close_on_press = Some(false);
+
+    desktop::window()
+        .id("settings.winui")
+        .kind(WindowKind::Normal)
+        .title("CenterDot")
+        .default_size(Size::new(px(WIDTH as f32), px(HEIGHT as f32)))
+        .default_position(WindowPosition::Center)
+        .restore_bounds(true)
+        .attributes(attrs)
+        .open(move || store.window_open.get())
+        .on_close_press(move |_| store.hide_window())
+        .content(move || {
+            let win = desktop::current_window();
+            let last_seq = stored(store.reveal_seq.get_untracked());
+            let win_reveal = win.clone();
+            effect(move || {
+                let seq = store.reveal_seq.get();
+                if last_seq.replace(seq) != seq {
+                    win_reveal.show();
+                    win_reveal.focus();
+                }
+            });
+
+            win.on_focus_change(move |focused| {
+                if !focused && store.recording.get_untracked() {
+                    store.recording.set(false);
+                }
+            });
+
+            render_fluent_shell(store)
+        })
 }
 
-fn mark_bitmap(s: Surface<'_>, scale: f32, b: &Bitmap, cx: f32, cy: f32, zoom: f32) {
-    let w = b.width as f32 * zoom;
-    let h = b.height as f32 * zoom;
-    let r = rect_f(
-        (cx * scale - w / 2.).round() / scale,
-        (cy * scale - h / 2.).round() / scale,
-        w / scale,
-        h / scale,
-    );
-    draw_pixels(s.rt, &b.pixels, (b.width, b.height), r);
-}
+fn render_fluent_shell(store: AppStore) -> impl IntoElement {
+    let page = signal(Page::Mark);
+    let backdrop = signal(StageBackdrop::Dark);
+    let scale = signal(PreviewScale::X2);
+    let modal_state = signal(Option::<PresetModal>::None);
 
-pub fn settings<'a>(
-    env: ViewContext,
-    c: &'a Config,
-    v: &'a SettingsState,
-    screens: &'a [Screen],
-) -> Element<'a> {
-    let t = |a, b| c.tr(a, b);
-    let nav = [
-        NavItem {
-            action: Action::Page(Page::Mark),
-            icon: Icon::Custom(preview::nav_crosshair),
-            title: t("准星", "Crosshair"),
-            badge: false,
+    on_key("Escape", move |_| {
+        if store.recording.get_untracked() {
+            store.recording.set(false);
+        } else if store.color_modal.get_untracked().is_some() {
+            store.color_modal.set(None);
+        } else if modal_state.get_untracked().is_some() {
+            modal_state.set(None);
+        } else {
+            store.hide_window();
+        }
+    });
+
+    for (keys, target) in [
+        (["Ctrl+1", "Alt+1"], Page::Mark),
+        (["Ctrl+2", "Alt+2"], Page::Presets),
+        (["Ctrl+3", "Alt+3"], Page::Display),
+        (["Ctrl+4", "Alt+4"], Page::General),
+    ] {
+        for k in keys {
+            on_key(k, move |_| {
+                if !store.recording.get_untracked() {
+                    page.set(target);
+                }
+            });
+        }
+    }
+
+    let nav_items = vec![
+        NavItemSpec {
+            value: Page::Mark,
+            test_id: "nav-mark",
+            icon: FluentIcon::Crosshair,
+            label: Box::new(move || SharedString::from(store.tr("准星", "Crosshair"))),
+            badge: None,
         },
-        NavItem {
-            action: Action::Page(Page::Presets),
-            icon: Icon::Glyph("\u{E734}"),
-            title: t("预设", "Presets"),
-            badge: false,
+        NavItemSpec {
+            value: Page::Presets,
+            test_id: "nav-presets",
+            icon: FluentIcon::Star,
+            label: Box::new(move || SharedString::from(store.tr("预设", "Presets"))),
+            badge: None,
         },
-        NavItem {
-            action: Action::Page(Page::Display),
-            icon: Icon::Glyph("\u{E7F4}"),
-            title: t("显示器", "Display"),
-            badge: false,
+        NavItemSpec {
+            value: Page::Display,
+            test_id: "nav-display",
+            icon: FluentIcon::Monitor,
+            label: Box::new(move || SharedString::from(store.tr("显示器", "Display"))),
+            badge: None,
         },
-        NavItem {
-            action: Action::Page(Page::General),
-            icon: Icon::Glyph("\u{E713}"),
-            title: t("常规", "General"),
-            badge: matches!(v.update, crate::update::State::Available(_)),
+        NavItemSpec {
+            value: Page::General,
+            test_id: "nav-general",
+            icon: FluentIcon::Settings,
+            label: Box::new(move || SharedString::from(store.tr("常规", "General"))),
+            badge: Some(Box::new(move || {
+                matches!(store.update_state.get(), update::State::Available(_))
+            })),
         },
     ];
-    let title = nav
-        .iter()
-        .find(|item| item.action == Action::Page(v.page))
-        .map_or("", |item| item.title);
-    let status = if !v.saved {
-        t("保存失败", "Save failed")
-    } else if !v.overlay_ok {
-        t("显示失败", "Display error")
-    } else if !v.key_ok {
-        t("快捷键不可用", "Key unavailable")
-    } else if v.visible {
-        t("准星已显示", "Visible")
-    } else {
-        t("准星已隐藏", "Hidden")
-    };
-    let color = if !v.saved || !v.key_ok || !v.overlay_ok {
-        rgb(0xf49b35)
-    } else if v.visible {
-        env.pal.accent
-    } else {
-        env.pal.text_muted
-    };
 
-    let rail = Element::overlay([
-        widget::navigation(nav, Action::Page(v.page)),
-        widget::navigation_footer(status, color, c.shortcut.map(Shortcut::label)),
-    ]);
-    let header = if v.page == Page::Mark {
-        let name = if v.visible {
-            t("隐藏准星", "Hide crosshair")
-        } else {
-            t("显示准星", "Show crosshair")
-        };
-        let toggle = widget::toggle_button(Action::Show, (name, v.visible), toggle_labels(c));
-        column()
-            .child(title_action(toggle))
-            .child(preview::preview(&env, c, v, selected(screens, c)))
+    let pane_footer = view()
+        .px(px(16.0))
+        .py(px(14.0))
+        .gap(px(4.0))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    view()
+                        .size(px(7.0))
+                        .rounded_full()
+                        .flex_shrink(0.0)
+                        .bg(move || {
+                            if !store.saved.get() || !store.key_ok.get() || !store.overlay_ok.get()
+                            {
+                                FluentColors::caution()
+                            } else if store.visible.get() {
+                                FluentColors::success()
+                            } else {
+                                FluentColors::text_tertiary()
+                            }
+                        }),
+                )
+                .child(
+                    text(move || {
+                        SharedString::from(if !store.saved.get() {
+                            store.tr("保存失败", "Save failed")
+                        } else if !store.overlay_ok.get() {
+                            store.tr("显示失败", "Display error")
+                        } else if !store.key_ok.get() {
+                            store.tr("快捷键不可用", "Key unavailable")
+                        } else if store.visible.get() {
+                            store.tr("准星已显示", "Visible")
+                        } else {
+                            store.tr("准星已隐藏", "Hidden")
+                        })
+                    })
+                    .text_size(px(TYPE_CAPTION))
+                    .text_color(FluentColors::text_primary()),
+                ),
+        )
+        .child(dynamic(move || {
+            if let Some(sc) = store.shortcut.get() {
+                text(SharedString::from(sc.label()))
+                    .text_size(px(TYPE_SMALL_CAPTION))
+                    .text_color(FluentColors::text_secondary())
+                    .pl(px(15.0))
+                    .into_element()
+            } else {
+                view().into_element()
+            }
+        }));
+
+    let nav = navigation_pane(
+        nav_items,
+        move || page.get(),
+        move |p| page.set(p),
+        pane_footer,
+    );
+
+    let page_header = view()
+        .px(px(28.0))
+        .pt(px(20.0))
+        .pb(px(14.0))
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .flex_shrink(0.0)
+        .child(
+            text(move || {
+                SharedString::from(match page.get() {
+                    Page::Mark => store.tr("准星", "Crosshair"),
+                    Page::Presets => store.tr("预设", "Presets"),
+                    Page::Display => store.tr("显示器", "Display"),
+                    Page::General => store.tr("常规", "General"),
+                })
+            })
+            .text_size(px(TYPE_TITLE))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(FluentColors::text_primary()),
+        )
+        .child(dynamic(move || match page.get() {
+            Page::Mark => toggle_switch(
+                move || store.visible.get(),
+                move || {
+                    SharedString::from(if store.visible.get() {
+                        store.tr("隐藏准星", "Hide crosshair")
+                    } else {
+                        store.tr("显示准星", "Show crosshair")
+                    })
+                },
+                Some(move || {
+                    SharedString::from(if store.visible.get() {
+                        store.tr("显示准星", "Showing")
+                    } else {
+                        store.tr("已隐藏", "Hidden")
+                    })
+                }),
+                move |_| store.toggle_visible(),
+            )
+            .into_element(),
+            Page::Presets => accent_button(
+                move || SharedString::from(store.tr("保存当前准星", "Save current")),
+                false,
+                move || {
+                    modal_state.set(Some(PresetModal::Edit {
+                        index: None,
+                        initial: String::new(),
+                    }));
+                },
+            )
+            .into_element(),
+            Page::Display | Page::General => view().into_element(),
+        }));
+
+    let content_area = content_surface()
+        .child(page_header)
+        .child(when(
+            move || page.get() == Page::Mark,
+            move || {
+                page_container(
+                    view()
+                        .px(px(28.0))
+                        .pb(px(14.0))
+                        .child(preview::live_preview_card(store, backdrop, scale)),
+                )
+            },
+        ))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(view().px(px(28.0)).pb(px(28.0)).child(dynamic(move || {
+                    match page.get() {
+                        Page::Mark => page_container(crosshair::crosshair_page(store, move || {
+                            modal_state.set(Some(PresetModal::Edit {
+                                index: None,
+                                initial: String::new(),
+                            }));
+                        }))
+                        .into_element(),
+                        Page::Presets => {
+                            page_container(presets::presets_page(store, modal_state)).into_element()
+                        }
+                        Page::Display => {
+                            page_container(display::display_page(store)).into_element()
+                        }
+                        Page::General => {
+                            page_container(general::general_page(store)).into_element()
+                        }
+                    }
+                }))),
+        );
+
+    let color_picker_overlay = content_dialog_host(
+        move || store.color_modal.get(),
+        move |(target, initial)| {
+            let english = store.english.get_untracked();
+            let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+            let title = SharedString::from(match target {
+                ColorTarget::Main => tr("选择主色", "Choose main color"),
+                ColorTarget::Outline => tr("选择描边颜色", "Choose outline color"),
+                ColorTarget::Center => tr("选择中心点颜色", "Choose center dot color"),
+            });
+            let apply_label = SharedString::from(tr("应用", "Apply"));
+            let cancel_label = SharedString::from(tr("取消", "Cancel"));
+            let labels = if english {
+                ColorPickerLabels::en()
+            } else {
+                ColorPickerLabels::zh_cn()
+            };
+            color_picker_dialog(
+                title,
+                initial,
+                apply_label,
+                cancel_label,
+                labels,
+                move |picked| {
+                    store.set_color(target, picked);
+                    store.color_modal.set(None);
+                },
+                move || store.color_modal.set(None),
+            )
             .into_element()
-            .inset([env.left, 0., env.padding, 6.])
-    } else {
-        Element::empty()
-    };
-    let body = match v.page {
-        Page::Mark => crosshair::mark_page(&env, c, v),
-        Page::Presets => presets::presets(&env, c, selected(screens, c)),
-        Page::Display => display::display(&env, c, v, screens),
-        Page::General => general::general(&env, c, v),
-    };
-    body.page(v.page, Action::fixed, &env, title, rail, header)
+        },
+    );
+
+    view()
+        .test_id("centerdot-root")
+        .relative()
+        .flex_1()
+        .flex_col()
+        .bg(AdaptiveColor::TRANSPARENT)
+        .on_key_down(move |e: &KeyEvent| {
+            if !store.recording.get_untracked() || e.repeat {
+                return;
+            }
+            if e.key == "Escape" {
+                store.recording.set(false);
+                return;
+            }
+            if matches!(
+                e.key.as_str(),
+                "Control" | "Alt" | "Shift" | "Meta" | "AltGraph"
+            ) {
+                return;
+            }
+            if let Some(sc) = Shortcut::from_nsh_key(
+                &e.key,
+                &e.code,
+                e.modifiers.ctrl,
+                e.modifiers.alt,
+                e.modifiers.shift,
+            ) {
+                store.set_shortcut(Some(sc));
+            }
+        })
+        .child(title_bar("CenterDot"))
+        .child(
+            view()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex_row()
+                .bg(AdaptiveColor::TRANSPARENT)
+                .child(nav)
+                .child(content_area),
+        )
+        .child(presets::preset_modal_overlay(
+            store,
+            modal_state,
+            move || {
+                page.set(Page::Presets);
+            },
+        ))
+        .child(color_picker_overlay)
 }
 
-pub fn menu(c: &Config, v: &SettingsState) -> Element<'static> {
-    let show = if v.visible {
-        c.tr("隐藏准星", "Hide crosshair")
-    } else {
-        c.tr("显示准星", "Show crosshair")
-    };
-    widget::menu(
-        MENU,
-        [
-            MenuItem {
-                action: Action::Show,
-                glyph: "\u{E890}",
-                label: show,
-                accessible_name: None,
-                separator_before: false,
-            },
-            MenuItem {
-                action: Action::Open,
-                glyph: "\u{E713}",
-                label: c.tr("设置", "Settings"),
-                accessible_name: None,
-                separator_before: false,
-            },
-            MenuItem {
-                action: Action::Exit,
-                glyph: "\u{E7E8}",
-                label: c.tr("退出", "Quit"),
-                accessible_name: Some(c.tr("退出应用", "Quit app")),
-                separator_before: true,
-            },
-        ],
-    )
-}
 #[cfg(test)]
 mod tests;

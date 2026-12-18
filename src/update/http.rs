@@ -1,4 +1,5 @@
-//! Bounded WinHTTP requests through the Windows proxy and trust store.
+//! Streaming HTTPS GET over Windows WinHTTP (system proxy & certificate trust store),
+//! feeding chunks directly into `nsh_updater::Download` without buffering unverified payloads.
 use super::Error;
 use std::{ffi::c_void, ptr};
 use windows::Win32::Networking::WinHttp::*;
@@ -28,13 +29,37 @@ impl From<windows_core::Error> for Error {
     }
 }
 
-pub(super) fn get(
-    host: PCWSTR,
-    path: &str,
-    limit: usize,
-    mut progress: impl FnMut(usize),
-) -> Result<Vec<u8>, Error> {
+/// Parses an `https://host[:port][/path]` URL into `(host, port, path)`.
+fn parse_https_url(url: &str) -> Result<(&str, u16, &str), Error> {
+    let rest = url.strip_prefix("https://").ok_or(Error::Invalid)?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return Err(Error::Invalid);
+    }
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.contains(']') => {
+            let port = p.parse::<u16>().map_err(|_| Error::Invalid)?;
+            (h, port)
+        }
+        _ => (authority, INTERNET_DEFAULT_HTTPS_PORT),
+    };
+    if host.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok((host, port, path))
+}
+
+/// Streams an HTTPS GET response chunk-by-chunk (WinHTTP automatically follows HTTPS redirects).
+pub(super) fn stream_https(
+    url: &str,
+    mut on_chunk: impl FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let (host, port, path) = parse_https_url(url)?;
     let ua = HSTRING::from(concat!("CenterDot/", env!("CARGO_PKG_VERSION")));
+    let host = HSTRING::from(host);
     let path = HSTRING::from(path);
     unsafe {
         let session = Handle::new(WinHttpOpen(
@@ -45,12 +70,7 @@ pub(super) fn get(
             0,
         ))?;
         WinHttpSetTimeouts(session.0, 8000, 10000, 10000, 20000)?;
-        let conn = Handle::new(WinHttpConnect(
-            session.0,
-            host,
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        ))?;
+        let conn = Handle::new(WinHttpConnect(session.0, &host, port, 0))?;
         let req = Handle::new(WinHttpOpenRequest(
             conn.0,
             w!("GET"),
@@ -78,7 +98,6 @@ pub(super) fn get(
             404 => return Err(Error::Missing),
             _ => return Err(Error::Network),
         }
-        let mut buf = Vec::new();
         let mut chunk = [0u8; 32768];
         loop {
             let mut read = 0;
@@ -91,12 +110,52 @@ pub(super) fn get(
             if read == 0 {
                 break;
             }
-            if buf.len() + read as usize > limit {
-                return Err(Error::Invalid);
-            }
-            buf.extend_from_slice(&chunk[..read as usize]);
-            progress(buf.len());
+            on_chunk(&chunk[..read as usize])?;
         }
-        Ok(buf)
+        Ok(())
+    }
+}
+
+/// Fetches a small HTTPS resource into memory with an upper byte limit.
+pub(super) fn get_https(url: &str, limit: usize) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    stream_https(url, |chunk| {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(Error::Invalid);
+        }
+        buf.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_https_urls_and_rejects_non_https() {
+        assert_eq!(
+            parse_https_url(
+                "https://github.com/alexticker/center-dot/releases/latest/download/latest.json"
+            ),
+            Ok((
+                "github.com",
+                443,
+                "/alexticker/center-dot/releases/latest/download/latest.json"
+            ))
+        );
+        assert_eq!(
+            parse_https_url("https://example.com:8443/a.exe"),
+            Ok(("example.com", 8443, "/a.exe"))
+        );
+        assert_eq!(
+            parse_https_url("http://example.com/a.exe"),
+            Err(Error::Invalid)
+        );
+        assert_eq!(
+            parse_https_url("https://user:pass@example.com/a.exe"),
+            Err(Error::Invalid)
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Layered window presentation for the screen marker.
 use super::Screen;
-use center_dot::config::Config;
+use center_dot::{config::Config, mark::Bitmap};
 use windows::Win32::{
     Foundation::{COLORREF, HWND, POINT, SIZE},
     Graphics::Gdi::*,
@@ -8,15 +8,44 @@ use windows::Win32::{
 };
 use windows_core::Result;
 
-pub fn update(hwnd: HWND, screen: &Screen, cfg: &Config, visible: bool) -> Result<()> {
+pub fn reposition(hwnd: HWND, screen: &Screen, b: &Bitmap, cfg: &Config) -> Result<()> {
+    let pos = screen.origin(b, cfg);
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            pos.x,
+            pos.y,
+            b.width,
+            b.height,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        )?;
+    }
+    Ok(())
+}
+
+pub fn update_with_bitmap(
+    hwnd: HWND,
+    screen: &Screen,
+    cfg: &Config,
+    visible: bool,
+    pre_rendered: Option<&Bitmap>,
+) -> Result<()> {
     if !visible {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         return Ok(());
     }
-    let b = screen.bitmap(cfg);
-    let pos = screen.origin(&b, cfg);
+    let owned;
+    let b = match pre_rendered {
+        Some(bmp) => bmp,
+        None => {
+            owned = screen.bitmap(cfg);
+            &owned
+        }
+    };
+    let pos = screen.origin(b, cfg);
     let size = SIZE {
         cx: b.width,
         cy: b.height,

@@ -1,8 +1,6 @@
-//! Physical display geometry and Win32 desktop services.
-pub mod autostart;
-pub mod icon;
+//! Physical display geometry and native click-through Win32 crosshair overlay.
 pub mod overlay;
-pub mod tray;
+pub mod overlay_service;
 
 use center_dot::{config::Config, mark::Bitmap};
 use windows::Win32::{
@@ -18,6 +16,7 @@ pub struct Screen {
     pub rect: RECT,
     pub primary: bool,
 }
+
 impl Screen {
     pub fn width(&self) -> i32 {
         self.rect.right - self.rect.left

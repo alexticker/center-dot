@@ -55,15 +55,63 @@ impl Bitmap {
         let dot = style.shape == Shape::Cross && cross.dot;
         let dot_radius = if dot { cross.diameter as f32 / 2. } else { 0. };
         let dot_color = cross.dot_color.unwrap_or(style.color);
+        let outline_f = outline as f32;
+        // Max Euclidean distance from pixel center to any 8×8 subpixel sample is sqrt(2)*0.4375 ≈ 0.619.
+        // Because all SDFs are 1-Lipschitz, ±0.65 guarantees exact bit-for-bit classification without
+        // running the 64-sample inner loop on interior or exterior pixels.
+        const SAMPLE_RADIUS: f32 = 0.65;
+        let half_w = width as f32 / 2.;
+        let half_h = height as f32 / 2.;
         let mut pixels = Vec::with_capacity((width * height) as usize);
+        let encode = |fill: u32, border: u32, center: u32| -> u32 {
+            let scale = |v: u32| (v * style.opacity as u32 + 3200) / 6400;
+            let mut px = scale(255 * (fill + border + center)) << 24;
+            for shift in [0, 8, 16] {
+                let c = |rgb: u32| (rgb >> shift) & 255;
+                px |= scale(
+                    fill * c(style.color) + border * c(style.outline_color) + center * c(dot_color),
+                ) << shift;
+            }
+            px
+        };
+        let px_fill = encode(64, 0, 0);
+        let px_border = encode(0, 64, 0);
+        let px_center = encode(0, 0, 64);
+
         for y in 0..height {
+            let cy = y as f32 - half_h + 0.5;
             for x in 0..width {
+                let cx = x as f32 - half_w + 0.5;
+                let dc = distance(style, cx, cy);
+                let ddc = if dot {
+                    (cx * cx + cy * cy).sqrt() - dot_radius
+                } else {
+                    f32::INFINITY
+                };
+                let min_d = dc.min(ddc);
+                if min_d > outline_f + SAMPLE_RADIUS {
+                    pixels.push(0);
+                    continue;
+                }
+                if dot && ddc < -SAMPLE_RADIUS {
+                    pixels.push(px_center);
+                    continue;
+                }
+                if dc < -SAMPLE_RADIUS && (!dot || ddc > SAMPLE_RADIUS) {
+                    pixels.push(px_fill);
+                    continue;
+                }
+                if dc > SAMPLE_RADIUS && ddc > SAMPLE_RADIUS && min_d < outline_f - SAMPLE_RADIUS {
+                    pixels.push(px_border);
+                    continue;
+                }
+
                 let mut fill = 0u32;
                 let mut border = 0u32;
                 let mut center = 0u32;
                 for s in 0..64 {
-                    let dx = x as f32 - width as f32 / 2. + ((s % 8) as f32 + 0.5) / 8.;
-                    let dy = y as f32 - height as f32 / 2. + ((s / 8) as f32 + 0.5) / 8.;
+                    let dx = x as f32 - half_w + ((s % 8) as f32 + 0.5) / 8.;
+                    let dy = y as f32 - half_h + ((s / 8) as f32 + 0.5) / 8.;
                     let d = distance(style, dx, dy);
                     let d_dot = if dot {
                         (dx * dx + dy * dy).sqrt() - dot_radius
@@ -74,22 +122,11 @@ impl Bitmap {
                         center += 1;
                     } else if d <= 0. {
                         fill += 1;
-                    } else if d.min(d_dot) <= outline as f32 {
+                    } else if d.min(d_dot) <= outline_f {
                         border += 1;
                     }
                 }
-                // UpdateLayeredWindow expects premultiplied BGRA.
-                let scale = |v: u32| (v * style.opacity as u32 + 3200) / 6400;
-                let mut px = scale(255 * (fill + border + center)) << 24;
-                for shift in [0, 8, 16] {
-                    let c = |rgb: u32| (rgb >> shift) & 255;
-                    px |= scale(
-                        fill * c(style.color)
-                            + border * c(style.outline_color)
-                            + center * c(dot_color),
-                    ) << shift;
-                }
-                pixels.push(px);
+                pixels.push(encode(fill, border, center));
             }
         }
         Self {

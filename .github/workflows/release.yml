@@ -63,7 +63,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publish both binaries with SHA-256 checksums
+      - name: Publish binaries with SHA-256 checksums and nsh-updater latest.json
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,12 +77,39 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $repo = $env:GITHUB_REPOSITORY
           $tag = $env:GITHUB_REF_NAME
+          $version = $tag.TrimStart('v')
           # The runner's local checkout can lose the original tag annotation.
           $ref = gh api "repos/$repo/git/ref/tags/$tag" | ConvertFrom-Json
           $notes = @('--generate-notes')
+          $manifestNotes = $null
           if ($ref.object.type -eq 'tag') {
             $sha = $ref.object.sha
-            gh api "repos/$repo/git/tags/$sha" --jq .message | Set-Content -LiteralPath release-notes.md -Encoding utf8
+            $manifestNotes = (gh api "repos/$repo/git/tags/$sha" --jq .message)
+            $manifestNotes | Set-Content -LiteralPath release-notes.md -Encoding utf8
             $notes = @('--notes-file', 'release-notes.md')
           }
-          gh release create $tag @files dist/SHA256SUMS.txt --verify-tag --title $tag @notes
+          $x64Hash = (Get-FileHash -LiteralPath "dist/center-dot-x64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $x64Size = (Get-Item -LiteralPath "dist/center-dot-x64.exe").Length
+          $arm64Hash = (Get-FileHash -LiteralPath "dist/center-dot-arm64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $arm64Size = (Get-Item -LiteralPath "dist/center-dot-arm64.exe").Length
+          $manifest = [ordered]@{
+            id = "com.alexticker.center-dot"
+            version = $version
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                url = "center-dot-x64.exe"
+                sha256 = $x64Hash
+                size = $x64Size
+              }
+              "windows-aarch64" = [ordered]@{
+                url = "center-dot-arm64.exe"
+                sha256 = $arm64Hash
+                size = $arm64Size
+              }
+            }
+          }
+          if (-not [string]::IsNullOrWhiteSpace($manifestNotes)) {
+            $manifest.notes = $manifestNotes.Trim()
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath dist/latest.json -Encoding utf8
+          gh release create $tag @files dist/SHA256SUMS.txt dist/latest.json --verify-tag --title $tag @notes

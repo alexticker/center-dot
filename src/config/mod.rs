@@ -92,12 +92,12 @@ impl Style {
     }
 
     fn normalize(&mut self) {
-        self.size = self.size.clamp(1, 20);
+        self.size = self.size.clamp(1, 48);
         self.opacity = self.opacity.clamp(10, 100);
         if self.outline <= 0 {
             self.outline_enabled = false;
         }
-        self.outline = self.outline.clamp(1, 3);
+        self.outline = self.outline.clamp(1, 10);
         let cross = &mut self.cross;
         if cross.arm == 0 {
             *cross = Cross::default();
@@ -108,10 +108,10 @@ impl Style {
                 cross.gap = 0;
             }
         }
-        cross.arm = cross.arm.clamp(1, 24);
-        cross.thickness = cross.thickness.clamp(1, 8);
-        cross.gap = cross.gap.clamp(0, 32);
-        cross.diameter = cross.diameter.clamp(1, 12);
+        cross.arm = cross.arm.clamp(1, 48);
+        cross.thickness = cross.thickness.clamp(1, 10);
+        cross.gap = cross.gap.clamp(0, 48);
+        cross.diameter = cross.diameter.clamp(1, 16);
     }
 }
 
@@ -150,6 +150,62 @@ impl Shortcut {
             (self.key as u8 as char).to_string()
         });
         parts.join(" + ")
+    }
+
+    /// Formats as an NSH `register_global_shortcut` keystroke (e.g. `"ctrl+alt+f8"`).
+    pub fn nsh_keystroke(self) -> String {
+        let mut parts = vec![];
+        if self.mods & 2 != 0 {
+            parts.push("ctrl".to_owned());
+        }
+        if self.mods & 1 != 0 {
+            parts.push("alt".to_owned());
+        }
+        if self.mods & 4 != 0 {
+            parts.push("shift".to_owned());
+        }
+        parts.push(if self.key >= 0x70 {
+            format!("f{}", self.key - 0x6f)
+        } else {
+            (self.key as u8 as char).to_ascii_lowercase().to_string()
+        });
+        parts.join("+")
+    }
+
+    /// Parses a DOM-style NSH `KeyEvent` (`key`, `code`, modifiers) into a validated `Shortcut`.
+    pub fn from_nsh_key(key: &str, code: &str, ctrl: bool, alt: bool, shift: bool) -> Option<Self> {
+        let mods = (alt as u32) | ((ctrl as u32) << 1) | ((shift as u32) << 2);
+        let vk = if let Some(n) = key
+            .strip_prefix('F')
+            .or_else(|| key.strip_prefix('f'))
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|n| (1..=11).contains(n))
+        {
+            0x6f + n
+        } else if let Some(ch) = code
+            .strip_prefix("Key")
+            .and_then(|s| s.bytes().next())
+            .filter(|b| b.is_ascii_uppercase())
+        {
+            ch as u32
+        } else if let Some(ch) = code
+            .strip_prefix("Digit")
+            .and_then(|s| s.bytes().next())
+            .filter(|b| b.is_ascii_digit())
+        {
+            ch as u32
+        } else if key.len() == 1 {
+            let b = key.as_bytes()[0].to_ascii_uppercase();
+            if b.is_ascii_alphanumeric() {
+                b as u32
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+        let sc = Self { mods, key: vk };
+        sc.valid().then_some(sc)
     }
 }
 
@@ -320,7 +376,7 @@ mod tests {
         cfg.style.size = 900;
         cfg.style.opacity = -1;
         let cfg = cfg.normalized();
-        assert_eq!((cfg.style.size, cfg.style.opacity), (20, 10));
+        assert_eq!((cfg.style.size, cfg.style.opacity), (48, 10));
     }
     #[test]
     fn shortcut_limits() {
