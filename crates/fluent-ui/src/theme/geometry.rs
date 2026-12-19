@@ -8,8 +8,8 @@ pub const OVERLAY_CORNER_RADIUS: f32 = 8.0;
 /// Standard interactive button / input height (`32px`).
 pub const CONTROL_HEIGHT: f32 = 32.0;
 
-/// `NavigationView` left pane metrics (`NavigationView_themeresources.xaml`).
-pub const TITLE_BAR_HEIGHT: f32 = 40.0;
+/// `NavigationView` left pane metrics (`NavigationView_themeresources.xaml` / Win11 standard 32px titlebar).
+pub const TITLE_BAR_HEIGHT: f32 = 32.0;
 pub const NAV_PANE_WIDTH: f32 = 188.0;
 pub const NAV_ITEM_HEIGHT: f32 = 36.0;
 pub const NAV_ITEM_GAP: f32 = 2.0;

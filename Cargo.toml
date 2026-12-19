@@ -19,10 +19,10 @@ description = "CenterDot — a small native Windows screen calibration overlay"
 
 [dependencies]
 fluent-ui = { path = "crates/fluent-ui" }
-nsh-base = { version = "0.10.0", default-features = false }
-nsh-core = { version = "0.10.0", default-features = false }
-nsh-platform-windows = { version = "0.10.0", default-features = false }
-nsh-updater = "0.10"
+nsh-base = { version = "0.10.1", default-features = false }
+nsh-core = { version = "0.10.1", default-features = false }
+nsh-platform-windows = { version = "0.10.1", default-features = false }
+nsh-updater = "0.10.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 windows-core = "0.62"
@@ -31,14 +31,25 @@ windows-core = "0.62"
 version = "0.62"
 features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
 
 [dev-dependencies]
-nsh-testing = { version = "0.10.0", default-features = false }
+nsh-testing = { version = "0.10.1", default-features = false }
 
 [build-dependencies]
 resvg = { version = "0.46", default-features = false }

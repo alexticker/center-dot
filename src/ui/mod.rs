@@ -7,7 +7,15 @@ mod presets;
 mod preview;
 pub mod store;
 
-use crate::{OPEN_ON_LAUNCH, platform::overlay_service::OverlayService, update};
+use crate::{
+    OPEN_ON_LAUNCH,
+    platform::{
+        overlay_service::OverlayService,
+        tray::{TrayAction, TrayService},
+        tray_menu::TrayMenuModel,
+    },
+    update,
+};
 use center_dot::config::{Shortcut, ThemeMode};
 use fluent_ui::{
     ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
@@ -21,11 +29,7 @@ use nsh_core::{
         Backdrop, QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes,
         WindowKind, WindowPosition,
     },
-    element::{
-        AdaptiveColor, FontWeight,
-        desktop::{self, MenuItem, tray},
-        set_color_scheme, spawn,
-    },
+    element::{AdaptiveColor, FontWeight, desktop, set_color_scheme, spawn},
     geometry::{Size, px},
     platform::Appearance,
     prelude::*,
@@ -56,6 +60,36 @@ fn to_appearance(mode: ThemeMode) -> Appearance {
     }
 }
 
+fn build_tray_state(
+    english: bool,
+    visible: bool,
+    shortcut: Option<Shortcut>,
+    theme: ThemeMode,
+) -> (&'static str, TrayMenuModel) {
+    let tip = match (english, visible) {
+        (false, true) => "CenterDot · 准星已显示",
+        (false, false) => "CenterDot · 准星已隐藏",
+        (true, true) => "CenterDot · Visible",
+        (true, false) => "CenterDot · Hidden",
+    };
+    let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+    let model = TrayMenuModel {
+        toggle_label: if visible {
+            tr("隐藏准星", "Hide crosshair")
+        } else {
+            tr("显示准星", "Show crosshair")
+        }
+        .to_owned(),
+        settings_label: tr("打开设置", "Open settings").to_owned(),
+        quit_label: tr("退出", "Quit").to_owned(),
+        shortcut_hint: shortcut.map(|sc| sc.label().replace(" + ", "+")),
+        english,
+        visible,
+        theme,
+    };
+    (tip, model)
+}
+
 #[component]
 pub fn CenterDotApp() -> impl IntoElement {
     let open_on_launch = OPEN_ON_LAUNCH.swap(false, Ordering::Relaxed);
@@ -69,8 +103,29 @@ pub fn CenterDotApp() -> impl IntoElement {
 
     desktop::on_app_quit(move || async move {
         store.flush_save();
+        if let Some(svc) = TrayService::global() {
+            svc.stop();
+        }
         if let Some(svc) = OverlayService::global() {
             svc.stop();
+        }
+    });
+
+    // Native Win32 system tray icon with synchronous Windows 11 DWM Acrylic WinUI 3 `MenuFlyout`.
+    let (init_tip, init_menu) = build_tray_state(
+        store.english.get_untracked(),
+        store.visible.get_untracked(),
+        store.shortcut.get_untracked(),
+        store.theme.get_untracked(),
+    );
+    let (tray_svc, tray_rx) = TrayService::start(init_tip.to_owned(), init_menu);
+    spawn(async move {
+        while let Some(action) = tray_rx.next().await {
+            match action {
+                TrayAction::ToggleVisible => store.toggle_visible(),
+                TrayAction::OpenSettings => store.reveal_window(),
+                TrayAction::Quit => store.quit(),
+            }
         }
     });
 
@@ -97,39 +152,19 @@ pub fn CenterDotApp() -> impl IntoElement {
     });
 
     effect(move || {
-        let english = store.english.get();
-        let vis = store.visible.get();
-        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
-        let toggle_label = if vis {
-            tr("隐藏准星", "Hide crosshair")
-        } else {
-            tr("显示准星", "Show crosshair")
-        };
-        let settings_label = tr("打开设置", "Open settings");
-        let quit_label = tr("退出", "Quit");
-        let tip = if vis {
-            tr("CenterDot · 准星已显示", "CenterDot · Visible")
-        } else {
-            tr("CenterDot · 准星已隐藏", "CenterDot · Hidden")
-        };
-
-        desktop::set_tray(
-            tray()
-                .tooltip(tip)
-                .on_click(move |_| store.reveal_window())
-                .menu([
-                    MenuItem::new(toggle_label).on_select(move || store.toggle_visible()),
-                    MenuItem::new(settings_label).on_select(move || store.reveal_window()),
-                    MenuItem::separator(),
-                    MenuItem::new(quit_label).on_select(move || store.quit()),
-                ]),
+        let (tip, menu) = build_tray_state(
+            store.english.get(),
+            store.visible.get(),
+            store.shortcut.get(),
+            store.theme.get(),
         );
+        tray_svc.sync(tip, menu);
     });
 
     let mut tb = TitleBarOptions::default();
     tb.style = TitleBarStyle::Hidden;
     tb.controls = TitleBarControls::System;
-    tb.height = Some(px(40.0));
+    tb.height = Some(px(fluent_ui::theme::geometry::TITLE_BAR_HEIGHT));
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(tb);

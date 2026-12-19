@@ -6,5 +6,5 @@ license = "MIT"
 description = "Windows 11 Fluent Design (WinUI 3) component library for NSH"
 
 [dependencies]
-nsh-base = { version = "0.10.0", default-features = false }
-nsh-core = { version = "0.10.0", default-features = false }
+nsh-base = { version = "0.10.1", default-features = false }
+nsh-core = { version = "0.10.1", default-features = false }

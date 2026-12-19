@@ -39,12 +39,12 @@ pub struct NavItemSpec<T: Copy + PartialEq + 'static> {
     pub badge: Option<Box<dyn Fn() -> bool>>,
 }
 
-/// Clean Windows 11 integrated `TitleBar` (`40px` tall, draggable, text-only title).
+/// Clean Windows 11 integrated `TitleBar` (`32px` standard caption height, draggable, text-only title).
 pub fn title_bar(app_title: &'static str) -> impl IntoElement {
     view()
         .h(px(TITLE_BAR_HEIGHT))
         .w_full()
-        .px(px(18.0))
+        .px(px(16.0))
         .flex_row()
         .items_center()
         .flex_shrink(0.0)

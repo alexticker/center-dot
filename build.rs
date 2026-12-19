@@ -3,7 +3,8 @@ use std::{fs, path::PathBuf};
 
 const SVG: &str = include_str!("assets/center-dot.svg");
 
-// Original 4× supersampled crisp monochrome icon frames (16–256px) for Windows Explorer & taskbar.
+// Supersample each target size from the vector source, including the 36/54/72 px
+// caption, taskbar and large icon sizes used at 225% desktop scale.
 fn frame(tree: &usvg::Tree, n: usize, ink: u8) -> Vec<u8> {
     const SS: usize = 4;
     let size = (n * SS) as u32;
@@ -40,15 +41,27 @@ fn frame(tree: &usvg::Tree, n: usize, ink: u8) -> Vec<u8> {
     out
 }
 
-fn build_app_ico() -> Vec<u8> {
-    let tree = usvg::Tree::from_str(SVG, &usvg::Options::default()).expect("Invalid app icon");
-    let sizes = [
-        16usize, 20, 24, 28, 30, 32, 36, 40, 42, 44, 48, 52, 54, 56, 60, 64, 72, 96, 128, 256,
-    ];
+fn ico(light: bool, visible: bool, app: bool) -> Vec<u8> {
+    let options = usvg::Options {
+        style_sheet: (!visible).then(|| "#dot { display: none; }".into()),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(SVG, &options).expect("Invalid app icon");
+    let mut sizes = vec![16usize, 20, 24, 28, 32, 36, 40, 44, 48, 52, 54, 56, 60, 64];
+    if visible {
+        sizes.extend([30, 42, 54, 66, 72, 78, 80, 84, 88, 90, 96]);
+    }
+    if app {
+        sizes.extend([128, 256]);
+    }
+    sizes.sort_unstable();
+    sizes.dedup();
     let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut data = Vec::new();
     for &n in &sizes {
-        let pixels = frame(&tree, n, 24);
+        let pixels = frame(&tree, n, if light { 24 } else { 250 });
+        let center = 40 + 4 * (n * n / 2 + n / 2) + 3;
+        assert_eq!(pixels[center] > 0, visible);
         let dim = if n >= 256 { 0u8 } else { n as u8 };
         ico.extend([dim, dim, 0, 0, 1, 0, 32, 0]);
         ico.extend((pixels.len() as u32).to_le_bytes());
@@ -68,11 +81,17 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let file = dir.join("center-dot.ico");
-    fs::write(&file, build_app_ico()).unwrap();
-
     let mut res = winresource::WindowsResource::new();
-    res.set_icon_with_id(file.to_str().unwrap(), "1");
+    for (index, light, visible) in [
+        ("1", true, true),
+        ("2", false, true),
+        ("3", true, false),
+        ("4", false, false),
+    ] {
+        let file = dir.join(format!("center-dot-{index}.ico"));
+        fs::write(&file, ico(light, visible, index == "1")).unwrap();
+        res.set_icon_with_id(file.to_str().unwrap(), index);
+    }
     res.set_manifest_file("assets/center-dot.manifest")
         .set("ProductName", "CenterDot")
         .set("FileDescription", "CenterDot")

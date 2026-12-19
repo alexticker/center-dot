@@ -4,6 +4,7 @@ use crate::{
     platform::{
         monitors,
         overlay_service::{OverlayService, ScreenInfo},
+        tray::TrayService,
     },
     update::{self, UpdateEvent},
 };
@@ -531,6 +532,9 @@ impl AppStore {
                     UpdateEvent::State(st) => self.update_state.set(st),
                     UpdateEvent::Installed => {
                         self.flush_save();
+                        if let Some(svc) = TrayService::global() {
+                            svc.stop();
+                        }
                         if let Some(svc) = OverlayService::global() {
                             svc.stop();
                         }
@@ -544,6 +548,9 @@ impl AppStore {
 
     pub fn quit(self) {
         self.flush_save();
+        if let Some(svc) = TrayService::global() {
+            svc.stop();
+        }
         if let Some(svc) = OverlayService::global() {
             svc.stop();
         }
