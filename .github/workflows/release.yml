@@ -40,8 +40,32 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           rustup target add $env:TARGET
+          rustup component add rust-src
           cargo test --workspace --release --locked --target $env:TARGET
-          cargo build --package center-dot --release --locked --target $env:TARGET
+
+          $env:RUSTC_BOOTSTRAP = '1'
+          $stdFeatures = 'optimize_for_size'
+          $flags = @(
+            '-Z', 'location-detail=none',
+            '-Z', 'fmt-debug=none',
+            '-Z', 'merge-functions=trampolines',
+            '-C', 'link-arg=/OPT:REF',
+            '-C', 'link-arg=/OPT:ICF=10'
+          )
+          $PSNativeCommandUseErrorActionPreference = $false
+          & rustc -Z unstable-options -C panic=immediate-abort --version *> $null
+          $hasImmediateAbortFlag = ($LASTEXITCODE -eq 0)
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($hasImmediateAbortFlag) {
+            $flags = @('-Z', 'unstable-options', '-C', 'panic=immediate-abort') + $flags
+          } else {
+            $stdFeatures = 'panic_immediate_abort,optimize_for_size'
+          }
+          $targetEnv = 'CARGO_TARGET_' + ($env:TARGET.ToUpperInvariant() -replace '-', '_') + '_RUSTFLAGS'
+          Set-Item "Env:$targetEnv" ($flags -join ' ')
+          cargo build --package center-dot --release --target $env:TARGET `
+            -Z build-std=std,panic_abort `
+            -Z "build-std-features=$stdFeatures"
           Copy-Item -LiteralPath "target/$env:TARGET/release/center-dot.exe" -Destination "center-dot-$env:ARCH.exe"
       - uses: actions/upload-artifact@v4
         with:

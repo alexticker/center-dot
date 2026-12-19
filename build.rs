@@ -3,9 +3,10 @@ use std::{fs, path::PathBuf};
 
 const SVG: &str = include_str!("assets/center-dot.svg");
 
-// Supersample each target size from the vector source, including the 36/54/72 px
-// caption, taskbar and large icon sizes used at 225% desktop scale.
-fn frame(tree: &usvg::Tree, n: usize, ink: u8) -> Vec<u8> {
+// Supersample each target size from the vector source and encode as PNG inside the ICO
+// container (natively supported by Windows Vista+ Explorer, Taskbar, and LoadImageW).
+// Returns `(png_bytes, center_alpha)` so we can assert dot visibility at build time.
+fn frame(tree: &usvg::Tree, n: usize, ink: u8) -> (Vec<u8>, u8) {
     const SS: usize = 4;
     let size = (n * SS) as u32;
     let mut canvas = tiny_skia::Pixmap::new(size, size).unwrap();
@@ -15,30 +16,35 @@ fn frame(tree: &usvg::Tree, n: usize, ink: u8) -> Vec<u8> {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut canvas.as_mut(),
     );
-    let mut out = Vec::new();
-    let stride = n.div_ceil(32) * 4;
-    for field in [40, n as u32, 2 * n as u32, 32 << 16 | 1, 0, 0, 0, 0, 0, 0] {
-        out.extend(field.to_le_bytes());
-    }
-    let mut mask = vec![0u8; stride * n];
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    let mut center_alpha = 0u8;
     for y in 0..n {
         for x in 0..n {
             let mut sum = 0usize;
             for dy in 0..SS {
-                let row = ((n - 1 - y) * SS + dy) * n * SS;
+                let row = (y * SS + dy) * n * SS;
                 for dx in 0..SS {
                     sum += canvas.pixels()[row + x * SS + dx].alpha() as usize;
                 }
             }
             let alpha = ((sum + SS * SS / 2) / (SS * SS)) as u8;
-            if alpha == 0 {
-                mask[y * stride + x / 8] |= 128 >> (x % 8);
+            if x == n / 2 && y == n / 2 {
+                center_alpha = alpha;
             }
-            out.extend([ink, ink, ink, alpha]);
+            rgba.extend([ink, ink, ink, alpha]);
         }
     }
-    out.extend(mask);
-    out
+
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, n as u32, n as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::High);
+        let mut writer = enc.write_header().expect("PNG header");
+        writer.write_image_data(&rgba).expect("PNG data");
+    }
+    (out, center_alpha)
 }
 
 fn ico(light: bool, visible: bool, app: bool) -> Vec<u8> {
@@ -47,9 +53,9 @@ fn ico(light: bool, visible: bool, app: bool) -> Vec<u8> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(SVG, &options).expect("Invalid app icon");
-    let mut sizes = vec![16usize, 20, 24, 28, 32, 36, 40, 44, 48, 52, 54, 56, 60, 64];
+    let mut sizes = vec![16usize, 20, 24, 28, 32, 36, 40, 48, 54, 64];
     if visible {
-        sizes.extend([30, 42, 54, 66, 72, 78, 80, 84, 88, 90, 96]);
+        sizes.extend([72, 96]);
     }
     if app {
         sizes.extend([128, 256]);
@@ -59,9 +65,8 @@ fn ico(light: bool, visible: bool, app: bool) -> Vec<u8> {
     let mut ico = vec![0, 0, 1, 0, sizes.len() as u8, 0];
     let mut data = Vec::new();
     for &n in &sizes {
-        let pixels = frame(&tree, n, if light { 24 } else { 250 });
-        let center = 40 + 4 * (n * n / 2 + n / 2) + 3;
-        assert_eq!(pixels[center] > 0, visible);
+        let (pixels, center_alpha) = frame(&tree, n, if light { 24 } else { 250 });
+        assert_eq!(center_alpha > 0, visible);
         let dim = if n >= 256 { 0u8 } else { n as u8 };
         ico.extend([dim, dim, 0, 0, 1, 0, 32, 0]);
         ico.extend((pixels.len() as u32).to_le_bytes());

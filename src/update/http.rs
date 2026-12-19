@@ -1,5 +1,5 @@
 //! Streaming HTTPS GET over Windows WinHTTP (system proxy & certificate trust store),
-//! feeding chunks directly into `nsh_updater::Download` without buffering unverified payloads.
+//! feeding chunks directly into the streaming SHA-256 verifier without buffering unverified payloads.
 use super::Error;
 use std::{ffi::c_void, ptr};
 use windows::Win32::Networking::WinHttp::*;

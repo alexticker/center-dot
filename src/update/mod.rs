@@ -1,18 +1,24 @@
-//! Self-updater built on `nsh-updater` (`Config`, `Manifest`, `Download`, `platform`)
-//! and `nsh_core::restart`, with streaming WinHTTP transport and async NSH task wakeups.
+//! Self-updater speaking the `nsh-updater` `latest.json` manifest protocol over WinHTTP,
+//! verifying SHA-256 via Windows CNG (`bcrypt.dll`) and restarting cleanly via `nsh_core::restart`.
 mod http;
 mod install;
 pub use install::{clean_leftovers, clean_previous};
 
-use nsh_updater::{Available, Config, Download};
+use serde::Deserialize;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
     thread,
 };
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS,
+    BCRYPT_SHA256_ALGORITHM, BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash,
+    BCryptFinishHash, BCryptHashData, BCryptOpenAlgorithmProvider,
+};
+use windows_core::PCWSTR;
 
 pub const APP_ID: &str = "com.alexticker.center-dot";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,10 +27,16 @@ pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
 } else {
     "x64"
 };
+const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
+    "windows-aarch64"
+} else {
+    "windows-x86_64"
+};
 const MANIFEST_LIMIT: usize = 512 * 1024;
-const SIGNATURE_LIMIT: usize = 4096;
 const BINARY_LIMIT: u64 = 64 * 1024 * 1024;
-const REPO: &str = "alexticker/center-dot";
+const RELEASE_BASE: &str = "https://github.com/alexticker/center-dot/releases/latest/download/";
+const MANIFEST_URL: &str =
+    "https://github.com/alexticker/center-dot/releases/latest/download/latest.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -72,75 +84,192 @@ pub enum UpdateEvent {
     Installed,
 }
 
-fn updater_config() -> Config {
-    let mut cfg = Config::default();
-    cfg.id = APP_ID.to_owned();
-    cfg.version = VERSION.to_owned();
-    cfg.name = Some("CenterDot".to_owned());
-    cfg.github = Some(REPO.to_owned());
-    cfg
+#[derive(Deserialize)]
+struct Manifest {
+    id: String,
+    version: String,
+    #[serde(default)]
+    notes: Option<String>,
+    platforms: HashMap<String, PlatformAsset>,
 }
 
-fn package_from_available(available: Available) -> Result<Package, Error> {
-    let sha256 = available.sha256.ok_or(Error::Checksum)?;
-    if let Some(size) = available.size
+#[derive(Deserialize)]
+struct PlatformAsset {
+    url: String,
+    #[serde(default)]
+    sha256: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+}
+
+fn parse_stable_semver(v: &str) -> Option<(u64, u64, u64)> {
+    let v = v.strip_prefix('v').unwrap_or(v);
+    let mut parts = v.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn resolve_asset_url(raw: &str) -> Result<String, Error> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err(Error::Invalid);
+    }
+    if url.contains("://") {
+        if url.starts_with("https://") {
+            Ok(url.to_owned())
+        } else {
+            Err(Error::Invalid)
+        }
+    } else if url.starts_with('/') || url.contains("..") {
+        Err(Error::Invalid)
+    } else {
+        Ok(format!("{RELEASE_BASE}{url}"))
+    }
+}
+
+fn check_manifest(current_version: &str, manifest: &[u8], platform: &str) -> Result<State, Error> {
+    let parsed: Manifest = serde_json::from_slice(manifest).map_err(|_| Error::Invalid)?;
+    if parsed.id != APP_ID {
+        return Err(Error::Invalid);
+    }
+    let current = parse_stable_semver(current_version).ok_or(Error::Invalid)?;
+    let remote = parse_stable_semver(&parsed.version).ok_or(Error::Invalid)?;
+    if remote <= current {
+        return Ok(State::Current);
+    }
+    let Some(asset) = parsed.platforms.get(platform) else {
+        return Ok(State::Current);
+    };
+    let url = resolve_asset_url(&asset.url)?;
+    let sha256 = asset
+        .sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(Error::Checksum)?
+        .to_ascii_lowercase();
+    if let Some(size) = asset.size
         && !(65536..=BINARY_LIMIT).contains(&size)
     {
         return Err(Error::Invalid);
     }
-    Ok(Package {
-        version: available.version,
-        notes: available.notes,
-        url: available.url,
+    Ok(State::Available(Package {
+        version: parsed.version,
+        notes: parsed.notes,
+        url,
         sha256,
-        size: available.size,
-    })
+        size: asset.size,
+    }))
 }
 
-fn check_manifest(
-    cfg: &Config,
-    manifest: &[u8],
-    signature: Option<&[u8]>,
-    platform: &str,
-) -> Result<State, Error> {
-    match cfg.check(manifest, signature, platform) {
-        Ok(Some(available)) => Ok(State::Available(package_from_available(available)?)),
-        Ok(None) => Ok(State::Current),
-        Err(nsh_updater::Error::Manifest(_)) => Err(Error::Invalid),
-        Err(nsh_updater::Error::Config(_)) => Err(Error::Invalid),
-        Err(nsh_updater::Error::Download(_)) => Err(Error::Checksum),
-        Err(nsh_updater::Error::Install(_) | nsh_updater::Error::Io(_)) => Err(Error::Install),
+/// Streaming SHA-256 verifier backed by Windows CNG (`bcrypt.dll`) — zero crypto crate bloat.
+struct DownloadVerifier {
+    alg: BCRYPT_ALG_HANDLE,
+    hash: BCRYPT_HASH_HANDLE,
+    expected_sha256: String,
+    expected_size: Option<u64>,
+    received: u64,
+}
+
+impl DownloadVerifier {
+    fn new(expected_sha256: &str, expected_size: Option<u64>) -> Result<Self, Error> {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut alg,
+                BCRYPT_SHA256_ALGORITHM,
+                PCWSTR::null(),
+                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+            .ok()
+            .map_err(|_| Error::Checksum)?;
+            if BCryptCreateHash(alg, &mut hash, None, None, 0).is_err() {
+                let _ = BCryptCloseAlgorithmProvider(alg, 0);
+                return Err(Error::Checksum);
+            }
+        }
+        Ok(Self {
+            alg,
+            hash,
+            expected_sha256: expected_sha256.to_ascii_lowercase(),
+            expected_size,
+            received: 0,
+        })
+    }
+
+    fn update(&mut self, chunk: &[u8]) -> Result<u64, Error> {
+        self.received = self.received.saturating_add(chunk.len() as u64);
+        if let Some(limit) = self.expected_size
+            && self.received > limit
+        {
+            return Err(Error::Checksum);
+        }
+        unsafe {
+            BCryptHashData(self.hash, chunk, 0)
+                .ok()
+                .map_err(|_| Error::Checksum)?;
+        }
+        Ok(self.received)
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        if let Some(expected) = self.expected_size
+            && self.received != expected
+        {
+            return Err(Error::Checksum);
+        }
+        let mut digest = [0u8; 32];
+        unsafe {
+            BCryptFinishHash(self.hash, &mut digest, 0)
+                .ok()
+                .map_err(|_| Error::Checksum)?;
+        }
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            hex.push(HEX[(b >> 4) as usize] as char);
+            hex.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        if hex == self.expected_sha256 {
+            Ok(())
+        } else {
+            Err(Error::Checksum)
+        }
+    }
+}
+
+impl Drop for DownloadVerifier {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = BCryptDestroyHash(self.hash);
+            let _ = BCryptCloseAlgorithmProvider(self.alg, 0);
+        }
     }
 }
 
 fn check() -> Result<State, Error> {
-    let cfg = updater_config();
-    let manifest_url = cfg.manifest_url();
-    let manifest = match http::get_https(&manifest_url, MANIFEST_LIMIT) {
+    let manifest = match http::get_https(MANIFEST_URL, MANIFEST_LIMIT) {
         Ok(bytes) => bytes,
         Err(Error::Missing) => return Ok(State::Unpublished),
         Err(e) => return Err(e),
     };
-    let signature = match cfg.signature_url() {
-        Some(url) => Some(http::get_https(&url, SIGNATURE_LIMIT)?),
-        None => None,
-    };
-    check_manifest(
-        &cfg,
-        &manifest,
-        signature.as_deref(),
-        &nsh_updater::platform(),
-    )
+    check_manifest(VERSION, &manifest, PLATFORM)
 }
 
 fn download_verified(pkg: &Package, mut progress: impl FnMut(u8)) -> Result<Vec<u8>, Error> {
     let cap = pkg.size.unwrap_or(BINARY_LIMIT).min(BINARY_LIMIT);
-    let mut verifier = Download::new(&pkg.sha256, pkg.size);
+    let mut verifier = DownloadVerifier::new(&pkg.sha256, pkg.size)?;
     let mut bytes = Vec::with_capacity(pkg.size.unwrap_or(0).min(16 * 1024 * 1024) as usize);
     let mut last_pct = 0u8;
 
     http::stream_https(&pkg.url, |chunk| {
-        let received = verifier.update(chunk).map_err(|_| Error::Checksum)?;
+        let received = verifier.update(chunk)?;
         if received > cap {
             return Err(Error::Invalid);
         }
@@ -157,7 +286,7 @@ fn download_verified(pkg: &Package, mut progress: impl FnMut(u8)) -> Result<Vec<
         Ok(())
     })?;
 
-    verifier.finish().map_err(|_| Error::Checksum)?;
+    verifier.finish()?;
     Ok(bytes)
 }
 
@@ -226,7 +355,7 @@ fn async_channel<T: Send + 'static>() -> (
     (send, close, AsyncRx(inner))
 }
 
-/// Spawns a background update check or download+install job backed by `nsh-updater`.
+/// Spawns a background update check or download+install job.
 pub fn spawn_job(package: Option<Package>, automatic: bool) -> AsyncRx<UpdateEvent> {
     let (send, close, rx) = async_channel();
     let res = thread::Builder::new()
@@ -270,6 +399,30 @@ pub fn spawn_job(package: Option<Package>, automatic: bool) -> AsyncRx<UpdateEve
 mod tests {
     use super::*;
 
+    fn sha256_hex(data: &[u8]) -> String {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        let mut digest = [0u8; 32];
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut alg,
+                BCRYPT_SHA256_ALGORITHM,
+                PCWSTR::null(),
+                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+            .ok()
+            .unwrap();
+            BCryptCreateHash(alg, &mut hash, None, None, 0)
+                .ok()
+                .unwrap();
+            BCryptHashData(hash, data, 0).ok().unwrap();
+            BCryptFinishHash(hash, &mut digest, 0).ok().unwrap();
+            let _ = BCryptDestroyHash(hash);
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        }
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     fn sample_manifest(version: &str, platform: &str, url: &str, sha256: Option<&str>) -> Vec<u8> {
         let mut entry = serde_json::json!({
             "url": url,
@@ -288,21 +441,18 @@ mod tests {
 
     #[test]
     fn config_points_at_github_latest_json_without_api_rate_limit() {
-        let cfg = updater_config();
-        assert!(cfg.validate().is_ok());
         assert_eq!(
-            cfg.manifest_url(),
+            MANIFEST_URL,
             "https://github.com/alexticker/center-dot/releases/latest/download/latest.json"
         );
     }
 
     #[test]
     fn ignores_same_version_and_missing_platform() {
-        let cfg = updater_config();
-        let hash = nsh_updater::sha256(b"payload");
+        let hash = sha256_hex(b"payload");
         let same = sample_manifest(VERSION, "windows-x86_64", "center-dot-x64.exe", Some(&hash));
         assert_eq!(
-            check_manifest(&cfg, &same, None, "windows-x86_64"),
+            check_manifest(VERSION, &same, "windows-x86_64"),
             Ok(State::Current)
         );
         let newer = sample_manifest(
@@ -312,29 +462,28 @@ mod tests {
             Some(&hash),
         );
         assert_eq!(
-            check_manifest(&cfg, &newer, None, "windows-aarch64"),
+            check_manifest(VERSION, &newer, "windows-aarch64"),
             Ok(State::Current)
         );
-        let found = check_manifest(&cfg, &newer, None, "windows-x86_64").unwrap();
+        let found = check_manifest(VERSION, &newer, "windows-x86_64").unwrap();
         assert!(matches!(found, State::Available(pkg) if pkg.display_tag() == "v99.0.0"));
     }
 
     #[test]
     fn requires_sha256_and_https_urls() {
-        let cfg = updater_config();
         let missing_hash = sample_manifest("99.0.0", "windows-x86_64", "center-dot-x64.exe", None);
         assert_eq!(
-            check_manifest(&cfg, &missing_hash, None, "windows-x86_64"),
+            check_manifest(VERSION, &missing_hash, "windows-x86_64"),
             Err(Error::Checksum)
         );
         let plain_http = sample_manifest(
             "99.0.0",
             "windows-x86_64",
             "http://example.com/center-dot-x64.exe",
-            Some(&nsh_updater::sha256(b"x")),
+            Some(&sha256_hex(b"x")),
         );
         assert_eq!(
-            check_manifest(&cfg, &plain_http, None, "windows-x86_64"),
+            check_manifest(VERSION, &plain_http, "windows-x86_64"),
             Err(Error::Invalid)
         );
     }
@@ -342,17 +491,17 @@ mod tests {
     #[test]
     fn download_verifier_rejects_tampering_and_truncation() {
         let data = b"MZ-example-payload";
-        let hash = nsh_updater::sha256(data);
+        let hash = sha256_hex(data);
 
-        let mut ok = Download::new(&hash, Some(data.len() as u64));
+        let mut ok = DownloadVerifier::new(&hash, Some(data.len() as u64)).unwrap();
         ok.update(data).unwrap();
         assert!(ok.finish().is_ok());
 
-        let mut tampered = Download::new(&hash, Some(data.len() as u64));
+        let mut tampered = DownloadVerifier::new(&hash, Some(data.len() as u64)).unwrap();
         tampered.update(b"MZ-Example-payload").unwrap();
         assert!(tampered.finish().is_err());
 
-        let mut truncated = Download::new(&hash, Some((data.len() + 1) as u64));
+        let mut truncated = DownloadVerifier::new(&hash, Some((data.len() + 1) as u64)).unwrap();
         truncated.update(data).unwrap();
         assert!(truncated.finish().is_err());
     }
@@ -361,6 +510,6 @@ mod tests {
     #[ignore = "requires a live connection to GitHub Releases"]
     fn github_live() {
         let result = check();
-        println!("nsh-updater GitHub check: {result:?}");
+        println!("GitHub latest.json check: {result:?}");
     }
 }

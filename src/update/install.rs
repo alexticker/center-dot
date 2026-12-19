@@ -1,5 +1,5 @@
-//! Safe update installation using `nsh-updater` (`Installation`) for packaged directories
-//! and atomic single-file replacement + `nsh_core::restart` for standalone portable `.exe` builds.
+//! Atomic single-file replacement and leftover cleanup for portable Windows `.exe` updates,
+//! paired with `nsh_core::restart` for clean process handoff.
 use std::{
     fs, io,
     io::Write,
@@ -13,17 +13,6 @@ const LEGACY_PREFIX: &str = ".center-dot-update-";
 
 fn legacy_staging(exe: &Path, id: u32) -> PathBuf {
     exe.with_file_name(format!("{LEGACY_PREFIX}{id}"))
-}
-
-fn packaged_installation(app_id: &str) -> Option<nsh_updater::install::Installation> {
-    let exe = std::env::current_exe().ok()?;
-    let config_path = exe
-        .parent()?
-        .join("nsh")
-        .join("assets")
-        .join(nsh_updater::CONFIG_ASSET);
-    let config_bytes = fs::read(config_path).ok()?;
-    nsh_updater::install::Installation::current(app_id, &config_bytes)
 }
 
 /// Atomically swaps a standalone Windows `.exe` without touching any sibling files in its parent
@@ -60,23 +49,9 @@ fn swap_portable_exe(exe: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-/// Installs a verified update payload (either an `nsh-updater` archive for packaged installs
-/// or a standalone `.exe` for portable installs) and prepares `nsh_core::restart`.
-pub(super) fn install_verified(app_id: &str, bytes: &[u8]) -> Result<(), String> {
+/// Installs a verified portable Windows `.exe` payload and prepares `nsh_core::restart`.
+pub(super) fn install_verified(_app_id: &str, bytes: &[u8]) -> Result<(), String> {
     nsh_core::restart::remember_program();
-
-    if let Some(installation) = packaged_installation(app_id)
-        && !bytes.starts_with(b"MZ")
-    {
-        let archive =
-            std::env::temp_dir().join(format!("nsh-updater-{}-archive.tmp", process::id()));
-        fs::write(&archive, bytes).map_err(|e| e.to_string())?;
-        let res = installation.install(&archive).map_err(|e| e.to_string());
-        let _ = fs::remove_file(&archive);
-        res?;
-        return Ok(());
-    }
-
     if !bytes.starts_with(b"MZ") {
         return Err("downloaded update is not a Windows executable".into());
     }
@@ -84,12 +59,8 @@ pub(super) fn install_verified(app_id: &str, bytes: &[u8]) -> Result<(), String>
     swap_portable_exe(&exe, bytes).map_err(|e| e.to_string())
 }
 
-/// Removes previous-run `.nsh-updater-old-*` leftovers (and delegates to
-/// `nsh_updater::install::Installation::remove_leftovers` when packaged).
-pub fn clean_leftovers(app_id: &str) {
-    if let Some(installation) = packaged_installation(app_id) {
-        installation.remove_leftovers();
-    }
+/// Removes previous-run `.nsh-updater-old-*` leftovers after an update restart.
+pub fn clean_leftovers(_app_id: &str) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
