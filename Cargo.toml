@@ -1,12 +1,8 @@
 [workspace]
-members = ["crates/fluent-tray", "crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
-default-members = [".", "crates/fluent-tray", "crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
+members = ["crates/fluent-tray", "crates/fluent-ui"]
+default-members = [".", "crates/fluent-tray", "crates/fluent-ui"]
 resolver = "3"
 
-[workspace.dependencies]
-windows = "0.101"
-windows-core = "0.101"
-windows-numerics = "0.101"
 
 [package]
 name = "center-dot"
