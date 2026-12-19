@@ -1,9 +1,13 @@
 //! General preferences page wired to fine-grained `AppStore` signals.
 use super::store::AppStore;
 use crate::update::{ARCH, Error, State, VERSION};
-use center_dot::config::{Shortcut, ThemeMode};
+use center_dot::{
+    config::{Shortcut, ThemeMode},
+    i18n::Locale,
+};
 use fluent_ui::{
-    ButtonVariant, FluentColors, FluentIcon, InfoSeverity, accent_button, fluent_button, info_bar,
+    ButtonVariant, ComboBoxOption, FluentColors, FluentIcon, InfoSeverity, accent_button,
+    combo_box_sized, fluent_button, info_bar,
     motion::{DURATION_FASTER_MS, FAST_OUT_SLOW_IN},
     section_header, segmented, settings_card_standalone, settings_stack, shortcut_keys,
     theme::geometry::{CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, TYPE_BODY},
@@ -15,31 +19,36 @@ use nsh_core::{element::FontWeight, geometry::px, prelude::*};
 pub fn general_page(store: AppStore) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
 
+    let language_combo = combo_box_sized(
+        148.0,
+        move || {
+            Locale::ALL
+                .iter()
+                .map(|loc| ComboBoxOption::new(loc.code(), loc.native_name()))
+                .collect()
+        },
+        move || SharedString::from(store.locale.get().code()),
+        move || SharedString::from(store.t().label_language),
+        || {},
+        move |code| {
+            if let Some(loc) = Locale::from_code(code.as_ref()) {
+                store.set_locale(loc);
+            }
+        },
+    );
+
     let appearance_group = settings_stack()
         .child(settings_card_standalone(
             FluentIcon::Theme,
-            move || SharedString::from(store.tr("应用主题", "App theme")),
-            Some(move || {
-                SharedString::from(store.tr(
-                    "选择浅色、深色或跟随 Windows 设置",
-                    "Choose light, dark, or match Windows",
-                ))
-            }),
+            move || SharedString::from(store.t().label_app_theme),
+            Some(move || SharedString::from(store.t().desc_app_theme)),
             dynamic(move || {
-                let english = store.english.get();
-                let items = if english {
-                    vec![
-                        (SharedString::from("Light"), ThemeMode::Light),
-                        (SharedString::from("Dark"), ThemeMode::Dark),
-                        (SharedString::from("System"), ThemeMode::System),
-                    ]
-                } else {
-                    vec![
-                        (SharedString::from("浅色"), ThemeMode::Light),
-                        (SharedString::from("深色"), ThemeMode::Dark),
-                        (SharedString::from("跟随系统"), ThemeMode::System),
-                    ]
-                };
+                let s = store.t();
+                let items = vec![
+                    (SharedString::from(s.theme_light), ThemeMode::Light),
+                    (SharedString::from(s.theme_dark), ThemeMode::Dark),
+                    (SharedString::from(s.theme_system), ThemeMode::System),
+                ];
                 segmented(
                     items,
                     move || store.theme.get(),
@@ -49,50 +58,31 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         ))
         .child(settings_card_standalone(
             FluentIcon::Globe,
-            move || SharedString::from(store.tr("语言", "Language")),
+            move || SharedString::from(store.t().label_language),
             None::<SharedString>,
-            segmented(
-                vec![
-                    (SharedString::from("简体中文"), false),
-                    (SharedString::from("English"), true),
-                ],
-                move || store.english.get(),
-                move |en| store.set_english(en),
-            ),
+            language_combo,
         ));
 
     let startup_group = settings_stack()
         .child(settings_card_standalone(
             FluentIcon::Power,
-            move || SharedString::from(store.tr("开机自动启动", "Launch at sign-in")),
+            move || SharedString::from(store.t().label_launch_at_signin),
             None::<SharedString>,
             toggle_switch(
                 move || store.launch.get(),
-                move || SharedString::from(store.tr("开机自动启动", "Launch at sign-in")),
-                Some(move || {
-                    SharedString::from(if store.launch.get() {
-                        store.tr("开", "On")
-                    } else {
-                        store.tr("关", "Off")
-                    })
-                }),
+                move || SharedString::from(store.t().label_launch_at_signin),
+                Some(move || SharedString::from(store.t().on_off(store.launch.get()))),
                 move |_| store.toggle_launch(),
             ),
         ))
         .child(settings_card_standalone(
             FluentIcon::Eye,
-            move || SharedString::from(store.tr("启动时显示准星", "Show on startup")),
+            move || SharedString::from(store.t().label_show_on_startup),
             None::<SharedString>,
             toggle_switch(
                 move || store.show_at_launch.get(),
-                move || SharedString::from(store.tr("启动时显示准星", "Show on startup")),
-                Some(move || {
-                    SharedString::from(if store.show_at_launch.get() {
-                        store.tr("开", "On")
-                    } else {
-                        store.tr("关", "Off")
-                    })
-                }),
+                move || SharedString::from(store.t().label_show_on_startup),
+                Some(move || SharedString::from(store.t().on_off(store.show_at_launch.get()))),
                 move |_| store.toggle_show_at_launch(),
             ),
         ));
@@ -105,11 +95,12 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         .child(
             button()
                 .accessibility_label(move || {
+                    let s = store.t();
                     Some(SharedString::from(format!(
                         "{} {}",
-                        store.tr("显示 / 隐藏准星", "Toggle overlay"),
+                        s.label_toggle_overlay,
                         if store.recording.get() {
-                            store.tr("请按快捷键", "Press keys").to_owned()
+                            s.shortcut_press_keys_a11y.to_owned()
                         } else {
                             store
                                 .shortcut
@@ -162,8 +153,9 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                 })
                 .on_press(move |_: &()| store.recording.set(!store.recording.get_untracked()))
                 .child(dynamic(move || {
+                    let s = store.t();
                     if store.recording.get() {
-                        text(SharedString::from(store.tr("请按快捷键…", "Press keys…")))
+                        text(SharedString::from(s.shortcut_press_keys))
                             .text_size(px(TYPE_BODY - 1.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(FluentColors::accent_default)
@@ -171,7 +163,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                     } else if let Some(sc) = store.shortcut.get() {
                         shortcut_keys(sc.label()).into_element()
                     } else {
-                        text(SharedString::from(store.tr("设置快捷键", "Set shortcut")))
+                        text(SharedString::from(s.shortcut_set))
                             .text_size(px(TYPE_BODY - 1.0))
                             .text_color(FluentColors::text_secondary())
                             .px(px(4.0))
@@ -181,20 +173,20 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         )
         .child(fluent_button(
             ButtonVariant::Standard,
-            move || SharedString::from(store.tr("清除", "Clear")),
+            move || SharedString::from(store.t().clear),
             false,
             move || store.set_shortcut(None),
         ))
         .child(fluent_button(
             ButtonVariant::Standard,
-            move || SharedString::from(store.tr("恢复默认", "Reset")),
+            move || SharedString::from(store.t().reset),
             false,
             move || store.set_shortcut(Some(Shortcut::default())),
         ));
 
     let shortcut_group = settings_card_standalone(
         FluentIcon::Keyboard,
-        move || SharedString::from(store.tr("显示 / 隐藏准星", "Toggle overlay")),
+        move || SharedString::from(store.t().label_toggle_overlay),
         None::<SharedString>,
         shortcut_controls,
     );
@@ -202,23 +194,12 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
     let update_group = settings_stack()
         .child(settings_card_standalone(
             FluentIcon::Sync,
-            move || SharedString::from(store.tr("启动时检查更新", "Check at launch")),
-            Some(move || {
-                SharedString::from(store.tr(
-                    "仅检查正式版本，安装前会先询问",
-                    "Check for stable releases. You choose when to install.",
-                ))
-            }),
+            move || SharedString::from(store.t().label_check_at_launch),
+            Some(move || SharedString::from(store.t().desc_check_at_launch)),
             toggle_switch(
                 move || store.auto_check_updates.get(),
-                move || SharedString::from(store.tr("启动时检查更新", "Check at launch")),
-                Some(move || {
-                    SharedString::from(if store.auto_check_updates.get() {
-                        store.tr("开", "On")
-                    } else {
-                        store.tr("关", "Off")
-                    })
-                }),
+                move || SharedString::from(store.t().label_check_at_launch),
+                Some(move || SharedString::from(store.t().on_off(store.auto_check_updates.get()))),
                 move |_| store.toggle_auto_check_updates(),
             ),
         ))
@@ -226,60 +207,38 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
             FluentIcon::Info,
             SharedString::from(format!("CenterDot v{VERSION} ({ARCH})")),
             Some(move || {
+                let s = store.t();
                 let st = store.update_state.get();
                 let msg = match &st {
-                    State::Idle => store
-                        .tr("从 GitHub 获取正式版本", "Stable releases on GitHub")
-                        .into(),
-                    State::Unpublished => store.tr("暂无正式版本", "No stable releases yet").into(),
-                    State::Checking => store.tr("正在检查更新…", "Checking for updates…").into(),
-                    State::Current => store.tr("已是最新版本", "You're up to date").into(),
-                    State::Available(pkg) => {
-                        format!(
-                            "{} {}",
-                            store.tr("发现新版本", "Update available"),
-                            pkg.display_tag()
-                        )
-                    }
-                    State::Downloading(percent) => {
-                        format!("{} {percent}%", store.tr("正在下载", "Downloading"))
-                    }
+                    State::Idle => s.update_idle.into(),
+                    State::Unpublished => s.update_unpublished.into(),
+                    State::Checking => s.update_checking.into(),
+                    State::Current => s.update_current.into(),
+                    State::Available(pkg) => s.format_update_available(&pkg.display_tag()),
+                    State::Downloading(percent) => s.format_downloading(*percent),
                     State::Failed(e) => match e {
-                        Error::Network => {
-                            store.tr("网络连接失败，请重试", "Connection failed. Try again.")
-                        }
-                        Error::RateLimit => store.tr(
-                            "GitHub 请求过多，请稍后重试",
-                            "GitHub rate limit reached. Try later.",
-                        ),
-                        Error::Missing => store.tr(
-                            "缺少适用于此系统的安装文件",
-                            "No compatible download found.",
-                        ),
-                        Error::Invalid => store.tr("版本信息无效", "Invalid release data."),
-                        Error::Checksum => store.tr(
-                            "无法验证文件，已停止更新",
-                            "Verification failed. Update stopped.",
-                        ),
-                        Error::Install => store.tr(
-                            "更新失败，请检查目录写入权限",
-                            "Update failed. Check folder permissions.",
-                        ),
+                        Error::Network => s.update_err_network,
+                        Error::RateLimit => s.update_err_rate_limit,
+                        Error::Missing => s.update_err_missing,
+                        Error::Invalid => s.update_err_invalid,
+                        Error::Checksum => s.update_err_checksum,
+                        Error::Install => s.update_err_install,
                     }
                     .into(),
                 };
                 SharedString::from(msg)
             }),
             dynamic(move || {
+                let s = store.t();
                 let st = store.update_state.get();
                 let busy = matches!(st, State::Checking | State::Downloading(_));
                 let available = matches!(st, State::Available(_));
                 let label = SharedString::from(if available {
-                    store.tr("更新并重启", "Update & restart")
+                    s.action_update_and_restart
                 } else if busy {
-                    store.tr("请稍候…", "Please wait…")
+                    s.action_please_wait
                 } else {
-                    store.tr("检查更新", "Check for updates")
+                    s.action_check_updates
                 });
                 if available {
                     accent_button(label, busy, move || store.run_update(true, false)).into_element()
@@ -299,7 +258,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         .pt(px(8.0))
         .child(fluent_button(
             ButtonVariant::Standard,
-            move || SharedString::from(store.tr("退出 CenterDot", "Quit CenterDot")),
+            move || SharedString::from(store.t().action_quit_app),
             false,
             move || store.quit(),
         ));
@@ -309,21 +268,21 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("主题与语言", "Theme and language"))
+                    SharedString::from(store.t().section_theme_and_language)
                 }))
                 .child(appearance_group),
         )
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("启动", "Startup"))
+                    SharedString::from(store.t().section_startup)
                 }))
                 .child(startup_group),
         )
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("快捷键", "Shortcut"))
+                    SharedString::from(store.t().section_shortcut)
                 }))
                 .child(shortcut_group),
         )
@@ -331,17 +290,14 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
             move || !store.key_ok.get(),
             move || {
                 info_bar(InfoSeverity::Warning, move || {
-                    SharedString::from(store.tr(
-                        "快捷键已被占用或不受支持，请重新设置。",
-                        "Shortcut unavailable. Choose another one.",
-                    ))
+                    SharedString::from(store.t().warning_shortcut_unavailable)
                 })
             },
         ))
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("关于与更新", "Updates"))
+                    SharedString::from(store.t().section_updates)
                 }))
                 .child(update_group),
         )

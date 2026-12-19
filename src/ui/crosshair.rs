@@ -25,25 +25,16 @@ pub fn crosshair_page(
 
     let shape_row = settings_card_standalone(
         FluentIcon::Shapes,
-        move || SharedString::from(store.tr("样式", "Style")),
+        move || SharedString::from(store.t().label_style),
         None::<SharedString>,
         dynamic(move || {
-            let english = store.english.get();
-            let items = if english {
-                vec![
-                    (SharedString::from("Dot"), Shape::Dot),
-                    (SharedString::from("Ring"), Shape::Ring),
-                    (SharedString::from("Cross"), Shape::Cross),
-                    (SharedString::from("Ring + dot"), Shape::Bullseye),
-                ]
-            } else {
-                vec![
-                    (SharedString::from("圆点"), Shape::Dot),
-                    (SharedString::from("空心圆"), Shape::Ring),
-                    (SharedString::from("十字"), Shape::Cross),
-                    (SharedString::from("圆环加点"), Shape::Bullseye),
-                ]
-            };
+            let s = store.t();
+            let items = vec![
+                (SharedString::from(s.shape_dot), Shape::Dot),
+                (SharedString::from(s.shape_ring), Shape::Ring),
+                (SharedString::from(s.shape_cross), Shape::Cross),
+                (SharedString::from(s.shape_bullseye), Shape::Bullseye),
+            ];
             segmented(items, move || shape_memo.get(), move |s| store.set_shape(s))
         }),
     );
@@ -92,14 +83,14 @@ pub fn crosshair_page(
     }
     color_controls = color_controls.child(view().ml(px(4.0)).child(fluent_button(
         ButtonVariant::Standard,
-        move || SharedString::from(store.tr("自定义", "Custom")),
+        move || SharedString::from(store.t().custom),
         false,
         move || store.open_color_picker(ColorTarget::Main),
     )));
 
     let color_row = settings_card_standalone(
         FluentIcon::Color,
-        move || SharedString::from(store.tr("主色", "Color")),
+        move || SharedString::from(store.t().label_main_color),
         None::<SharedString>,
         color_controls,
     );
@@ -130,19 +121,13 @@ pub fn crosshair_page(
                 .child(field_slider_row(store, FluentIcon::Gap, Field::Gap))
                 .child(settings_card_standalone(
                     FluentIcon::Tee,
-                    move || SharedString::from(store.tr("T 形", "T shape")),
-                    Some(move || {
-                        SharedString::from(store.tr("隐藏顶部准星臂", "Hide the top crosshair arm"))
-                    }),
+                    move || SharedString::from(store.t().label_t_shape),
+                    Some(move || SharedString::from(store.t().desc_t_shape)),
                     toggle_switch(
                         move || store.style.get().cross.tee,
-                        move || SharedString::from(store.tr("T 形", "T shape")),
+                        move || SharedString::from(store.t().label_t_shape),
                         Some(move || {
-                            SharedString::from(if store.style.get().cross.tee {
-                                store.tr("开", "On")
-                            } else {
-                                store.tr("关", "Off")
-                            })
+                            SharedString::from(store.t().on_off(store.style.get().cross.tee))
                         }),
                         move |_| store.mutate_style(|s| s.cross.tee = !s.cross.tee),
                     ),
@@ -151,22 +136,12 @@ pub fn crosshair_page(
             let center_dot_group = settings_group()
                 .child(settings_card(
                     FluentIcon::Bullseye,
-                    move || SharedString::from(store.tr("中心点", "Center dot")),
-                    Some(move || {
-                        SharedString::from(
-                            store.tr("在十字中心叠加圆点", "Add a dot at the center of the cross"),
-                        )
-                    }),
+                    move || SharedString::from(store.t().label_center_dot),
+                    Some(move || SharedString::from(store.t().desc_center_dot)),
                     toggle_switch(
                         move || cross_dot_on.get(),
-                        move || SharedString::from(store.tr("中心点", "Center dot")),
-                        Some(move || {
-                            SharedString::from(if cross_dot_on.get() {
-                                store.tr("开", "On")
-                            } else {
-                                store.tr("关", "Off")
-                            })
-                        }),
+                        move || SharedString::from(store.t().label_center_dot),
+                        Some(move || SharedString::from(store.t().on_off(cross_dot_on.get()))),
                         move |_| store.mutate_style(|s| s.cross.dot = !s.cross.dot),
                     ),
                 ))
@@ -178,21 +153,15 @@ pub fn crosshair_page(
                             .child(field_slider_sub_row(store, Field::Diameter))
                             .child(divider())
                             .child(settings_sub_row(
-                                move || {
-                                    SharedString::from(store.tr("跟随主色", "Match main color"))
-                                },
+                                move || SharedString::from(store.t().label_match_main_color),
                                 None::<SharedString>,
                                 toggle_switch(
                                     move || !dot_custom_color.get(),
-                                    move || {
-                                        SharedString::from(store.tr("跟随主色", "Match main color"))
-                                    },
+                                    move || SharedString::from(store.t().label_match_main_color),
                                     Some(move || {
-                                        SharedString::from(if !dot_custom_color.get() {
-                                            store.tr("开", "On")
-                                        } else {
-                                            store.tr("关", "Off")
-                                        })
+                                        SharedString::from(
+                                            store.t().on_off(!dot_custom_color.get()),
+                                        )
                                     }),
                                     move |_| {
                                         store.mutate_style(|s| {
@@ -210,9 +179,7 @@ pub fn crosshair_page(
                                 move || {
                                     view().child(divider()).child(settings_sub_row(
                                         move || {
-                                            SharedString::from(
-                                                store.tr("中心点颜色", "Center dot color"),
-                                            )
+                                            SharedString::from(store.t().label_center_dot_color)
                                         },
                                         None::<SharedString>,
                                         color_chip_button(
@@ -221,9 +188,7 @@ pub fn crosshair_page(
                                                 s.cross.dot_color.unwrap_or(s.color)
                                             },
                                             move || {
-                                                SharedString::from(
-                                                    store.tr("中心点颜色", "Center dot color"),
-                                                )
+                                                SharedString::from(store.t().label_center_dot_color)
                                             },
                                             move || store.open_color_picker(ColorTarget::Center),
                                         ),
@@ -238,14 +203,14 @@ pub fn crosshair_page(
                 .child(
                     view()
                         .child(section_header(move || {
-                            SharedString::from(store.tr("十字几何", "Crosshair geometry"))
+                            SharedString::from(store.t().section_cross_geometry)
                         }))
                         .child(geometry_group),
                 )
                 .child(
                     view()
                         .child(section_header(move || {
-                            SharedString::from(store.tr("中心点", "Center dot"))
+                            SharedString::from(store.t().section_center_dot)
                         }))
                         .child(center_dot_group),
                 )
@@ -255,23 +220,12 @@ pub fn crosshair_page(
     let outline_group = settings_group()
         .child(settings_card(
             FluentIcon::Border,
-            move || SharedString::from(store.tr("描边", "Outline")),
-            Some(move || {
-                SharedString::from(store.tr(
-                    "提高在亮/暗画面下的对比度",
-                    "Improves contrast over bright or dark scenes",
-                ))
-            }),
+            move || SharedString::from(store.t().label_outline),
+            Some(move || SharedString::from(store.t().desc_outline)),
             toggle_switch(
                 move || outline_on.get(),
-                move || SharedString::from(store.tr("描边", "Outline")),
-                Some(move || {
-                    SharedString::from(if outline_on.get() {
-                        store.tr("开", "On")
-                    } else {
-                        store.tr("关", "Off")
-                    })
-                }),
+                move || SharedString::from(store.t().label_outline),
+                Some(move || SharedString::from(store.t().on_off(outline_on.get()))),
                 move |_| store.mutate_style(|s| s.outline_enabled = !s.outline_enabled),
             ),
         ))
@@ -283,11 +237,11 @@ pub fn crosshair_page(
                     .child(field_slider_sub_row(store, Field::Outline))
                     .child(divider())
                     .child(settings_sub_row(
-                        move || SharedString::from(store.tr("描边颜色", "Outline color")),
+                        move || SharedString::from(store.t().label_outline_color),
                         None::<SharedString>,
                         color_chip_button(
                             move || store.style.get().outline_color,
-                            move || SharedString::from(store.tr("描边颜色", "Outline color")),
+                            move || SharedString::from(store.t().label_outline_color),
                             move || store.open_color_picker(ColorTarget::Outline),
                         ),
                     ))
@@ -302,12 +256,12 @@ pub fn crosshair_page(
         .pt(px(12.0))
         .child(fluent_button(
             ButtonVariant::Standard,
-            move || SharedString::from(store.tr("恢复默认", "Reset style")),
+            move || SharedString::from(store.t().action_reset_style),
             false,
             move || store.reset_style(),
         ))
         .child(accent_button(
-            move || SharedString::from(store.tr("保存为预设", "Save preset")),
+            move || SharedString::from(store.t().action_save_preset),
             false,
             on_open_save_preset,
         ));
@@ -317,7 +271,7 @@ pub fn crosshair_page(
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("外观", "Appearance"))
+                    SharedString::from(store.t().section_appearance)
                 }))
                 .child(appearance_group),
         )
@@ -325,7 +279,7 @@ pub fn crosshair_page(
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("描边", "Outline"))
+                    SharedString::from(store.t().section_outline)
                 }))
                 .child(outline_group),
         )

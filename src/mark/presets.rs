@@ -1,9 +1,13 @@
 //! Built-in crosshairs shared by the preset page and command handler.
-use crate::config::{Config, Cross, Preset, Shape, Style};
+use crate::{
+    config::{Cross, Preset, Shape, Style},
+    i18n::{Locale, strings},
+};
 
 pub const COUNT: usize = 4;
 
-pub fn builtins(c: &Config) -> [Preset; COUNT] {
+pub fn builtins(locale: Locale) -> [Preset; COUNT] {
+    let s = strings(locale);
     let make = |name: &str, cross: Cross, outline_enabled| Preset {
         name: name.into(),
         style: Style {
@@ -14,9 +18,9 @@ pub fn builtins(c: &Config) -> [Preset; COUNT] {
         },
     };
     [
-        make(c.tr("经典十字", "Classic"), Cross::default(), true),
+        make(s.builtin_classic, Cross::default(), true),
         make(
-            c.tr("紧凑带点", "Compact dot"),
+            s.builtin_compact_dot,
             Cross {
                 arm: 4,
                 gap: 8,
@@ -26,7 +30,7 @@ pub fn builtins(c: &Config) -> [Preset; COUNT] {
             true,
         ),
         make(
-            c.tr("T 形", "T shape"),
+            s.builtin_t_shape,
             Cross {
                 arm: 7,
                 gap: 4,
@@ -36,7 +40,7 @@ pub fn builtins(c: &Config) -> [Preset; COUNT] {
             true,
         ),
         make(
-            c.tr("短臂带点", "Short arms"),
+            s.builtin_short_arms,
             Cross {
                 arm: 2,
                 thickness: 3,

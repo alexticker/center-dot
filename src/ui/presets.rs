@@ -2,7 +2,8 @@
 use super::{preview::render_preset_thumbnail, store::AppStore};
 use crate::platform::overlay_service::ScreenInfo;
 use center_dot::{
-    config::{Config, Preset, Shape, Style},
+    config::{Preset, Shape, Style},
+    i18n::{self, Strings},
     mark::presets as builtin_presets,
 };
 use fluent_ui::{
@@ -31,49 +32,24 @@ pub enum PresetModal {
     },
 }
 
-fn style_summary(style: &Style, english: bool) -> String {
+fn style_summary(style: &Style, s: &Strings) -> String {
     let shape = match style.shape {
-        Shape::Dot => format!("{} {}px", if english { "Dot" } else { "圆点" }, style.size),
-        Shape::Ring => format!(
-            "{} {}px",
-            if english { "Ring" } else { "空心圆" },
-            style.size
-        ),
-        Shape::Bullseye => format!(
-            "{} {}px",
-            if english {
-                "Ring + dot"
-            } else {
-                "圆环加点"
-            },
-            style.size
-        ),
+        Shape::Dot => format!("{} {}px", s.shape_dot, style.size),
+        Shape::Ring => format!("{} {}px", s.shape_ring, style.size),
+        Shape::Bullseye => format!("{} {}px", s.shape_bullseye, style.size),
         Shape::Cross => {
             let c = &style.cross;
-            let kind = if c.tee {
-                "T"
-            } else if english {
-                "Cross"
-            } else {
-                "十字"
-            };
+            let kind = if c.tee { "T" } else { s.shape_cross };
             format!(
                 "{kind} · {}×{} · {} {}",
-                c.arm,
-                c.thickness,
-                if english { "gap" } else { "间隙" },
-                c.gap
+                c.arm, c.thickness, s.summary_gap, c.gap
             )
         }
     };
     if style.outline_enabled {
         format!("{shape} · #{:06X}", style.color)
     } else {
-        format!(
-            "{shape} · {} · #{:06X}",
-            if english { "no outline" } else { "无描边" },
-            style.color
-        )
+        format!("{shape} · {} · #{:06X}", s.summary_no_outline, style.color)
     }
 }
 
@@ -81,14 +57,11 @@ pub fn presets_page(store: AppStore, modal_state: Signal<Option<PresetModal>>) -
     dynamic(move || {
         let user_presets = store.presets.get();
         let current_style = store.style.get();
-        let english = store.english.get();
+        let locale = store.locale.get();
+        let s = i18n::strings(locale);
         let dark = is_app_dark();
         let screen = store.selected_screen();
-        let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
-        let builtins = builtin_presets::builtins(&Config {
-            english,
-            ..Default::default()
-        });
+        let builtins = builtin_presets::builtins(locale);
 
         let mut root = view().gap(px(8.0));
 
@@ -102,7 +75,7 @@ pub fn presets_page(store: AppStore, modal_state: Signal<Option<PresetModal>>) -
                     preset,
                     true,
                     is_active,
-                    english,
+                    s,
                     &screen,
                     store,
                     modal_state,
@@ -110,10 +83,7 @@ pub fn presets_page(store: AppStore, modal_state: Signal<Option<PresetModal>>) -
             }
             root = root.child(
                 view()
-                    .child(section_header(SharedString::from(tr(
-                        "我的预设",
-                        "My presets",
-                    ))))
+                    .child(section_header(SharedString::from(s.section_my_presets)))
                     .child(my_group),
             );
         }
@@ -128,7 +98,7 @@ pub fn presets_page(store: AppStore, modal_state: Signal<Option<PresetModal>>) -
                 preset,
                 false,
                 is_active,
-                english,
+                s,
                 &screen,
                 store,
                 modal_state,
@@ -137,10 +107,9 @@ pub fn presets_page(store: AppStore, modal_state: Signal<Option<PresetModal>>) -
 
         root.child(
             view()
-                .child(section_header(SharedString::from(tr(
-                    "内置预设",
-                    "Built-in presets",
-                ))))
+                .child(section_header(SharedString::from(
+                    s.section_builtin_presets,
+                )))
                 .child(builtin_group),
         )
     })
@@ -153,22 +122,21 @@ fn preset_row(
     preset: &Preset,
     custom: bool,
     active: bool,
-    english: bool,
+    s: &'static Strings,
     screen: &ScreenInfo,
     store: AppStore,
     modal_state: Signal<Option<PresetModal>>,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
-    let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
     let thumb = render_preset_thumbnail(&preset.style, screen, dark);
     let name = SharedString::from(preset.name.clone());
-    let summary = SharedString::from(style_summary(&preset.style, english));
+    let summary = SharedString::from(style_summary(&preset.style, s));
     let name_for_rename = preset.name.clone();
     let name_for_delete = preset.name.clone();
-    let rename_label = SharedString::from(tr("重命名", "Rename"));
-    let delete_label = SharedString::from(tr("删除", "Delete"));
-    let apply_label = SharedString::from(tr("应用", "Apply"));
-    let active_label = SharedString::from(tr("使用中", "In use"));
+    let rename_label = SharedString::from(s.rename);
+    let delete_label = SharedString::from(s.delete);
+    let apply_label = SharedString::from(s.apply);
+    let active_label = SharedString::from(s.badge_in_use);
 
     let mut trailing = view()
         .flex_row()
@@ -326,8 +294,7 @@ pub fn preset_modal_overlay(
     content_dialog_host(
         move || modal_state.get(),
         move |kind| {
-            let english = store.english.get_untracked();
-            let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+            let s = store.t_untracked();
             let on_saved_new = on_saved_new.clone();
 
             match kind {
@@ -336,17 +303,14 @@ pub fn preset_modal_overlay(
                     let error = signal(Option::<SharedString>::None);
 
                     let title = SharedString::from(if index.is_some() {
-                        tr("重命名预设", "Rename preset")
+                        s.dialog_rename_preset
                     } else {
-                        tr("保存当前准星", "Save current crosshair")
+                        s.dialog_save_current
                     });
-                    let placeholder = tr("输入预设名称…", "Enter preset name…").to_owned();
-                    let save_label = SharedString::from(tr("保存", "Save"));
-                    let cancel_label = SharedString::from(tr("取消", "Cancel"));
-                    let dup_err = SharedString::from(tr(
-                        "请输入不重复的预设名称",
-                        "Enter a unique preset name",
-                    ));
+                    let placeholder = s.placeholder_preset_name.to_owned();
+                    let save_label = SharedString::from(s.save);
+                    let cancel_label = SharedString::from(s.cancel);
+                    let dup_err = SharedString::from(s.error_unique_preset_name);
 
                     let submit = move || {
                         let candidate = draft.get_untracked();
@@ -407,14 +371,10 @@ pub fn preset_modal_overlay(
                     .into_element()
                 }
                 PresetModal::Delete { index, name } => {
-                    let title = SharedString::from(tr("删除预设", "Delete preset"));
-                    let body_text = SharedString::from(if english {
-                        format!("Delete preset “{name}”?")
-                    } else {
-                        format!("确定删除预设「{name}」？")
-                    });
-                    let cancel_label = SharedString::from(tr("取消", "Cancel"));
-                    let delete_label = SharedString::from(tr("删除", "Delete"));
+                    let title = SharedString::from(s.dialog_delete_preset);
+                    let body_text = SharedString::from(s.format_delete_preset(&name));
+                    let cancel_label = SharedString::from(s.cancel);
+                    let delete_label = SharedString::from(s.delete);
 
                     content_dialog(
                         title,

@@ -1,6 +1,7 @@
 //! User settings, defaults and validation.
 mod store;
 
+use crate::i18n::Locale;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +215,7 @@ pub const COLORS: [u32; 7] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "ConfigRaw")]
 pub struct Config {
     pub style: Style,
     pub presets: Vec<Preset>,
@@ -226,7 +227,69 @@ pub struct Config {
     pub show_at_launch: bool,
     pub auto_check_updates: bool,
     pub shortcut: Option<Shortcut>,
-    pub english: bool,
+    pub locale: Locale,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct ConfigRaw {
+    style: Style,
+    presets: Vec<Preset>,
+    custom_colors: [u32; 16],
+    monitor: String,
+    x: i32,
+    y: i32,
+    theme: ThemeMode,
+    show_at_launch: bool,
+    auto_check_updates: bool,
+    shortcut: Option<Shortcut>,
+    locale: Option<Locale>,
+    english: Option<bool>,
+}
+
+impl Default for ConfigRaw {
+    fn default() -> Self {
+        let base = Config::default();
+        Self {
+            style: base.style,
+            presets: base.presets,
+            custom_colors: base.custom_colors,
+            monitor: base.monitor,
+            x: base.x,
+            y: base.y,
+            theme: base.theme,
+            show_at_launch: base.show_at_launch,
+            auto_check_updates: base.auto_check_updates,
+            shortcut: base.shortcut,
+            locale: None,
+            english: None,
+        }
+    }
+}
+
+impl From<ConfigRaw> for Config {
+    fn from(raw: ConfigRaw) -> Self {
+        let locale = raw.locale.unwrap_or_else(|| {
+            if raw.english == Some(true) {
+                Locale::EnUs
+            } else {
+                Locale::default()
+            }
+        });
+        Self {
+            style: raw.style,
+            presets: raw.presets,
+            custom_colors: raw.custom_colors,
+            monitor: raw.monitor,
+            x: raw.x,
+            y: raw.y,
+            theme: raw.theme,
+            show_at_launch: raw.show_at_launch,
+            auto_check_updates: raw.auto_check_updates,
+            shortcut: raw.shortcut,
+            locale,
+        }
+    }
 }
 
 impl Default for Config {
@@ -244,7 +307,7 @@ impl Default for Config {
             show_at_launch: true,
             auto_check_updates: true,
             shortcut: Some(Shortcut::default()),
-            english: false,
+            locale: Locale::default(),
         }
     }
 }
@@ -289,10 +352,6 @@ impl Config {
             );
         }
         true
-    }
-
-    pub fn tr<'a>(&self, zh: &'a str, en: &'a str) -> &'a str {
-        if self.english { en } else { zh }
     }
 }
 
@@ -383,5 +442,15 @@ mod tests {
         assert_eq!(Shortcut::default().label(), "Ctrl + Alt + F8");
         assert!(!Shortcut { mods: 0, key: 65 }.valid());
         assert!(Shortcut { mods: 0, key: 0x77 }.valid());
+    }
+
+    #[test]
+    fn legacy_english_config_migrates_to_locale() {
+        let legacy: Config = serde_json::from_str(r#"{"english": true}"#).unwrap();
+        let migrated = legacy.normalized();
+        assert_eq!(migrated.locale, Locale::EnUs);
+        let serialized = serde_json::to_string(&migrated).unwrap();
+        assert!(serialized.contains(r#""locale":"en-US""#));
+        assert!(!serialized.contains(r#""english""#));
     }
 }

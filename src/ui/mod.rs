@@ -8,7 +8,10 @@ mod preview;
 pub mod store;
 
 use crate::{OPEN_ON_LAUNCH, platform::overlay_service::OverlayService, update};
-use center_dot::config::{Shortcut, ThemeMode};
+use center_dot::{
+    config::{Shortcut, ThemeMode},
+    i18n::{self, Locale},
+};
 use fluent_tray::{MenuItem, Theme as TrayTheme, Tray, TrayConfig, TrayEvent, TrayIcon};
 use fluent_ui::{
     ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
@@ -62,23 +65,23 @@ fn to_tray_theme(mode: ThemeMode) -> TrayTheme {
 }
 
 fn build_tray_config(
-    english: bool,
+    locale: Locale,
     visible: bool,
     shortcut: Option<Shortcut>,
     theme: ThemeMode,
 ) -> TrayConfig {
-    let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+    let s = i18n::strings(locale);
     let tooltip = if visible {
-        tr("CenterDot · 准星已显示", "CenterDot · Visible")
+        s.tray_tip_visible
     } else {
-        tr("CenterDot · 准星已隐藏", "CenterDot · Hidden")
+        s.tray_tip_hidden
     };
     let mut toggle = MenuItem::action(
         "toggle",
         if visible {
-            tr("隐藏准星", "Hide crosshair")
+            s.tray_hide_crosshair
         } else {
-            tr("显示准星", "Show crosshair")
+            s.tray_show_crosshair
         },
     )
     .icon(if visible { "\u{ED1A}" } else { "\u{E7B3}" });
@@ -96,9 +99,9 @@ fn build_tray_config(
         theme: to_tray_theme(theme),
         items: vec![
             toggle,
-            MenuItem::action("settings", tr("打开设置", "Open settings")).icon("\u{E713}"),
+            MenuItem::action("settings", s.tray_open_settings).icon("\u{E713}"),
             MenuItem::separator(),
-            MenuItem::action("quit", tr("退出", "Quit")).icon("\u{E7E8}"),
+            MenuItem::action("quit", s.tray_quit).icon("\u{E7E8}"),
         ],
     }
 }
@@ -126,7 +129,7 @@ pub fn CenterDotApp() -> impl IntoElement {
 
     // Native Windows 11 system tray icon + WinUI 3 Acrylic `MenuFlyout` (`fluent-tray`).
     let init_tray = build_tray_config(
-        store.english.get_untracked(),
+        store.locale.get_untracked(),
         store.visible.get_untracked(),
         store.shortcut.get_untracked(),
         store.theme.get_untracked(),
@@ -170,7 +173,7 @@ pub fn CenterDotApp() -> impl IntoElement {
 
     effect(move || {
         tray_svc.sync(build_tray_config(
-            store.english.get(),
+            store.locale.get(),
             store.visible.get(),
             store.shortcut.get(),
             store.theme.get(),
@@ -258,28 +261,28 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
             value: Page::Mark,
             test_id: "nav-mark",
             icon: FluentIcon::Crosshair,
-            label: Box::new(move || SharedString::from(store.tr("准星", "Crosshair"))),
+            label: Box::new(move || SharedString::from(store.t().nav_crosshair)),
             badge: None,
         },
         NavItemSpec {
             value: Page::Presets,
             test_id: "nav-presets",
             icon: FluentIcon::Star,
-            label: Box::new(move || SharedString::from(store.tr("预设", "Presets"))),
+            label: Box::new(move || SharedString::from(store.t().nav_presets)),
             badge: None,
         },
         NavItemSpec {
             value: Page::Display,
             test_id: "nav-display",
             icon: FluentIcon::Monitor,
-            label: Box::new(move || SharedString::from(store.tr("显示器", "Display"))),
+            label: Box::new(move || SharedString::from(store.t().nav_display)),
             badge: None,
         },
         NavItemSpec {
             value: Page::General,
             test_id: "nav-general",
             icon: FluentIcon::Settings,
-            label: Box::new(move || SharedString::from(store.tr("常规", "General"))),
+            label: Box::new(move || SharedString::from(store.t().nav_general)),
             badge: Some(Box::new(move || {
                 matches!(store.update_state.get(), update::State::Available(_))
             })),
@@ -313,16 +316,17 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
                 )
                 .child(
                     text(move || {
+                        let s = store.t();
                         SharedString::from(if !store.saved.get() {
-                            store.tr("保存失败", "Save failed")
+                            s.status_save_failed
                         } else if !store.overlay_ok.get() {
-                            store.tr("显示失败", "Display error")
+                            s.status_display_error
                         } else if !store.key_ok.get() {
-                            store.tr("快捷键不可用", "Key unavailable")
+                            s.status_key_unavailable
                         } else if store.visible.get() {
-                            store.tr("准星已显示", "Visible")
+                            s.status_visible
                         } else {
-                            store.tr("准星已隐藏", "Hidden")
+                            s.status_hidden
                         })
                     })
                     .text_size(px(TYPE_CAPTION))
@@ -358,11 +362,12 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
         .flex_shrink(0.0)
         .child(
             text(move || {
+                let s = store.t();
                 SharedString::from(match page.get() {
-                    Page::Mark => store.tr("准星", "Crosshair"),
-                    Page::Presets => store.tr("预设", "Presets"),
-                    Page::Display => store.tr("显示器", "Display"),
-                    Page::General => store.tr("常规", "General"),
+                    Page::Mark => s.nav_crosshair,
+                    Page::Presets => s.nav_presets,
+                    Page::Display => s.nav_display,
+                    Page::General => s.nav_general,
                 })
             })
             .text_size(px(TYPE_TITLE))
@@ -373,24 +378,26 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
             Page::Mark => toggle_switch(
                 move || store.visible.get(),
                 move || {
+                    let s = store.t();
                     SharedString::from(if store.visible.get() {
-                        store.tr("隐藏准星", "Hide crosshair")
+                        s.tray_hide_crosshair
                     } else {
-                        store.tr("显示准星", "Show crosshair")
+                        s.tray_show_crosshair
                     })
                 },
                 Some(move || {
+                    let s = store.t();
                     SharedString::from(if store.visible.get() {
-                        store.tr("显示准星", "Showing")
+                        s.header_showing
                     } else {
-                        store.tr("已隐藏", "Hidden")
+                        s.header_hidden
                     })
                 }),
                 move |_| store.toggle_visible(),
             )
             .into_element(),
             Page::Presets => accent_button(
-                move || SharedString::from(store.tr("保存当前准星", "Save current")),
+                move || SharedString::from(store.t().action_save_current),
                 false,
                 move || {
                     modal_state.set(Some(PresetModal::Edit {
@@ -445,19 +452,23 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
     let color_picker_overlay = content_dialog_host(
         move || store.color_modal.get(),
         move |(target, initial)| {
-            let english = store.english.get_untracked();
-            let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
+            let s = store.t_untracked();
             let title = SharedString::from(match target {
-                ColorTarget::Main => tr("选择主色", "Choose main color"),
-                ColorTarget::Outline => tr("选择描边颜色", "Choose outline color"),
-                ColorTarget::Center => tr("选择中心点颜色", "Choose center dot color"),
+                ColorTarget::Main => s.dialog_choose_main_color,
+                ColorTarget::Outline => s.dialog_choose_outline_color,
+                ColorTarget::Center => s.dialog_choose_center_color,
             });
-            let apply_label = SharedString::from(tr("应用", "Apply"));
-            let cancel_label = SharedString::from(tr("取消", "Cancel"));
-            let labels = if english {
-                ColorPickerLabels::en()
-            } else {
-                ColorPickerLabels::zh_cn()
+            let apply_label = SharedString::from(s.apply);
+            let cancel_label = SharedString::from(s.cancel);
+            let labels = ColorPickerLabels {
+                color_representation: s.color_representation,
+                more_channels: s.color_more_channels,
+                red: s.color_red,
+                green: s.color_green,
+                blue: s.color_blue,
+                hue: s.color_hue,
+                saturation: s.color_saturation,
+                value: s.color_value,
             };
             color_picker_dialog(
                 title,

@@ -22,7 +22,7 @@ fn style_slider_and_number(field: Field, store: AppStore, slider_width: f32) -> 
             max as f64,
             1.0,
             slider_width,
-            move || SharedString::from(field.name_for(store.english.get())),
+            move || SharedString::from(field.name(store.t())),
             move || field.get_style(&store.style.get(), (0, 0)) as f64,
             move |v| store.set_field(field, v.round() as i32),
         ))
@@ -31,7 +31,7 @@ fn style_slider_and_number(field: Field, store: AppStore, slider_width: f32) -> 
             max as f64,
             1.0,
             unit,
-            move || SharedString::from(field.name_for(store.english.get())),
+            move || SharedString::from(field.name(store.t())),
             move || field.get_style(&store.style.get(), (0, 0)) as f64,
             move |v| store.set_field(field, v.round() as i32),
             move |v| store.set_field(field, v.round() as i32),
@@ -42,7 +42,7 @@ fn style_slider_and_number(field: Field, store: AppStore, slider_width: f32) -> 
 pub fn field_slider_row(store: AppStore, icon_kind: FluentIcon, field: Field) -> impl IntoElement {
     settings_card_standalone(
         icon_kind,
-        move || SharedString::from(field.name_for(store.english.get())),
+        move || SharedString::from(field.name(store.t())),
         None::<SharedString>,
         style_slider_and_number(field, store, 168.0),
     )
@@ -62,7 +62,7 @@ pub fn monitor_offset_slider_row(
 
     settings_card_standalone(
         icon_kind,
-        move || SharedString::from(field.name_for(store.english.get())),
+        move || SharedString::from(field.name(store.t())),
         None::<SharedString>,
         dynamic(move || {
             let (s_min, s_max) = range_memo.get();
@@ -77,7 +77,7 @@ pub fn monitor_offset_slider_row(
                     s_max as f64,
                     1.0,
                     168.0,
-                    move || SharedString::from(field.name_for(store.english.get())),
+                    move || SharedString::from(field.name(store.t())),
                     move || {
                         let off = store.offset.get();
                         let val = if field == Field::X { off.0 } else { off.1 };
@@ -90,7 +90,7 @@ pub fn monitor_offset_slider_row(
                     max as f64,
                     1.0,
                     unit,
-                    move || SharedString::from(field.name_for(store.english.get())),
+                    move || SharedString::from(field.name(store.t())),
                     move || {
                         let off = store.offset.get();
                         (if field == Field::X { off.0 } else { off.1 }) as f64
@@ -105,7 +105,7 @@ pub fn monitor_offset_slider_row(
 /// Indented `SettingsExpander`-style sub-row with a fluent double-ring slider + number box.
 pub fn field_slider_sub_row(store: AppStore, field: Field) -> impl IntoElement {
     settings_sub_row(
-        move || SharedString::from(field.name_for(store.english.get())),
+        move || SharedString::from(field.name(store.t())),
         None::<SharedString>,
         style_slider_and_number(field, store, 154.0),
     )

@@ -9,6 +9,7 @@ use crate::{
 };
 use center_dot::{
     config::{Config, MAX_OFFSET, Preset, Shape, Shortcut, Style, ThemeMode},
+    i18n::{self, Locale, Strings},
     mark::{Bitmap, presets as builtin_presets},
 };
 use fluent_tray::Tray;
@@ -120,19 +121,18 @@ impl Field {
         if self == Self::Opacity { "%" } else { "px" }
     }
 
-    pub fn name_for(self, english: bool) -> &'static str {
-        let (zh, en) = match self {
-            Self::Arm => ("单臂长度", "Arm length"),
-            Self::Thickness => ("线宽", "Thickness"),
-            Self::Gap => ("中心间隙", "Center gap"),
-            Self::Diameter => ("中心点直径", "Center dot diameter"),
-            Self::Size => ("尺寸", "Size"),
-            Self::Opacity => ("不透明度", "Opacity"),
-            Self::Outline => ("描边粗细", "Outline thickness"),
-            Self::X => ("水平偏移", "Horizontal offset"),
-            Self::Y => ("垂直偏移", "Vertical offset"),
-        };
-        if english { en } else { zh }
+    pub fn name(self, s: &Strings) -> &'static str {
+        match self {
+            Self::Arm => s.field_arm,
+            Self::Thickness => s.field_thickness,
+            Self::Gap => s.field_gap,
+            Self::Diameter => s.field_diameter,
+            Self::Size => s.field_size,
+            Self::Opacity => s.field_opacity,
+            Self::Outline => s.field_outline,
+            Self::X => s.field_x,
+            Self::Y => s.field_y,
+        }
     }
 }
 
@@ -156,7 +156,7 @@ pub struct AppStore {
     pub show_at_launch: Signal<bool>,
     pub auto_check_updates: Signal<bool>,
     pub shortcut: Signal<Option<Shortcut>>,
-    pub english: Signal<bool>,
+    pub locale: Signal<Locale>,
     custom_colors: Stored<[u32; 16]>,
 
     // Runtime & UI signals.
@@ -196,7 +196,7 @@ impl AppStore {
         let show_at_launch = signal(cfg.show_at_launch);
         let auto_check_updates = signal(cfg.auto_check_updates);
         let shortcut = signal(cfg.shortcut);
-        let english = signal(cfg.english);
+        let locale = signal(cfg.locale);
         let screens = signal(screens_vec);
 
         let rendered_bitmap = computed(move || {
@@ -217,7 +217,7 @@ impl AppStore {
             show_at_launch,
             auto_check_updates,
             shortcut,
-            english,
+            locale,
             custom_colors: stored(cfg.custom_colors),
             visible: signal(cfg.show_at_launch),
             launch: signal(false),
@@ -258,9 +258,14 @@ impl AppStore {
         store
     }
 
-    /// Translates strings while subscribing ONLY to `self.english`.
-    pub fn tr<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
-        if self.english.get() { en } else { zh }
+    /// Active localized string table (subscribes reactively ONLY to `self.locale`).
+    pub fn t(self) -> &'static Strings {
+        i18n::strings(self.locale.get())
+    }
+
+    /// Untracked localized string table snapshot (for modal initializers and callbacks).
+    pub fn t_untracked(self) -> &'static Strings {
+        i18n::strings(self.locale.get_untracked())
     }
 
     pub fn snapshot_config_untracked(self) -> Config {
@@ -276,7 +281,7 @@ impl AppStore {
             show_at_launch: self.show_at_launch.get_untracked(),
             auto_check_updates: self.auto_check_updates.get_untracked(),
             shortcut: self.shortcut.get_untracked(),
-            english: self.english.get_untracked(),
+            locale: self.locale.get_untracked(),
         }
     }
 
@@ -425,7 +430,7 @@ impl AppStore {
 
     pub fn use_preset(self, index: usize) {
         let cfg = self.snapshot_config_untracked();
-        let builtins = builtin_presets::builtins(&cfg);
+        let builtins = builtin_presets::builtins(cfg.locale);
         let style = cfg
             .presets
             .get(index)
@@ -497,8 +502,8 @@ impl AppStore {
         self.schedule_save();
     }
 
-    pub fn set_english(self, english: bool) {
-        self.english.set(english);
+    pub fn set_locale(self, locale: Locale) {
+        self.locale.set(locale);
         self.schedule_save();
     }
 

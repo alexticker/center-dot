@@ -275,15 +275,15 @@ pub fn live_preview_card(
     let backdrop_pills = compact_pill(
         vec![
             (
-                Box::new(move || SharedString::from(store.tr("深色", "Dark"))),
+                Box::new(move || SharedString::from(store.t().stage_dark)),
                 StageBackdrop::Dark,
             ),
             (
-                Box::new(move || SharedString::from(store.tr("浅色", "Light"))),
+                Box::new(move || SharedString::from(store.t().stage_light)),
                 StageBackdrop::Light,
             ),
             (
-                Box::new(move || SharedString::from(store.tr("格纹", "Grid"))),
+                Box::new(move || SharedString::from(store.t().stage_grid)),
                 StageBackdrop::Checker,
             ),
         ],

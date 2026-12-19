@@ -12,6 +12,7 @@ use super::{
     store::{AppStore, Field},
 };
 use crate::platform::overlay_service::ScreenInfo;
+use center_dot::i18n::{Locale, strings};
 use fluent_ui::{
     ButtonVariant, ComboBoxOption, FluentColors, FluentIcon, InfoSeverity, combo_box, divider,
     fluent_button, info_bar, section_header, settings_card_standalone, settings_stack,
@@ -78,20 +79,8 @@ pub(crate) fn format_signed_offset(value: i32) -> String {
 }
 
 /// Formats a monitor entry for the WinUI 3 ComboBox dropdown.
-pub(crate) fn format_monitor_option(index: usize, screen: &ScreenInfo, english: bool) -> String {
-    let kind = if screen.primary {
-        if english { "Primary" } else { "主屏" }
-    } else if english {
-        "Display"
-    } else {
-        "屏幕"
-    };
-    format!(
-        "{kind} {}  ·  {} × {}",
-        index + 1,
-        screen.width,
-        screen.height
-    )
+pub(crate) fn format_monitor_option(index: usize, screen: &ScreenInfo, locale: Locale) -> String {
+    strings(locale).format_monitor(screen.primary, index, screen.width, screen.height)
 }
 
 fn active_monitor_internals(
@@ -299,21 +288,13 @@ fn interactive_monitor_preview(store: AppStore) -> impl IntoElement {
         .child(
             text(move || {
                 let (x, y) = store.offset.get();
-                let english = store.english.get();
+                let s = store.t();
                 if x == 0 && y == 0 {
-                    SharedString::from(if english {
-                        "Centered  ·  Drag preview to adjust"
-                    } else {
-                        "已居中  ·  拖动画面可微调"
-                    })
+                    SharedString::from(s.preview_centered_hint)
                 } else {
                     let fx = format_signed_offset(x);
                     let fy = format_signed_offset(y);
-                    SharedString::from(if english {
-                        format!("Offset  X {fx}, Y {fy} px")
-                    } else {
-                        format!("偏移  X {fx}, Y {fy} px")
-                    })
+                    SharedString::from(s.format_offset(&fx, &fy))
                 }
             })
             .text_size(px(TYPE_CAPTION))
@@ -322,7 +303,7 @@ fn interactive_monitor_preview(store: AppStore) -> impl IntoElement {
         // Reactive `disabled` without `dynamic(...)`: zero teardown/stutter when clicked.
         .child(fluent_button(
             ButtonVariant::Standard,
-            move || SharedString::from(store.tr("重新居中", "Recenter")),
+            move || SharedString::from(store.t().action_recenter),
             move || !displaced_memo.get(),
             move || store.recenter(),
         ));
@@ -352,17 +333,17 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
     let monitor_combo = combo_box(
         move || {
             let screens = store.screens.get();
-            let english = store.english.get();
+            let locale = store.locale.get();
             screens
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    ComboBoxOption::new(i.to_string(), format_monitor_option(i, s, english))
+                    ComboBoxOption::new(i.to_string(), format_monitor_option(i, s, locale))
                 })
                 .collect()
         },
         move || SharedString::from(store.selected_screen_index().to_string()),
-        move || SharedString::from(store.tr("目标显示器", "Target display")),
+        move || SharedString::from(store.t().label_target_display),
         move || store.refresh_screens(),
         move |val| {
             if let Ok(idx) = val.as_ref().parse::<usize>() {
@@ -373,13 +354,8 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
 
     let monitor_group = settings_card_standalone(
         FluentIcon::Monitor,
-        move || SharedString::from(store.tr("目标显示器", "Target display")),
-        Some(move || {
-            SharedString::from(store.tr(
-                "选择准星显示所在的屏幕",
-                "Choose which monitor displays the reticle",
-            ))
-        }),
+        move || SharedString::from(store.t().label_target_display),
+        Some(move || SharedString::from(store.t().desc_target_display)),
         monitor_combo,
     );
 
@@ -408,7 +384,7 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("显示器", "Display"))
+                    SharedString::from(store.t().section_display)
                 }))
                 .child(monitor_group),
         )
@@ -416,7 +392,7 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
         .child(
             view()
                 .child(section_header(move || {
-                    SharedString::from(store.tr("像素偏移", "Pixel offset"))
+                    SharedString::from(store.t().section_pixel_offset)
                 }))
                 .child(offsets_group),
         )
@@ -424,10 +400,7 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
             move || is_off_screen.get(),
             move || {
                 info_bar(InfoSeverity::Warning, move || {
-                    SharedString::from(store.tr(
-                        "准星已移出目标显示器，可点击重新居中恢复显示。",
-                        "Marker is outside the selected display. Recenter to bring it back.",
-                    ))
+                    SharedString::from(store.t().warning_off_screen)
                 })
             },
         ))

@@ -7,7 +7,10 @@ use super::{
     store::Field,
 };
 use crate::platform::overlay_service::ScreenInfo;
-use center_dot::config::{Config, MAX_OFFSET, Shortcut, Style};
+use center_dot::{
+    config::{Config, MAX_OFFSET, Shortcut, Style},
+    i18n::Locale,
+};
 
 #[test]
 fn fluent_theme_parses_cleanly() {
@@ -100,11 +103,11 @@ fn display_formatting_helpers_produce_clean_labels() {
         primary: false,
     };
     assert_eq!(
-        format_monitor_option(0, &primary, false),
+        format_monitor_option(0, &primary, Locale::ZhCn),
         "主屏 1  ·  2560 × 1440"
     );
     assert_eq!(
-        format_monitor_option(1, &secondary, true),
+        format_monitor_option(1, &secondary, Locale::EnUs),
         "Display 2  ·  1920 × 1080"
     );
 }
