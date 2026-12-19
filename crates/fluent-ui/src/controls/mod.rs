@@ -6,7 +6,6 @@ pub mod combo_box;
 pub mod content_dialog;
 pub mod info_bar;
 pub mod keycap;
-pub mod menu_flyout;
 pub mod navigation_view;
 pub mod segmented;
 pub mod settings_card;
@@ -23,7 +22,6 @@ pub use combo_box::{ComboBoxOption, combo_box, combo_box_sized};
 pub use content_dialog::{content_dialog, content_dialog_host};
 pub use info_bar::{InfoSeverity, info_bar};
 pub use keycap::{keycap, shortcut_keys};
-pub use menu_flyout::{MenuFlyoutEntry, menu_flyout, menu_flyout_height};
 pub use navigation_view::{
     NavItemSpec, content_surface, navigation_pane, page_container, title_bar,
 };

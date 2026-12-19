@@ -79,12 +79,3 @@ pub fn scrim_fade_in() -> MotionSpec {
     )
     .values(MotionChannel::Opacity, [0.0, 1.0])
 }
-
-/// Official WinUI 3 `MenuFlyout` entrance (`ControlFasterAnimationDuration = 83ms` opacity fade,
-/// avoiding vertical container translation that would clip inside a fixed-height `WindowKind::Popup`).
-pub fn flyout_entrance() -> MotionSpec {
-    MotionSpec::new(
-        KeyframeTiming::new(DURATION_FASTER_MS).easing(Easing::Bezier(0.0, 0.0, 0.0, 1.0)),
-    )
-    .values(MotionChannel::Opacity, [0.0, 1.0])
-}

@@ -4,7 +4,6 @@ use crate::{
     platform::{
         monitors,
         overlay_service::{OverlayService, ScreenInfo},
-        tray::TrayService,
     },
     update::{self, UpdateEvent},
 };
@@ -12,6 +11,7 @@ use center_dot::{
     config::{Config, MAX_OFFSET, Preset, Shape, Shortcut, Style, ThemeMode},
     mark::{Bitmap, presets as builtin_presets},
 };
+use fluent_tray::Tray;
 use nsh_core::{
     element::{desktop, spawn, timer},
     prelude::*,
@@ -532,7 +532,7 @@ impl AppStore {
                     UpdateEvent::State(st) => self.update_state.set(st),
                     UpdateEvent::Installed => {
                         self.flush_save();
-                        if let Some(svc) = TrayService::global() {
+                        if let Some(svc) = Tray::global() {
                             svc.stop();
                         }
                         if let Some(svc) = OverlayService::global() {
@@ -548,7 +548,7 @@ impl AppStore {
 
     pub fn quit(self) {
         self.flush_save();
-        if let Some(svc) = TrayService::global() {
+        if let Some(svc) = Tray::global() {
             svc.stop();
         }
         if let Some(svc) = OverlayService::global() {

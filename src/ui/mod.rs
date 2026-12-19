@@ -7,16 +7,9 @@ mod presets;
 mod preview;
 pub mod store;
 
-use crate::{
-    OPEN_ON_LAUNCH,
-    platform::{
-        overlay_service::OverlayService,
-        tray::{TrayAction, TrayService},
-        tray_menu::TrayMenuModel,
-    },
-    update,
-};
+use crate::{OPEN_ON_LAUNCH, platform::overlay_service::OverlayService, update};
 use center_dot::config::{Shortcut, ThemeMode};
+use fluent_tray::{MenuItem, Theme as TrayTheme, Tray, TrayConfig, TrayEvent, TrayIcon};
 use fluent_ui::{
     ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
     content_dialog_host, content_surface, navigation_pane, page_container,
@@ -60,34 +53,54 @@ fn to_appearance(mode: ThemeMode) -> Appearance {
     }
 }
 
-fn build_tray_state(
+fn to_tray_theme(mode: ThemeMode) -> TrayTheme {
+    match mode {
+        ThemeMode::System => TrayTheme::System,
+        ThemeMode::Dark => TrayTheme::Dark,
+        ThemeMode::Light => TrayTheme::Light,
+    }
+}
+
+fn build_tray_config(
     english: bool,
     visible: bool,
     shortcut: Option<Shortcut>,
     theme: ThemeMode,
-) -> (&'static str, TrayMenuModel) {
-    let tip = match (english, visible) {
-        (false, true) => "CenterDot · 准星已显示",
-        (false, false) => "CenterDot · 准星已隐藏",
-        (true, true) => "CenterDot · Visible",
-        (true, false) => "CenterDot · Hidden",
-    };
+) -> TrayConfig {
     let tr = |zh: &'static str, en: &'static str| if english { en } else { zh };
-    let model = TrayMenuModel {
-        toggle_label: if visible {
+    let tooltip = if visible {
+        tr("CenterDot · 准星已显示", "CenterDot · Visible")
+    } else {
+        tr("CenterDot · 准星已隐藏", "CenterDot · Hidden")
+    };
+    let mut toggle = MenuItem::action(
+        "toggle",
+        if visible {
             tr("隐藏准星", "Hide crosshair")
         } else {
             tr("显示准星", "Show crosshair")
-        }
-        .to_owned(),
-        settings_label: tr("打开设置", "Open settings").to_owned(),
-        quit_label: tr("退出", "Quit").to_owned(),
-        shortcut_hint: shortcut.map(|sc| sc.label().replace(" + ", "+")),
-        english,
-        visible,
-        theme,
+        },
+    )
+    .icon(if visible { "\u{ED1A}" } else { "\u{E7B3}" });
+    if let Some(sc) = shortcut {
+        toggle = toggle.shortcut(sc.label().replace(" + ", "+"));
+    }
+    let icon = if visible {
+        TrayIcon::AdaptiveResource { light: 1, dark: 2 }
+    } else {
+        TrayIcon::AdaptiveResource { light: 3, dark: 4 }
     };
-    (tip, model)
+    TrayConfig {
+        tooltip: tooltip.to_owned(),
+        icon,
+        theme: to_tray_theme(theme),
+        items: vec![
+            toggle,
+            MenuItem::action("settings", tr("打开设置", "Open settings")).icon("\u{E713}"),
+            MenuItem::separator(),
+            MenuItem::action("quit", tr("退出", "Quit")).icon("\u{E7E8}"),
+        ],
+    }
 }
 
 #[component]
@@ -103,7 +116,7 @@ pub fn CenterDotApp() -> impl IntoElement {
 
     desktop::on_app_quit(move || async move {
         store.flush_save();
-        if let Some(svc) = TrayService::global() {
+        if let Some(svc) = Tray::global() {
             svc.stop();
         }
         if let Some(svc) = OverlayService::global() {
@@ -111,20 +124,24 @@ pub fn CenterDotApp() -> impl IntoElement {
         }
     });
 
-    // Native Win32 system tray icon with synchronous Windows 11 DWM Acrylic WinUI 3 `MenuFlyout`.
-    let (init_tip, init_menu) = build_tray_state(
+    // Native Windows 11 system tray icon + WinUI 3 Acrylic `MenuFlyout` (`fluent-tray`).
+    let init_tray = build_tray_config(
         store.english.get_untracked(),
         store.visible.get_untracked(),
         store.shortcut.get_untracked(),
         store.theme.get_untracked(),
     );
-    let (tray_svc, tray_rx) = TrayService::start(init_tip.to_owned(), init_menu);
+    let (tray_svc, tray_rx) = Tray::start(init_tray);
     spawn(async move {
-        while let Some(action) = tray_rx.next().await {
-            match action {
-                TrayAction::ToggleVisible => store.toggle_visible(),
-                TrayAction::OpenSettings => store.reveal_window(),
-                TrayAction::Quit => store.quit(),
+        while let Some(ev) = tray_rx.next().await {
+            match ev {
+                TrayEvent::Click => store.reveal_window(),
+                TrayEvent::MenuAction(id) => match id.as_str() {
+                    "toggle" => store.toggle_visible(),
+                    "settings" => store.reveal_window(),
+                    "quit" => store.quit(),
+                    _ => {}
+                },
             }
         }
     });
@@ -152,13 +169,12 @@ pub fn CenterDotApp() -> impl IntoElement {
     });
 
     effect(move || {
-        let (tip, menu) = build_tray_state(
+        tray_svc.sync(build_tray_config(
             store.english.get(),
             store.visible.get(),
             store.shortcut.get(),
             store.theme.get(),
-        );
-        tray_svc.sync(tip, menu);
+        ));
     });
 
     let mut tb = TitleBarOptions::default();

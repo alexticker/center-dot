@@ -1,8 +1,6 @@
-//! Physical display geometry, native click-through Win32 crosshair overlay, and Win32 system tray.
+//! Physical display geometry and native click-through Win32 crosshair overlay.
 pub mod overlay;
 pub mod overlay_service;
-pub mod tray;
-pub mod tray_menu;
 
 use center_dot::{config::Config, mark::Bitmap};
 use windows::Win32::{

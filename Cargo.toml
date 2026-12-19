@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
-default-members = [".", "crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
+members = ["crates/fluent-tray", "crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
+default-members = [".", "crates/fluent-tray", "crates/fluent-ui", "crates/mica-core", "crates/mica-fluent", "crates/mica-gallery"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -18,6 +18,7 @@ repository = "https://github.com/alexticker/center-dot"
 description = "CenterDot — a small native Windows screen calibration overlay"
 
 [dependencies]
+fluent-tray = { path = "crates/fluent-tray" }
 fluent-ui = { path = "crates/fluent-ui" }
 nsh-base = { version = "0.10.1", default-features = false }
 nsh-core = { version = "0.10.1", default-features = false }
@@ -31,20 +32,9 @@ windows-core = "0.62"
 version = "0.62"
 features = [
     "Win32_Foundation",
-    "Win32_Graphics_Direct2D",
-    "Win32_Graphics_Direct2D_Common",
-    "Win32_Graphics_DirectWrite",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_System_LibraryLoader",
-    "Win32_System_Registry",
-    "Win32_UI_Accessibility",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
 
