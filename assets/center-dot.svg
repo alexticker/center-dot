@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <style>@media (prefers-color-scheme: dark) { svg { color: #f0f6fc; } }</style>
-  <g fill="none" stroke="currentColor" stroke-width="1.125" stroke-linecap="round">
-    <circle cx="8" cy="8" r="4.6"/>
-    <path d="M8 .85V3.4M8 12.6v2.55M.85 8H3.4M12.6 8h2.55"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <style>@media (prefers-color-scheme: dark) { svg { color: #fafafa; } }</style>
+  <g fill="currentColor" transform="translate(64 64) rotate(-45)">
+    <path d="M-56.745 -12 A58 58 0 0 1 56.745 -12 H21.932 A25 25 0 0 0 -21.932 -12 Z
+             M56.745 12 A58 58 0 0 1 -56.745 12 H-21.932 A25 25 0 0 0 21.932 12 Z"/>
   </g>
-  <circle id="dot" cx="8" cy="8" r="1.5" fill="currentColor"/>
+  <circle id="dot" cx="64" cy="64" r="13" fill="currentColor"/>
 </svg>
