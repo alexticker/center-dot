@@ -12,6 +12,68 @@ use center_dot::{
     i18n::Locale,
 };
 
+#[nsh_core::prelude::component]
+fn UpdateHarness() -> impl nsh_core::prelude::IntoElement {
+    use crate::update::{self, State, UpdateEvent};
+    use nsh_core::prelude::*;
+    let store = super::AppStore::from_config(
+        Config {
+            auto_check_updates: false,
+            locale: Locale::EnUs,
+            ..Default::default()
+        },
+        true,
+    );
+    // Deliver each event only after the previous UI transition has committed.
+    let (check, close_check, check_rx) = update::async_channel();
+    let (download, close_download, download_rx) = update::async_channel();
+    let check_rx = stored(Some(check_rx));
+    let download_rx = stored(Some(download_rx));
+    let close_check = stored(Some(close_check));
+    let close_download = stored(Some(close_download));
+    view()
+        .child(super::general::update_card(store, move |install| {
+            store.run_update_with(install, |pkg| {
+                let rx = if pkg.is_some() { download_rx } else { check_rx };
+                rx.replace(None).unwrap()
+            });
+        }))
+        .child(fluent_ui::accent_button(
+            "Advance",
+            false,
+            move || match store.update_state.get_untracked() {
+                State::Checking => {
+                    check(UpdateEvent::State(State::Available(update::test_package())));
+                    close_check.replace(None).unwrap()();
+                }
+                State::Downloading(0) => download(UpdateEvent::State(State::Downloading(42))),
+                State::Downloading(42) => {
+                    download(UpdateEvent::State(State::Failed(update::Error::Network)));
+                    close_download.replace(None).unwrap()();
+                }
+                other => panic!("unexpected state {other:?}"),
+            },
+        ))
+}
+
+#[test]
+fn manual_update_survives_button_replacement() -> Result<(), String> {
+    let root = nsh_testing::windowed_root::<UpdateHarness>();
+    let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(root)).unwrap();
+    app.wait_for("Check for updates")?;
+    app.press("Check for updates")?;
+    app.wait_for("Checking for updates…")?;
+    app.press("Advance")?;
+    app.wait_for("Update & restart")?;
+    app.press("Update & restart")?;
+    app.wait_for("Downloading 0%")?;
+    app.press("Advance")?;
+    app.wait_for("Downloading 42%")?;
+    app.press("Advance")?;
+    app.wait_for("Connection failed. Try again.")?;
+    app.wait_for("Check for updates")
+}
+
 #[test]
 fn fluent_theme_parses_cleanly() {
     let parsed: serde_json::Value =

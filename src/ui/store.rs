@@ -183,7 +183,10 @@ pub struct AppStore {
 
 impl AppStore {
     pub fn init(open_on_launch: bool) -> Self {
-        let cfg = Config::load();
+        Self::from_config(Config::load(), open_on_launch)
+    }
+
+    pub(super) fn from_config(cfg: Config, open_on_launch: bool) -> Self {
         let screens_vec = OverlayService::global()
             .map(|s| s.screens())
             .unwrap_or_else(|| monitors().iter().map(ScreenInfo::from).collect());
@@ -516,6 +519,14 @@ impl AppStore {
     }
 
     pub fn run_update(self, install: bool, automatic: bool) {
+        self.run_update_with(install, |pkg| update::spawn_job(pkg, automatic));
+    }
+
+    pub(super) fn run_update_with(
+        self,
+        install: bool,
+        start: impl FnOnce(Option<update::Package>) -> update::AsyncRx<UpdateEvent>,
+    ) {
         let current = self.update_state.get_untracked();
         if matches!(
             current,
@@ -532,7 +543,7 @@ impl AppStore {
         } else {
             update::State::Checking
         });
-        let rx = update::spawn_job(pkg, automatic);
+        let rx = start(pkg);
         let receive = async move {
             while let Some(ev) = rx.next().await {
                 match ev {

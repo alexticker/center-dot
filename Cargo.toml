@@ -34,6 +34,7 @@ features = [
 ]
 
 [dev-dependencies]
+nsh-engine = { version = "0.10.1", default-features = false }
 nsh-testing = { version = "0.10.1", default-features = false }
 
 [build-dependencies]

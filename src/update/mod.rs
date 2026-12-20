@@ -320,7 +320,7 @@ impl<T> AsyncRx<T> {
     }
 }
 
-fn async_channel<T: Send + 'static>() -> (
+pub(crate) fn async_channel<T: Send + 'static>() -> (
     impl Fn(T) + Send + 'static,
     impl FnOnce() + Send + 'static,
     AsyncRx<T>,
@@ -393,6 +393,17 @@ pub fn spawn_job(package: Option<Package>, automatic: bool) -> AsyncRx<UpdateEve
         return rx2;
     }
     rx
+}
+
+#[cfg(test)]
+pub(crate) fn test_package() -> Package {
+    Package {
+        version: "1.0.0".into(),
+        notes: None,
+        url: String::new(),
+        sha256: String::new(),
+        size: None,
+    }
 }
 
 #[cfg(test)]

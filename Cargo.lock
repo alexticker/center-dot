@@ -256,6 +256,7 @@ dependencies = [
  "fluent-ui",
  "nsh-base",
  "nsh-core",
+ "nsh-engine",
  "nsh-platform-windows",
  "nsh-testing",
  "png 0.18.1",
