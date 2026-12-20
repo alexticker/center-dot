@@ -177,6 +177,14 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         (st.config.items.clone(), st.config.theme)
                     };
                     THREAD_MENU.with(|m| {
+                        // Do not initialize DirectWrite or Direct2D until the first context menu.
+                        if m.borrow().is_none() {
+                            let q = svc.queue.clone();
+                            *m.borrow_mut() = ContextMenu::init(Some(hwnd), move |id| {
+                                push_event(&q, TrayEvent::MenuAction(id.to_owned()));
+                            })
+                            .ok();
+                        }
                         if let Some(menu) = m.borrow().as_ref() {
                             menu.show_at(pt, &items, theme);
                         }
@@ -283,13 +291,6 @@ impl Tray {
                     let _ = ready_tx.send(0);
                     return;
                 };
-
-                let q = thread_svc.queue.clone();
-                if let Ok(menu) = ContextMenu::init(Some(hwnd), move |id| {
-                    push_event(&q, TrayEvent::MenuAction(id.to_owned()));
-                }) {
-                    THREAD_MENU.with(|slot| *slot.borrow_mut() = Some(menu));
-                }
 
                 thread_svc.refresh_icon(hwnd);
                 thread_svc.hwnd.store(hwnd.0 as usize, Ordering::Release);
