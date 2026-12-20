@@ -203,53 +203,9 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                 move |_| store.toggle_auto_check_updates(),
             ),
         ))
-        .child(settings_card_standalone(
-            FluentIcon::Info,
-            SharedString::from(format!("CenterDot v{VERSION} ({ARCH})")),
-            Some(move || {
-                let s = store.t();
-                let st = store.update_state.get();
-                let msg = match &st {
-                    State::Idle => s.update_idle.into(),
-                    State::Unpublished => s.update_unpublished.into(),
-                    State::Checking => s.update_checking.into(),
-                    State::Current => s.update_current.into(),
-                    State::Available(pkg) => s.format_update_available(&pkg.display_tag()),
-                    State::Downloading(percent) => s.format_downloading(*percent),
-                    State::Failed(e) => match e {
-                        Error::Network => s.update_err_network,
-                        Error::RateLimit => s.update_err_rate_limit,
-                        Error::Missing => s.update_err_missing,
-                        Error::Invalid => s.update_err_invalid,
-                        Error::Checksum => s.update_err_checksum,
-                        Error::Install => s.update_err_install,
-                    }
-                    .into(),
-                };
-                SharedString::from(msg)
-            }),
-            dynamic(move || {
-                let s = store.t();
-                let st = store.update_state.get();
-                let busy = matches!(st, State::Checking | State::Downloading(_));
-                let available = matches!(st, State::Available(_));
-                let label = SharedString::from(if available {
-                    s.action_update_and_restart
-                } else if busy {
-                    s.action_please_wait
-                } else {
-                    s.action_check_updates
-                });
-                if available {
-                    accent_button(label, busy, move || store.run_update(true, false)).into_element()
-                } else {
-                    fluent_button(ButtonVariant::Standard, label, busy, move || {
-                        store.run_update(false, false);
-                    })
-                    .into_element()
-                }
-            }),
-        ));
+        .child(update_card(store, move |install| {
+            store.run_update(install, false)
+        }));
 
     let quit_row = view()
         .flex_row()
@@ -302,4 +258,63 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                 .child(update_group),
         )
         .child(quit_row)
+}
+
+pub(super) fn update_card(
+    store: AppStore,
+    run_update: impl Fn(bool) + Copy + 'static,
+) -> impl IntoElement {
+    // Progress changes only the subtitle. Rebuild the button on action changes.
+    let action = computed(move || {
+        let st = store.update_state.get();
+        (
+            matches!(st, State::Checking | State::Downloading(_)),
+            matches!(st, State::Available(_)),
+        )
+    });
+    settings_card_standalone(
+        FluentIcon::Info,
+        SharedString::from(format!("CenterDot v{VERSION} ({ARCH})")),
+        Some(move || {
+            let s = store.t();
+            let st = store.update_state.get();
+            let msg = match &st {
+                State::Idle => s.update_idle.into(),
+                State::Unpublished => s.update_unpublished.into(),
+                State::Checking => s.update_checking.into(),
+                State::Current => s.update_current.into(),
+                State::Available(pkg) => s.format_update_available(&pkg.display_tag()),
+                State::Downloading(percent) => s.format_downloading(*percent),
+                State::Failed(e) => match e {
+                    Error::Network => s.update_err_network,
+                    Error::RateLimit => s.update_err_rate_limit,
+                    Error::Missing => s.update_err_missing,
+                    Error::Invalid => s.update_err_invalid,
+                    Error::Checksum => s.update_err_checksum,
+                    Error::Install => s.update_err_install,
+                }
+                .into(),
+            };
+            SharedString::from(msg)
+        }),
+        dynamic(move || {
+            let s = store.t();
+            let (busy, available) = action.get();
+            let label = SharedString::from(if available {
+                s.action_update_and_restart
+            } else if busy {
+                s.action_please_wait
+            } else {
+                s.action_check_updates
+            });
+            if available {
+                accent_button(label, busy, move || run_update(true)).into_element()
+            } else {
+                fluent_button(ButtonVariant::Standard, label, busy, move || {
+                    run_update(false)
+                })
+                .into_element()
+            }
+        }),
+    )
 }
