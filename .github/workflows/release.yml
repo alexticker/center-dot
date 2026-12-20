@@ -108,7 +108,7 @@ jobs:
           $manifestNotes = $null
           if ($ref.object.type -eq 'tag') {
             $sha = $ref.object.sha
-            $manifestNotes = (gh api "repos/$repo/git/tags/$sha" --jq .message)
+            $manifestNotes = (gh api "repos/$repo/git/tags/$sha" --jq .message) -join "`n"
             $manifestNotes | Set-Content -LiteralPath release-notes.md -Encoding utf8
             $notes = @('--notes-file', 'release-notes.md')
           }
