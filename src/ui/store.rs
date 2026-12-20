@@ -167,6 +167,7 @@ pub struct AppStore {
     pub overlay_ok: Signal<bool>,
     pub recording: Signal<bool>,
     pub update_state: Signal<update::State>,
+    app_owner: Owner,
     pub screens: Signal<Vec<ScreenInfo>>,
     pub window_open: Signal<bool>,
     pub reveal_seq: Signal<u64>,
@@ -226,6 +227,7 @@ impl AppStore {
             overlay_ok: signal(overlay_ok),
             recording: signal(false),
             update_state: signal(update::State::Idle),
+            app_owner: Owner::current(),
             screens,
             window_open: signal(open_on_launch || !overlay_ok),
             reveal_seq: signal(if open_on_launch { 1 } else { 0 }),
@@ -531,7 +533,7 @@ impl AppStore {
             update::State::Checking
         });
         let rx = update::spawn_job(pkg, automatic);
-        spawn(async move {
+        let receive = async move {
             while let Some(ev) = rx.next().await {
                 match ev {
                     UpdateEvent::State(st) => self.update_state.set(st),
@@ -548,7 +550,10 @@ impl AppStore {
                     }
                 }
             }
-        });
+        };
+        // Entering the busy state replaces the button that started the job. Keep
+        // its receiver alive with the app, even when the settings window closes.
+        self.app_owner.run(|| spawn(receive));
     }
 
     pub fn quit(self) {
