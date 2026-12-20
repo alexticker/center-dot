@@ -360,11 +360,15 @@ impl Tray {
         let raw = self.hwnd.swap(0, Ordering::AcqRel);
         if raw != 0 {
             let _ = unsafe {
-                PostMessageW(
-                    Some(HWND(raw as *mut _)),
+                // Give the tray thread time to delete the icon before the caller exits.
+                SendMessageTimeoutW(
+                    HWND(raw as *mut _),
                     WM_TRAY_QUIT,
                     WPARAM(0),
                     LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    None,
                 )
             };
         }
