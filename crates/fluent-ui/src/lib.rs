@@ -19,7 +19,7 @@ pub use controls::{
     fluent_number_box, fluent_slider, fluent_text_box, info_bar, keycap, navigation_pane,
     page_container, section_header, segmented, segmented_compact, settings_card,
     settings_card_standalone, settings_card_with_body, settings_group, settings_stack,
-    settings_sub_row, shortcut_keys, subtle_button, title_bar, toggle_switch,
+    settings_sub_row, shortcut_keys, subtle_button, title_bar, title_bar_with_icon, toggle_switch,
 };
 pub use icons::{FluentIcon, icon, icon_colored, icon_sized};
 pub use theme::{FLUENT_THEME_JSON, FluentColors, FluentPalette};

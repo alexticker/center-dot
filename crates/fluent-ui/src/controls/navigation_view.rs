@@ -59,6 +59,40 @@ pub fn title_bar(app_title: &'static str) -> impl IntoElement {
         .child(view().flex_1().h_full().window_drag(true))
 }
 
+/// Official Windows 11 integrated `TitleBar` (`32px` compact caption height, draggable) with a
+/// `16×16` leading app icon matching `TitleBar_themeresources.xaml`.
+pub fn title_bar_with_icon(
+    app_icon: impl IntoElement,
+    app_title: &'static str,
+) -> impl IntoElement {
+    view()
+        .h(px(TITLE_BAR_HEIGHT))
+        .w_full()
+        .px(px(16.0))
+        .flex_row()
+        .items_center()
+        .flex_shrink(0.0)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .window_drag(true)
+        .child(
+            view()
+                .size(px(16.0))
+                .mr(px(8.0))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .pointer_events(PointerEvents::None)
+                .child(app_icon),
+        )
+        .child(
+            text(app_title)
+                .text_size(px(TYPE_CAPTION))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(FluentColors::text_primary()),
+        )
+        .child(view().flex_1().h_full().window_drag(true))
+}
+
 /// Official WinUI 3 `NavigationView` left pane with `mica`'s exact leading/trailing edge
 /// pill animation (`Track::Top` / `Track::Bottom`, `167ms` leading / `333ms` trailing,
 /// `ControlFastOutSlowIn` `(0, 0, 0, 1)`), rendered as a true rounded pill with crisp

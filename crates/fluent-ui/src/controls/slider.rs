@@ -133,7 +133,7 @@ pub fn fluent_number_box(
         .flex_row()
         .items_center()
         .size_full()
-        .px(px(7.0))
+        .px(px(8.0))
         .bg(AdaptiveColor::TRANSPARENT)
         .border(px(0.0))
         .min(Some(min))
@@ -146,7 +146,7 @@ pub fn fluent_number_box(
         .input_style(|s| {
             s.flex_1()
                 .min_w(px(0.0))
-                .text_right()
+                .text_left()
                 .text_size(px(TYPE_BODY - 0.5))
                 .text_color(FluentColors::text_primary())
                 .bg(AdaptiveColor::TRANSPARENT)

@@ -36,7 +36,7 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
     let widths = signal(vec![0.0_f32; count]);
     let pill_x = animated_value(TROUGH_PAD);
     let initialized = stored(false);
-    let last_selected = stored(None::<usize>);
+    let last_target_x = stored(TROUGH_PAD);
 
     let metrics_for = |ws: &[f32], idx: usize| -> Option<(f32, f32)> {
         let w = *ws.get(idx)?;
@@ -48,6 +48,8 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
     };
 
     // Drive GPU sliding pill whenever selection or measured widths change.
+    // Never snap-cancel an in-flight spring when reactive labels relayout on the next frame;
+    // instead retarget the running spring smoothly.
     {
         let values = values.clone();
         effect(move || {
@@ -59,11 +61,12 @@ fn segmented_inner<T: Copy + PartialEq + 'static>(
             let Some((target_x, _)) = metrics_for(&ws, idx) else {
                 return;
             };
-            let prev_idx = last_selected.replace(Some(idx));
-            if !initialized.get() || prev_idx == Some(idx) || reduce_motion() {
+            if !initialized.get() || reduce_motion() {
                 initialized.replace(true);
+                last_target_x.replace(target_x);
                 pill_x.set(target_x);
-            } else {
+            } else if (last_target_x.get() - target_x).abs() > 0.25 {
+                last_target_x.replace(target_x);
                 let _ = pill_x.spring(target_x, segmented_spring());
             }
         });

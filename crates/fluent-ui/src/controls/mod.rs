@@ -23,7 +23,7 @@ pub use content_dialog::{content_dialog, content_dialog_host};
 pub use info_bar::{InfoSeverity, info_bar};
 pub use keycap::{keycap, shortcut_keys};
 pub use navigation_view::{
-    NavItemSpec, content_surface, navigation_pane, page_container, title_bar,
+    NavItemSpec, content_surface, navigation_pane, page_container, title_bar, title_bar_with_icon,
 };
 pub use segmented::{segmented, segmented_compact};
 pub use settings_card::{
