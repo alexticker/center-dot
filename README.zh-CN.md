@@ -72,7 +72,7 @@
 - **准星样式与实时预览**：支持圆点、空心圆、十字（可分别调节臂长、线宽、中心间隙、T 形和中心点）与圆环加点，可调颜色、不透明度和描边。顶部预览区常驻显示，支持深色 / 浅色 / 格纹背景和 1× / 2× / 4× 放大查看。
 - **预设**：内置几套常用准星，也可以把当前样式存成自己的预设，随时切换、重命名或删除，不会改掉显示器、偏移和快捷键设置。
 - **多显示器与像素微调**：下拉选择目标屏幕，可以在示意屏里直接拖动，也可以用滑条或输入框按像素精确偏移，一键重新居中。
-- **原生 Win11 界面**：Mica 云母背景、WinUI 3 控件和动效，支持浅色 / 深色 / 跟随系统与开机自启；托盘右键菜单也是原生的亚克力样式。
+- **原生 Win11 界面**：Mica 云母背景、WinUI 3 控件和动效，支持浅色 / 深色 / 跟随系统与开机自启；托盘右键菜单采用像素级对齐 WinUI 3 的 `DesktopAcrylic` + `ThemeShadow` 材质，支持完整键盘与 UI Automation 交互。
 - **快捷键与更新**：默认 **Ctrl + Alt + F8** 切换准星显隐，支持重新录制或清除；设置页内可直接检查 GitHub Releases 新版本，核对 SHA-256 后原地更新并重启。
 
 配置保存在 `%APPDATA%\CenterDot\config.json`，修改会自动生效。
@@ -93,7 +93,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 
 - `src/`：Win32 分层准星悬浮窗、设置界面、WinHTTP + Windows CNG 更新器，以及 `src/i18n/` 多语言文案表。
 - [`crates/fluent-ui`](crates/fluent-ui)：基于 [NSH](https://nsh.dev) 实现的 WinUI 3 组件与动效。
-- [`crates/fluent-tray`](crates/fluent-tray)：独立的 Windows 11 托盘图标与原生 Direct2D 亚克力菜单。
+- [`crates/fluent-tray`](crates/fluent-tray)：独立的 Windows 11 原生 `DesktopAcrylic` + `ThemeShadow` 托盘右键菜单（`Windows.UI.Composition` + Direct2D）。
 
 ## 许可证
 

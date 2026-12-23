@@ -72,7 +72,7 @@ The overlay is a plain transparent topmost window — it doesn't read game memor
 - **Crosshair styles & live preview** — Dot, Ring, Cross (arm length, thickness, gap, T-shape, optional center dot), and Ring + dot, with custom colors, opacity, and outline. The pinned preview supports Dark / Light / Grid backdrops and 1× / 2× / 4× zoom.
 - **Presets** — Comes with built-in styles and lets you save, rename, or delete your own without touching display, offset, or shortcut settings.
 - **Multi-monitor & pixel offsets** — Pick any connected monitor, drag directly inside the screen preview, or dial in exact pixel offsets and recenter in one click.
-- **Native Windows 11 UI** — Mica backdrop, WinUI 3 controls and motion, Light / Dark / System themes, launch at sign-in, and a native Direct2D Acrylic tray menu.
+- **Native Windows 11 UI** — Mica backdrop, WinUI 3 controls and motion, Light / Dark / System themes, launch at sign-in, and a pixel-accurate Windows 11 `DesktopAcrylic` + `ThemeShadow` tray context menu with keyboard & UI Automation support.
 - **Global shortcut & in-app updates** — Toggle with **Ctrl + Alt + F8** (rebindable or clearable), and check for new GitHub Releases right inside Settings with SHA-256 verification and in-place restart.
 
 Settings are saved automatically to `%APPDATA%\CenterDot\config.json`.
@@ -93,7 +93,7 @@ The binary is written to `target\release\center-dot.exe`. Releases are built for
 
 - `src/` — Win32 layered overlay, settings UI, WinHTTP + Windows CNG updater, and `src/i18n/` locale tables.
 - [`crates/fluent-ui`](crates/fluent-ui) — WinUI 3 controls and motion built on [NSH](https://nsh.dev).
-- [`crates/fluent-tray`](crates/fluent-tray) — Standalone native Windows 11 tray icon and Direct2D Acrylic menu.
+- [`crates/fluent-tray`](crates/fluent-tray) — Standalone native Windows 11 `DesktopAcrylic` + `ThemeShadow` context menu (`Windows.UI.Composition` + Direct2D).
 
 ## License
 
