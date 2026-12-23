@@ -1,5 +1,6 @@
 //! Fine-grained NSH reactive application store with 350ms debounced disk saves and
 //! single-pass shared `Arc<Bitmap>` rendering between the live preview and native Win32 overlay.
+use crate::platform::tray::Tray;
 use crate::{
     platform::{
         monitors,
@@ -12,7 +13,6 @@ use center_dot::{
     i18n::{self, Locale, Strings},
     mark::{Bitmap, presets as builtin_presets},
 };
-use fluent_tray::Tray;
 use nsh_core::{
     element::{desktop, spawn, timer},
     prelude::*,

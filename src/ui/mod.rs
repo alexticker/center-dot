@@ -7,32 +7,46 @@ mod presets;
 mod preview;
 pub mod store;
 
-use crate::{OPEN_ON_LAUNCH, platform::overlay_service::OverlayService, update};
+use crate::{
+    OPEN_ON_LAUNCH,
+    platform::{
+        overlay_service::OverlayService,
+        tray::{Tray, TrayConfig, TrayEvent, TrayIcon},
+    },
+    update,
+};
 use center_dot::{
     config::{Shortcut, ThemeMode},
     i18n::{self, Locale},
 };
-use fluent_tray::{MenuItem, Theme as TrayTheme, Tray, TrayConfig, TrayEvent, TrayIcon};
+use fluent_tray::{Menu, MenuItem, Theme as TrayTheme};
 use fluent_ui::{
     ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
     content_dialog_host, content_surface, navigation_pane, page_container,
     theme::geometry::{TYPE_CAPTION, TYPE_SMALL_CAPTION, TYPE_TITLE},
-    title_bar, toggle_switch,
+    title_bar_with_icon, toggle_switch,
 };
 use nsh_core::{
     KeyEvent,
+    canvas::{FillRule, Path, svg_path},
     desktop::{
         Backdrop, QuitMode, TitleBarControls, TitleBarOptions, TitleBarStyle, WindowAttributes,
         WindowKind, WindowPosition,
     },
-    element::{AdaptiveColor, FontWeight, desktop, set_color_scheme, spawn},
+    element::{
+        AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, desktop,
+        set_color_scheme, spawn,
+    },
     geometry::{Size, px},
     platform::Appearance,
     prelude::*,
 };
 use presets::PresetModal;
 use preview::{PreviewScale, StageBackdrop};
-use std::sync::atomic::Ordering;
+use std::{
+    f32::consts::FRAC_PI_4,
+    sync::{OnceLock, atomic::Ordering},
+};
 use store::{AppStore, ColorTarget};
 
 pub const WIDTH: i32 = 900;
@@ -97,12 +111,12 @@ fn build_tray_config(
         tooltip: tooltip.to_owned(),
         icon,
         theme: to_tray_theme(theme),
-        items: vec![
-            toggle,
-            MenuItem::action("settings", s.tray_open_settings).icon("\u{E713}"),
-            MenuItem::separator(),
-            MenuItem::action("quit", s.tray_quit).icon("\u{E7E8}"),
-        ],
+        items: Menu::new()
+            .with(toggle)
+            .with(MenuItem::action("settings", s.tray_open_settings).icon('\u{E713}'))
+            .with_separator()
+            .with(MenuItem::action("quit", s.tray_quit).icon('\u{E7E8}'))
+            .into(),
     }
 }
 
@@ -516,7 +530,7 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
                 store.set_shortcut(Some(sc));
             }
         })
-        .child(title_bar("CenterDot"))
+        .child(title_bar_with_icon(center_dot_title_icon(), "CenterDot"))
         .child(
             view()
                 .flex_1()
@@ -534,6 +548,30 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
             },
         ))
         .child(color_picker_overlay)
+}
+
+fn center_dot_title_icon() -> impl IntoElement {
+    static PATH: OnceLock<Path> = OnceLock::new();
+    // Exact vector geometry of `assets/center-dot.svg` (128×128, centered at (64, 64), rotated -45°).
+    let path = PATH.get_or_init(|| {
+        svg_path(
+            "M-56.745 -12 A58 58 0 0 1 56.745 -12 H21.932 A25 25 0 0 0 -21.932 -12 Z \
+             M56.745 12 A58 58 0 0 1 -56.745 12 H-21.932 A25 25 0 0 0 21.932 12 Z \
+             M-13 0 A13 13 0 1 0 13 0 A13 13 0 1 0 -13 0 Z",
+        )
+    });
+    let scale = 16.0 / 128.0;
+    canvas(move || {
+        let ink = resolve_color(FluentColors::text_primary());
+        Painter::new()
+            .scale(scale, scale)
+            .translate(64.0, 64.0)
+            .rotate(-FRAC_PI_4)
+            .fill_color(ink)
+            .fill_path(path, FillRule::NonZero)
+    })
+    .size(px(16.0))
+    .pointer_events(PointerEvents::None)
 }
 
 #[cfg(test)]
