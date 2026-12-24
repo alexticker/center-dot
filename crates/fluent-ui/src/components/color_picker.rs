@@ -7,25 +7,26 @@
 //!   `16×16` `SelectionEllipse`) beside a full-height `44 × 240` `ColorPreviewRectangle`.
 //! - Row 2 (`ThirdDimensionSliderGrid`): Horizontal Value/Brightness gradient slider (`#000000` →
 //!   full-brightness hue/sat, `12px` track, `6px` radius) with WinUI 3 `ColorPickerSlider` double-
-//!   ring thumb (`18×18` outer cap + `10×10` `TextFillColorPrimary` inner dot).
-//! - Row 3 (`TextEntryGrid`): `#RRGGBB` `HexTextBox` + collapsible `More` panel with `RGB`/`HSV`
-//!   `ComboBox` and 3-channel numeric editors.
+//!   ring thumb (`22×22` outer cap matching `SliderHorizontalThumbWidth`, Dark top-bevel
+//!   `ControlElevationBorderBrush`, no shadow + `10×10` `TextFillColorPrimary` inner dot).
+//! - Row 3 (`TextEntryGrid`): `RGB`/`HSV` `ComboBox` + `#RRGGBB` `HexTextBox` + collapsible `More`
+//!   panel with smooth `0° ↔ 180°` rotating chevron (honoring `reduce_motion()`) and 3-channel
+//!   numeric editors.
 //! - Footer: Official `ContentDialog` 50/50 equal-width stretched primary/close buttons.
 
 use crate::{
-    controls::{
+    components::{
         button::{ButtonVariant, fluent_button_stretch},
         combo_box::{ComboBoxOption, combo_box_sized},
-        content_dialog::content_dialog,
+        dialog::content_dialog,
         text_box::fluent_text_box,
     },
-    icons::{FluentIcon, icon_sized},
-    motion::{
-        DURATION_FAST_MS, DURATION_FASTER_MS, DURATION_NORMAL_MS, FAST_OUT_SLOW_IN, expander_reveal,
-    },
-    theme::{
-        FluentColors,
-        geometry::{CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, TYPE_BODY},
+    primitives::{segoe_glyphs::animated_chevron_up_down, surface::focus_ring},
+    tokens::{
+        CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, DURATION_FAST_MS, DURATION_FASTER_MS,
+        DURATION_NORMAL_MS, FAST_OUT_SLOW_IN, FluentColors, RADIUS_LARGE, SLIDER_THUMB_INNER,
+        SLIDER_THUMB_OUTER, SPACE_M, SPACE_M_NUDGE, SPACE_S, SPACE_S_NUDGE, STROKE_THICK,
+        STROKE_THIN, TYPE_BODY, bezier_easing, expander_reveal,
     },
 };
 use nsh_base::button;
@@ -42,10 +43,11 @@ use std::sync::OnceLock;
 
 const SPECTRUM_SIZE: f32 = 240.0;
 const PREVIEW_BAR_W: f32 = 44.0;
-const SPECTRUM_GAP: f32 = 12.0;
+const SPECTRUM_GAP: f32 = SPACE_M;
 const PICKER_WIDTH: f32 = SPECTRUM_SIZE + SPECTRUM_GAP + PREVIEW_BAR_W; // 296px (+ 48px dialog pad = 344px)
 const VALUE_TRACK_H: f32 = 12.0;
-const THUMB_SIZE: f32 = 18.0;
+const THUMB_SIZE: f32 = SLIDER_THUMB_OUTER; // 22px (`SliderHorizontalThumbWidth` in ColorPicker.xaml)
+const THUMB_INNER_REST_DIAMETER: f32 = 10.0;
 const ELLIPSE_SIZE: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,7 +207,7 @@ fn channel_row(
     view()
         .flex_row()
         .items_center()
-        .gap(px(10.0))
+        .gap(px(SPACE_M_NUDGE))
         .child(fluent_text_box(
             Some(116.0),
             3,
@@ -217,7 +219,7 @@ fn channel_row(
         ))
         .child(
             text(label)
-                .text_size(px(TYPE_BODY - 0.5))
+                .text_size(px(TYPE_BODY))
                 .text_color(FluentColors::text_primary()),
         )
 }
@@ -241,6 +243,26 @@ pub fn color_picker_dialog(
     let hex_text = signal(format!("#{initial_color:06X}"));
     let show_more = signal(false);
     let color_mode = signal(ColorMode::Rgb);
+    let chevron_angle = animated_value(0.0_f32);
+
+    effect(move || {
+        let expanded = show_more.get();
+        let target = if expanded {
+            std::f32::consts::PI
+        } else {
+            0.0_f32
+        };
+        if reduce_motion() {
+            chevron_angle.set(target);
+        } else {
+            let duration = if expanded {
+                DURATION_NORMAL_MS
+            } else {
+                DURATION_FAST_MS
+            };
+            let _ = chevron_angle.timing(target, duration, bezier_easing(FAST_OUT_SLOW_IN));
+        }
+    });
 
     let current_rgb = computed(move || hsv_to_u32(hue.get(), sat.get(), val.get()));
     let spectrum_img = hue_saturation_spectrum();
@@ -269,7 +291,7 @@ pub fn color_picker_dialog(
         .relative()
         .size(px(SPECTRUM_SIZE))
         .rounded(px(CONTROL_CORNER_RADIUS))
-        .border(px(1.0))
+        .border(px(STROKE_THIN))
         .border_color(FluentColors::control_stroke_default())
         .overflow_hidden()
         .on_layout(move |b: &Bounds<Points>| {
@@ -335,7 +357,7 @@ pub fn color_picker_dialog(
                 .absolute()
                 .size(px(ELLIPSE_SIZE))
                 .rounded_full()
-                .border(px(2.0))
+                .border(px(STROKE_THICK))
                 .bg(AdaptiveColor::TRANSPARENT)
                 .pointer_events(PointerEvents::None)
                 .style_with(move |s| {
@@ -359,7 +381,7 @@ pub fn color_picker_dialog(
         .w(px(PREVIEW_BAR_W))
         .h(px(SPECTRUM_SIZE))
         .rounded(px(CONTROL_CORNER_RADIUS))
-        .border(px(1.0))
+        .border(px(STROKE_THIN))
         .border_color(FluentColors::control_stroke_default())
         .bg(move || rgb(current_rgb.get()));
 
@@ -387,12 +409,12 @@ pub fn color_picker_dialog(
                     Point::new(px(0.0), px(0.0)),
                     Size::new(px(PICKER_WIDTH), px(VALUE_TRACK_H)),
                 ),
-                px(6.0),
+                px(RADIUS_LARGE),
             )
             .fill_style(grad)
             .fill()
             .stroke_color(border)
-            .line_width(1.0)
+            .line_width(STROKE_THIN)
             .stroke()
     })
     .w(px(PICKER_WIDTH))
@@ -405,7 +427,7 @@ pub fn color_picker_dialog(
         .relative()
         .group()
         .w(px(PICKER_WIDTH))
-        .h(px(28.0))
+        .h(px(CONTROL_HEIGHT))
         .justify_center()
         .on_layout(move |b: &Bounds<Points>| {
             val_bounds.replace(*b);
@@ -437,19 +459,20 @@ pub fn color_picker_dialog(
         .on_responder_release(move |_: &ResponderEvent| val_dragging.set(false))
         .on_responder_terminate(move |_: &ResponderEvent| val_dragging.set(false))
         .child(value_gradient)
-        // Official `ColorPickerSliderStyle` thumb: `18×18` outer cap + `12px` inner dot scaled
-        // (`0.86` rest → `1.167` hover → `0.71` pressed/dragging, `ControlFastOutSlowIn`).
+        // Official `ColorPickerSliderStyle` thumb: `22×22` outer cap (`ControlElevationBorderBrush`
+        // Dark top bevel / Light bottom bevel, no shadow) + `12px` inner dot scaled
+        // (`10/12` rest → `1.167` hover → `0.71` pressed/dragging).
         .child(
             view()
                 .absolute()
-                .top(px((28.0 - THUMB_SIZE) * 0.5))
+                .top(px((CONTROL_HEIGHT - THUMB_SIZE) * 0.5))
                 .size(px(THUMB_SIZE))
                 .rounded_full()
                 .bg(FluentColors::slider_thumb_outer())
-                .border(px(1.0))
+                .border(px(STROKE_THIN))
                 .border_color(FluentColors::control_stroke_default())
-                .border_b_color(FluentColors::control_stroke_secondary())
-                .shadow_sm()
+                .border_t_color(FluentColors::elevation_border_top())
+                .border_b_color(FluentColors::elevation_border_bottom())
                 .pointer_events(PointerEvents::None)
                 .items_center()
                 .justify_center()
@@ -459,10 +482,11 @@ pub fn color_picker_dialog(
                 })
                 .child(
                     view()
-                        .size(px(12.0))
+                        .size(px(SLIDER_THUMB_INNER))
                         .rounded_full()
+                        .origin_center()
                         .bg(FluentColors::text_primary())
-                        .scale(0.86)
+                        .scale(THUMB_INNER_REST_DIAMETER / SLIDER_THUMB_INNER)
                         .transition_transform()
                         .duration(DURATION_FAST_MS)
                         .ease_bezier(x1, y1, x2, y2)
@@ -475,7 +499,7 @@ pub fn color_picker_dialog(
         );
 
     // Row 3: Official `ColorPicker.xaml` `TextEntryGrid` top row:
-    // Left `120px` `RGB/HSV` ComboBox + Right `132px` `#RRGGBB` Hex TextBox (matching `WinUI Gallery`),
+    // Left `112px` `RGB/HSV` ComboBox + Right `132px` `#RRGGBB` Hex TextBox (matching `WinUI Gallery`),
     // plus subtle expand button for the 3-channel inputs.
     let mode_picker = combo_box_sized(
         112.0,
@@ -512,7 +536,7 @@ pub fn color_picker_dialog(
             view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(SPACE_S_NUDGE))
                 .child(fluent_text_box(
                     Some(132.0),
                     7,
@@ -543,31 +567,12 @@ pub fn color_picker_dialog(
                         .ease_bezier(x1, y1, x2, y2)
                         .hover(|s| s.bg(FluentColors::subtle_secondary()))
                         .active(|s| s.bg(FluentColors::subtle_tertiary()))
-                        .focus_visible(|s| {
-                            s.ring(px(2.0))
-                                .ring_color(FluentColors::focus_stroke_outer())
-                                .ring_offset(px(1.0))
-                                .ring_offset_color(FluentColors::focus_stroke_inner())
-                        })
+                        .focus_visible(focus_ring)
                         .on_press(move |_: &()| show_more.update(|m| *m = !*m))
-                        .child(
-                            view()
-                                .transition_transform()
-                                .duration(DURATION_FAST_MS)
-                                .ease_bezier(x1, y1, x2, y2)
-                                .style_with(move |s| {
-                                    if show_more.get() {
-                                        s.scale_y(-1.0)
-                                    } else {
-                                        s.scale_y(1.0)
-                                    }
-                                })
-                                .child(icon_sized(
-                                    FluentIcon::ChevronDown,
-                                    14.0,
-                                    FluentColors::text_secondary(),
-                                )),
-                        ),
+                        .child(animated_chevron_up_down(
+                            chevron_angle,
+                            FluentColors::text_secondary(),
+                        )),
                 ),
         );
 
@@ -579,7 +584,7 @@ pub fn color_picker_dialog(
                 .bind_motion(&reveal)
                 .child(dynamic(move || match color_mode.get() {
                     ColorMode::Rgb => view()
-                        .gap(px(8.0))
+                        .gap(px(SPACE_S))
                         .child(channel_row(
                             labels.red,
                             move || rgb_parts(current_rgb.get()).0.to_string(),
@@ -612,12 +617,14 @@ pub fn color_picker_dialog(
                         ))
                         .into_element(),
                     ColorMode::Hsv => view()
-                        .gap(px(8.0))
+                        .gap(px(SPACE_S))
                         .child(channel_row(
                             labels.hue,
                             move || (hue.get().round() as i32).to_string(),
                             move |raw| {
-                                if let Ok(h) = raw.trim().parse::<f32>() {
+                                if let Ok(h) = raw.trim().parse::<f32>()
+                                    && h.is_finite()
+                                {
                                     let nh = h.clamp(0.0, 359.9);
                                     hue.set(nh);
                                     sync_hex(nh, sat.get_untracked(), val.get_untracked());
@@ -628,7 +635,9 @@ pub fn color_picker_dialog(
                             labels.saturation,
                             move || ((sat.get() * 100.0).round() as i32).to_string(),
                             move |raw| {
-                                if let Ok(s) = raw.trim().parse::<f32>() {
+                                if let Ok(s) = raw.trim().parse::<f32>()
+                                    && s.is_finite()
+                                {
                                     let ns = (s / 100.0).clamp(0.0, 1.0);
                                     sat.set(ns);
                                     sync_hex(hue.get_untracked(), ns, val.get_untracked());
@@ -639,7 +648,9 @@ pub fn color_picker_dialog(
                             labels.value,
                             move || ((val.get() * 100.0).round() as i32).to_string(),
                             move |raw| {
-                                if let Ok(v) = raw.trim().parse::<f32>() {
+                                if let Ok(v) = raw.trim().parse::<f32>()
+                                    && v.is_finite()
+                                {
                                     let nv = (v / 100.0).clamp(0.0, 1.0);
                                     val.set(nv);
                                     sync_hex(hue.get_untracked(), sat.get_untracked(), nv);
@@ -653,7 +664,7 @@ pub fn color_picker_dialog(
 
     let body = view()
         .w(px(PICKER_WIDTH))
-        .gap(px(12.0))
+        .gap(px(SPACE_M))
         .child(spectrum_row)
         .child(value_slider)
         .child(hex_and_mode_row)
@@ -667,4 +678,33 @@ pub fn color_picker_dialog(
         }),
         fluent_button_stretch(ButtonVariant::Standard, cancel_label, false, on_cancel),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsv_rgb_roundtrip_and_hex_parsing_work() {
+        for color in [
+            0x000000, 0xFFFFFF, 0xFF0000, 0x00FF00, 0x0000FF, 0x005FB8, 0x60CDFF,
+        ] {
+            let (h, s, v) = rgb_to_hsv(color);
+            assert_eq!(hsv_to_u32(h, s, v), color);
+        }
+        assert_eq!(parse_hex("#005FB8"), Some(0x005FB8));
+        assert_eq!(parse_hex("60cdff"), Some(0x60CDFF));
+        assert_eq!(parse_hex("#FFF"), None);
+        assert_eq!(parse_hex("not-hex"), None);
+    }
+
+    #[test]
+    fn luminance_and_thumb_geometry_match_winui3() {
+        assert!(relative_luma(0xFFFFFF) > 0.99);
+        assert!(relative_luma(0x000000) < 0.01);
+        assert_eq!(THUMB_SIZE, 22.0);
+        assert_eq!(THUMB_INNER_REST_DIAMETER, 10.0);
+        assert_eq!(ColorPickerLabels::default(), ColorPickerLabels::en());
+        assert_ne!(ColorPickerLabels::zh_cn().red, ColorPickerLabels::en().red);
+    }
 }

@@ -2,27 +2,32 @@
 //!
 //! Pixel-aligned with `ComboBox_themeresources.xaml`:
 //! - Trigger: `32px` height (`ComboBoxMinHeight`), `12px` left padding (`ComboBoxPadding`),
-//!   `4px` corner radius (`ControlCornerRadius`), `ControlElevationBorderBrush` bottom bevel.
+//!   `4px` corner radius (`ControlCornerRadius`), `BackgroundSizing="InnerBorderEdge"` with exact
+//!   `ControlElevationBorderBrush` (bottom bevel in Light mode, top specular highlight in Dark mode;
+//!   flat `ControlStrokeColorDefault` on press), and `12px` `SegoeIcons.ttf` `U+E70D` chevron.
 //! - Popup: `7px` radius (`ComboBoxHiglightBorderCornerRadius`), `4px` inner padding,
-//!   `SurfaceStrokeColorDefault` 1px border, `250ms` open / `167ms` close `ControlFastOutSlowIn`
-//!   opacity & vertical slide entrance.
+//!   `AcrylicInAppFillColorDefaultBrush` fill, `SurfaceStrokeColorFlyoutBrush` 1px border,
+//!   `250ms` open / `167ms` close `ControlFastOutSlowIn` opacity & vertical slide entrance.
 //! - Item row (`32px`, `3px` `ComboBoxItemCornerRadius`, `11px` `ComboBoxItemThemePadding`):
 //!   - Single unified background layer (zero double-layered nested gray boxes!).
 //!   - Official `ComboBoxItemPill`: `3px × 16px` (`1.5px` radius) flush on the left edge (`left: 0`),
 //!     shrinking to `scale_y(0.625)` (`ComboBoxItemPillMinScale`) on press over `167ms`.
 
 use crate::{
-    icons::{FluentIcon, icon_sized},
-    motion::{DURATION_FAST_MS, DURATION_FASTER_MS, DURATION_NORMAL_MS, FAST_OUT_SLOW_IN},
-    theme::{
-        FluentColors,
-        geometry::{CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, TYPE_BODY},
+    primitives::{
+        segoe_glyphs::{SegoeGlyph, paint_segoe_glyph},
+        surface::{control_elevation_gradient, focus_ring, paint_inner_border_edge_chrome},
+    },
+    tokens::{
+        CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, CONTROL_PAD_X, DURATION_FAST_MS, DURATION_FASTER_MS,
+        DURATION_NORMAL_MS, FAST_OUT_SLOW_IN, FluentColors, STROKE_THIN, TYPE_BODY, bezier_easing,
     },
 };
 use nsh_base::{SelectEntry, SelectItem, SelectValue, select};
 use nsh_core::{
-    element::{AdaptiveColor, FontWeight},
-    geometry::px,
+    MouseEvent,
+    element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, dark},
+    geometry::{Bounds, Points, px},
     prelude::*,
 };
 
@@ -32,6 +37,20 @@ const COMBO_PILL_WIDTH: f32 = 3.0;
 const COMBO_PILL_HEIGHT: f32 = 16.0;
 const COMBO_PILL_RADIUS: f32 = 1.5;
 
+fn dropdown_chevron() -> impl IntoElement {
+    canvas(move || {
+        paint_segoe_glyph(
+            SegoeGlyph::ChevronDown,
+            12.0,
+            resolve_color(FluentColors::text_secondary()),
+        )
+    })
+    .size(px(12.0))
+    .flex_shrink(0.0)
+    .pointer_events(PointerEvents::None)
+}
+
+/// Option entry for [`combo_box`] and [`combo_box_sized`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComboBoxOption {
     pub value: SharedString,
@@ -68,6 +87,33 @@ pub fn combo_box_sized(
     on_change: impl Fn(SharedString) + 'static,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
+    let hovered = signal(false);
+    let pressed = signal(false);
+    let box_size = signal((min_width, CONTROL_HEIGHT));
+
+    let bg_anim = animated_value(1.0);
+    let bg_paint = bg_anim.interpolate_colors(
+        &[0.0, 1.0, 2.0],
+        &[
+            FluentColors::control_tertiary(),
+            FluentColors::control_default(),
+            FluentColors::control_secondary(),
+        ],
+    );
+    let last_target = std::cell::Cell::new(1.0_f32);
+    effect(move || {
+        let target = if pressed.get() {
+            0.0
+        } else if hovered.get() {
+            2.0
+        } else {
+            1.0
+        };
+        if (target - last_target.get()).abs() > 1e-3 {
+            last_target.set(target);
+            bg_anim.timing(target, DURATION_FASTER_MS, bezier_easing(FAST_OUT_SLOW_IN));
+        }
+    });
 
     let items = move || {
         options()
@@ -85,47 +131,72 @@ pub fn combo_box_sized(
             .unwrap_or(cur)
     };
 
+    let trigger_chrome = canvas(move || {
+        let (w, h) = box_size.get();
+        if w <= 2.0 || h <= 2.0 {
+            return Painter::new();
+        }
+        if pressed.get() {
+            paint_inner_border_edge_chrome(
+                Painter::new(),
+                w,
+                h,
+                CONTROL_CORNER_RADIUS,
+                &bg_paint,
+                resolve_color(FluentColors::control_stroke_default()),
+            )
+        } else {
+            paint_inner_border_edge_chrome(
+                Painter::new(),
+                w,
+                h,
+                CONTROL_CORNER_RADIUS,
+                &bg_paint,
+                control_elevation_gradient(h, dark()),
+            )
+        }
+    })
+    .absolute()
+    .inset(px(0.0))
+    .pointer_events(PointerEvents::None);
+
     let trigger = view()
+        .relative()
         .group()
         .h(px(CONTROL_HEIGHT))
         .min_w(px(min_width))
-        .pl(px(12.0))
+        .pl(px(CONTROL_PAD_X))
         .pr(px(10.0))
         .rounded(px(CONTROL_CORNER_RADIUS))
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
-        .bg(FluentColors::control_default())
-        .border(px(1.0))
-        .border_color(FluentColors::control_stroke_default())
-        .border_b_color(FluentColors::control_stroke_secondary())
-        .transition_colors()
-        .duration(DURATION_FASTER_MS)
-        .ease_bezier(x1, y1, x2, y2)
-        .hover(|s| s.bg(FluentColors::control_secondary()))
-        .active(|s| {
-            s.bg(FluentColors::control_tertiary())
-                .border_b_color(FluentColors::control_stroke_default())
+        .gap(px(CONTROL_PAD_X))
+        .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+        .on_mouse_leave(move |_: &MouseEvent| {
+            hovered.set(false);
+            pressed.set(false);
         })
-        .focus_visible(|s| {
-            s.ring(px(2.0))
-                .ring_color(FluentColors::focus_stroke_outer())
-                .ring_offset(px(1.0))
-                .ring_offset_color(FluentColors::focus_stroke_inner())
+        .on_press_down(move |_: &()| pressed.set(true))
+        .on_press_up(move |_: &()| pressed.set(false))
+        .on_layout(move |b: &Bounds<Points>| {
+            let w = b.size.width.0;
+            let h = b.size.height.0;
+            let (pw, ph) = box_size.get_untracked();
+            if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
+                box_size.set((w, h));
+            }
         })
+        .focus_visible(focus_ring)
+        .child(trigger_chrome)
         .child(
             text(current_label)
-                .text_size(px(TYPE_BODY - 0.5))
+                .text_size(px(TYPE_BODY))
                 .text_color(FluentColors::text_primary())
                 .group_active(|s| s.text_color(FluentColors::text_secondary())),
         )
         // Official `ComboBox_themeresources.xaml`: `DropDownGlyph` stays pointing down (never flips).
-        .child(icon_sized(
-            FluentIcon::ChevronDown,
-            14.0,
-            FluentColors::text_secondary(),
-        ));
+        .child(dropdown_chevron());
 
     select()
         .items(items)
@@ -133,9 +204,9 @@ pub fn combo_box_sized(
         .accessibility_label(move || Some(a11y_label()))
         .offset(px(4.0))
         .popup_style(|s| {
-            s.bg(FluentColors::dialog_surface())
-                .border(px(1.0))
-                .border_color(FluentColors::surface_stroke())
+            s.bg(FluentColors::acrylic_in_app_default())
+                .border(px(STROKE_THIN))
+                .border_color(FluentColors::surface_stroke_flyout())
                 .rounded(px(COMBO_POPUP_CORNER_RADIUS))
                 .p(px(4.0))
                 .shadow_md()
@@ -160,7 +231,7 @@ pub fn combo_box_sized(
             view()
                 .relative()
                 .group()
-                .h(px(32.0))
+                .h(px(CONTROL_HEIGHT))
                 .w_full()
                 .pl(px(11.0))
                 .pr(px(11.0))
@@ -200,7 +271,7 @@ pub fn combo_box_sized(
                     view()
                         .absolute()
                         .left(px(0.0))
-                        .top(px((32.0 - COMBO_PILL_HEIGHT) * 0.5))
+                        .top(px((CONTROL_HEIGHT - COMBO_PILL_HEIGHT) * 0.5))
                         .w(px(COMBO_PILL_WIDTH))
                         .h(px(COMBO_PILL_HEIGHT))
                         .rounded(px(COMBO_PILL_RADIUS))
@@ -214,7 +285,7 @@ pub fn combo_box_sized(
                 )
                 .child(
                     text(title)
-                        .text_size(px(TYPE_BODY - 0.5))
+                        .text_size(px(TYPE_BODY))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(FluentColors::text_primary())
                         .group_active(|s| s.text_color(FluentColors::text_secondary())),
@@ -227,4 +298,18 @@ pub fn combo_box_sized(
                 on_change(val.clone());
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combo_box_option_and_chevron_glyph_are_valid() {
+        let opt = ComboBoxOption::new("dark", "Dark");
+        assert_eq!(opt.value.as_ref(), "dark");
+        assert_eq!(opt.label.as_ref(), "Dark");
+        assert_eq!(SegoeGlyph::ChevronDown.codepoint(), '\u{E70D}');
+        assert!(!SegoeGlyph::ChevronDown.path().is_empty());
+    }
 }
