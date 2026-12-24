@@ -3,6 +3,7 @@ mod controls;
 mod crosshair;
 mod display;
 mod general;
+mod icons;
 mod presets;
 mod preview;
 pub mod store;
@@ -21,11 +22,12 @@ use center_dot::{
 };
 use fluent_tray::{Menu, MenuItem, Theme as TrayTheme};
 use fluent_ui::{
-    ColorPickerLabels, FluentColors, FluentIcon, NavItemSpec, accent_button, color_picker_dialog,
-    content_dialog_host, content_surface, navigation_pane, page_container,
-    theme::geometry::{TYPE_CAPTION, TYPE_SMALL_CAPTION, TYPE_TITLE},
-    title_bar_with_icon, toggle_switch,
+    ColorPickerLabels, FluentColors, NavItemSpec, accent_button, color_picker_dialog,
+    content_dialog_host, content_surface, navigation_pane, page_container, title_bar_with_icon,
+    toggle_switch,
+    tokens::{TYPE_CAPTION, TYPE_SMALL_CAPTION, TYPE_TITLE},
 };
+use icons::CenterDotIcon;
 use nsh_core::{
     KeyEvent,
     canvas::{FillRule, Path, svg_path},
@@ -197,7 +199,7 @@ pub fn CenterDotApp() -> impl IntoElement {
     let mut tb = TitleBarOptions::default();
     tb.style = TitleBarStyle::Hidden;
     tb.controls = TitleBarControls::System;
-    tb.height = Some(px(fluent_ui::theme::geometry::TITLE_BAR_HEIGHT));
+    tb.height = Some(px(fluent_ui::tokens::TITLE_BAR_HEIGHT));
 
     let mut attrs = WindowAttributes::default();
     attrs.title_bar = Some(tb);
@@ -274,28 +276,28 @@ fn render_fluent_shell(store: AppStore) -> impl IntoElement {
         NavItemSpec {
             value: Page::Mark,
             test_id: "nav-mark",
-            icon: FluentIcon::Crosshair,
+            icon: CenterDotIcon::Crosshair.into(),
             label: Box::new(move || SharedString::from(store.t().nav_crosshair)),
             badge: None,
         },
         NavItemSpec {
             value: Page::Presets,
             test_id: "nav-presets",
-            icon: FluentIcon::Star,
+            icon: CenterDotIcon::Star.into(),
             label: Box::new(move || SharedString::from(store.t().nav_presets)),
             badge: None,
         },
         NavItemSpec {
             value: Page::Display,
             test_id: "nav-display",
-            icon: FluentIcon::Monitor,
+            icon: CenterDotIcon::Monitor.into(),
             label: Box::new(move || SharedString::from(store.t().nav_display)),
             badge: None,
         },
         NavItemSpec {
             value: Page::General,
             test_id: "nav-general",
-            icon: FluentIcon::Settings,
+            icon: CenterDotIcon::Settings.into(),
             label: Box::new(move || SharedString::from(store.t().nav_general)),
             badge: Some(Box::new(move || {
                 matches!(store.update_state.get(), update::State::Available(_))

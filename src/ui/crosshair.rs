@@ -1,14 +1,15 @@
 //! Crosshair settings page wired to fine-grained `AppStore` signals.
 use super::{
     controls::{color_chip_button, field_slider_row, field_slider_sub_row},
+    icons::CenterDotIcon,
     store::{AppStore, ColorTarget, Field},
 };
 use center_dot::config::{COLORS, Shape};
 use fluent_ui::{
-    ButtonVariant, FluentColors, FluentIcon, accent_button, divider, fluent_button,
-    motion::{DURATION_FASTER_MS, FAST_OUT_SLOW_IN},
-    section_header, segmented, settings_card, settings_card_standalone, settings_group,
-    settings_stack, settings_sub_row, toggle_switch,
+    ButtonVariant, FluentColors, accent_button, divider, fluent_button, section_header, segmented,
+    settings_card, settings_card_standalone, settings_group, settings_stack, settings_sub_row,
+    toggle_switch,
+    tokens::{DURATION_FASTER_MS, FAST_OUT_SLOW_IN},
 };
 use nsh_base::button;
 use nsh_core::{color::rgb, element::AdaptiveColor, geometry::px, prelude::*};
@@ -24,7 +25,7 @@ pub fn crosshair_page(
     let dot_custom_color = computed(move || store.style.get().cross.dot_color.is_some());
 
     let shape_row = settings_card_standalone(
-        FluentIcon::Shapes,
+        CenterDotIcon::Shapes,
         move || SharedString::from(store.t().label_style),
         None::<SharedString>,
         dynamic(move || {
@@ -89,7 +90,7 @@ pub fn crosshair_page(
     )));
 
     let color_row = settings_card_standalone(
-        FluentIcon::Color,
+        CenterDotIcon::Color,
         move || SharedString::from(store.t().label_main_color),
         None::<SharedString>,
         color_controls,
@@ -100,27 +101,27 @@ pub fn crosshair_page(
         .child(color_row)
         .child(field_slider_row(
             store,
-            FluentIcon::Contrast,
+            CenterDotIcon::Contrast,
             Field::Opacity,
         ))
         .child(when(
             move || shape_memo.get() != Shape::Cross,
-            move || field_slider_row(store, FluentIcon::Length, Field::Size),
+            move || field_slider_row(store, CenterDotIcon::Length, Field::Size),
         ));
 
     let cross_sections = when(
         move || shape_memo.get() == Shape::Cross,
         move || {
             let geometry_group = settings_stack()
-                .child(field_slider_row(store, FluentIcon::Length, Field::Arm))
+                .child(field_slider_row(store, CenterDotIcon::Length, Field::Arm))
                 .child(field_slider_row(
                     store,
-                    FluentIcon::LineWeight,
+                    CenterDotIcon::LineWeight,
                     Field::Thickness,
                 ))
-                .child(field_slider_row(store, FluentIcon::Gap, Field::Gap))
+                .child(field_slider_row(store, CenterDotIcon::Gap, Field::Gap))
                 .child(settings_card_standalone(
-                    FluentIcon::Tee,
+                    CenterDotIcon::Tee,
                     move || SharedString::from(store.t().label_t_shape),
                     Some(move || SharedString::from(store.t().desc_t_shape)),
                     toggle_switch(
@@ -135,7 +136,7 @@ pub fn crosshair_page(
 
             let center_dot_group = settings_group()
                 .child(settings_card(
-                    FluentIcon::Bullseye,
+                    CenterDotIcon::Bullseye,
                     move || SharedString::from(store.t().label_center_dot),
                     Some(move || SharedString::from(store.t().desc_center_dot)),
                     toggle_switch(
@@ -219,7 +220,7 @@ pub fn crosshair_page(
 
     let outline_group = settings_group()
         .child(settings_card(
-            FluentIcon::Border,
+            CenterDotIcon::Border,
             move || SharedString::from(store.t().label_outline),
             Some(move || SharedString::from(store.t().desc_outline)),
             toggle_switch(

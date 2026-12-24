@@ -9,14 +9,15 @@
 
 use super::{
     controls::monitor_offset_slider_row,
+    icons::CenterDotIcon,
     store::{AppStore, Field},
 };
 use crate::platform::overlay_service::ScreenInfo;
 use center_dot::i18n::{Locale, strings};
 use fluent_ui::{
-    ButtonVariant, ComboBoxOption, FluentColors, FluentIcon, InfoSeverity, combo_box, divider,
-    fluent_button, info_bar, section_header, settings_card_standalone, settings_stack,
-    theme::geometry::{OVERLAY_CORNER_RADIUS, TYPE_CAPTION},
+    ButtonVariant, ComboBoxOption, FluentColors, InfoSeverity, combo_box, divider, fluent_button,
+    info_bar, section_header, settings_card_standalone, settings_stack,
+    tokens::{OVERLAY_CORNER_RADIUS, TYPE_CAPTION},
 };
 use nsh_core::{
     color::{rgb, rgba},
@@ -353,7 +354,7 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
     );
 
     let monitor_group = settings_card_standalone(
-        FluentIcon::Monitor,
+        CenterDotIcon::Monitor,
         move || SharedString::from(store.t().label_target_display),
         Some(move || SharedString::from(store.t().desc_target_display)),
         monitor_combo,
@@ -362,12 +363,12 @@ pub fn display_page(store: AppStore) -> impl IntoElement {
     let offsets_group = settings_stack()
         .child(monitor_offset_slider_row(
             store,
-            FluentIcon::MoveHorizontal,
+            CenterDotIcon::MoveHorizontal,
             Field::X,
         ))
         .child(monitor_offset_slider_row(
             store,
-            FluentIcon::MoveVertical,
+            CenterDotIcon::MoveVertical,
             Field::Y,
         ));
 

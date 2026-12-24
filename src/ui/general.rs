@@ -1,17 +1,17 @@
 //! General preferences page wired to fine-grained `AppStore` signals.
-use super::store::AppStore;
+use super::{icons::CenterDotIcon, store::AppStore};
 use crate::update::{ARCH, Error, State, VERSION};
 use center_dot::{
     config::{Shortcut, ThemeMode},
     i18n::Locale,
 };
 use fluent_ui::{
-    ButtonVariant, ComboBoxOption, FluentColors, FluentIcon, InfoSeverity, accent_button,
-    combo_box_sized, fluent_button, info_bar,
-    motion::{DURATION_FASTER_MS, FAST_OUT_SLOW_IN},
-    section_header, segmented, settings_card_standalone, settings_stack, shortcut_keys,
-    theme::geometry::{CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, TYPE_BODY},
-    toggle_switch,
+    ButtonVariant, ComboBoxOption, FluentColors, InfoSeverity, accent_button, combo_box_sized,
+    fluent_button, info_bar, section_header, segmented, settings_card_standalone, settings_stack,
+    shortcut_keys, toggle_switch,
+    tokens::{
+        CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, DURATION_FASTER_MS, FAST_OUT_SLOW_IN, TYPE_BODY,
+    },
 };
 use nsh_base::button;
 use nsh_core::{element::FontWeight, geometry::px, prelude::*};
@@ -39,7 +39,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
 
     let appearance_group = settings_stack()
         .child(settings_card_standalone(
-            FluentIcon::Theme,
+            CenterDotIcon::Theme,
             move || SharedString::from(store.t().label_app_theme),
             Some(move || SharedString::from(store.t().desc_app_theme)),
             dynamic(move || {
@@ -57,7 +57,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
             }),
         ))
         .child(settings_card_standalone(
-            FluentIcon::Globe,
+            CenterDotIcon::Globe,
             move || SharedString::from(store.t().label_language),
             None::<SharedString>,
             language_combo,
@@ -65,7 +65,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
 
     let startup_group = settings_stack()
         .child(settings_card_standalone(
-            FluentIcon::Power,
+            CenterDotIcon::Power,
             move || SharedString::from(store.t().label_launch_at_signin),
             None::<SharedString>,
             toggle_switch(
@@ -76,7 +76,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
             ),
         ))
         .child(settings_card_standalone(
-            FluentIcon::Eye,
+            CenterDotIcon::Eye,
             move || SharedString::from(store.t().label_show_on_startup),
             None::<SharedString>,
             toggle_switch(
@@ -130,11 +130,18 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                         FluentColors::control_stroke_default()
                     }
                 })
+                .border_t_color(move || {
+                    if recording() {
+                        FluentColors::accent_default()
+                    } else {
+                        FluentColors::elevation_border_top()
+                    }
+                })
                 .border_b_color(move || {
                     if recording() {
                         FluentColors::accent_default()
                     } else {
-                        FluentColors::control_stroke_secondary()
+                        FluentColors::elevation_border_bottom()
                     }
                 })
                 .transition_colors()
@@ -143,6 +150,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
                 .hover(|s| s.bg(FluentColors::control_secondary()))
                 .active(|s| {
                     s.bg(FluentColors::control_tertiary())
+                        .border_t_color(FluentColors::control_stroke_default())
                         .border_b_color(FluentColors::control_stroke_default())
                 })
                 .focus_visible(|s| {
@@ -185,7 +193,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
         ));
 
     let shortcut_group = settings_card_standalone(
-        FluentIcon::Keyboard,
+        CenterDotIcon::Keyboard,
         move || SharedString::from(store.t().label_toggle_overlay),
         None::<SharedString>,
         shortcut_controls,
@@ -193,7 +201,7 @@ pub fn general_page(store: AppStore) -> impl IntoElement {
 
     let update_group = settings_stack()
         .child(settings_card_standalone(
-            FluentIcon::Sync,
+            CenterDotIcon::Sync,
             move || SharedString::from(store.t().label_check_at_launch),
             Some(move || SharedString::from(store.t().desc_check_at_launch)),
             toggle_switch(
@@ -273,7 +281,7 @@ pub(super) fn update_card(
         )
     });
     settings_card_standalone(
-        FluentIcon::Info,
+        CenterDotIcon::Info,
         SharedString::from(format!("CenterDot v{VERSION} ({ARCH})")),
         Some(move || {
             let s = store.t();

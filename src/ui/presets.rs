@@ -8,10 +8,12 @@ use center_dot::{
 };
 use fluent_ui::{
     ButtonVariant, FluentColors, content_dialog, content_dialog_host, fluent_button,
-    fluent_button_stretch, fluent_text_box,
-    motion::{DURATION_FASTER_MS, FAST_OUT_SLOW_IN},
-    section_header, settings_group, settings_stack, subtle_button,
-    theme::geometry::{CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, TYPE_BODY, TYPE_CAPTION},
+    fluent_button_stretch, fluent_text_box, section_header, settings_group, settings_stack,
+    subtle_button,
+    tokens::{
+        CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, DURATION_FASTER_MS, FAST_OUT_SLOW_IN, TYPE_BODY,
+        TYPE_CAPTION,
+    },
 };
 use nsh_base::button;
 use nsh_core::{

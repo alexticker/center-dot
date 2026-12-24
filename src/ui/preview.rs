@@ -9,7 +9,7 @@
 use super::store::AppStore;
 use crate::platform::overlay_service::ScreenInfo;
 use center_dot::{config::Style, mark::Bitmap};
-use fluent_ui::{FluentColors, divider, segmented_compact, theme::geometry::OVERLAY_CORNER_RADIUS};
+use fluent_ui::{FluentColors, divider, segmented_compact, tokens::OVERLAY_CORNER_RADIUS};
 use nsh_core::{
     color::{rgb, rgba},
     element::{AdaptiveColor, ImageSrc, Painter, canvas},
