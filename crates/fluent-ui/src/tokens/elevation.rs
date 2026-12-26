@@ -46,6 +46,22 @@ pub const ELEVATION_28: FluentElevation = FluentElevation {
     key_blur: 28.0,
 };
 
+/// `shadow32`: `0 0 8px ambient, 0 16px 32px key` (Fluent 2 web `shadow32`).
+pub const ELEVATION_32: FluentElevation = FluentElevation {
+    ambient_blur: 8.0,
+    key_offset_y: 16.0,
+    key_blur: 32.0,
+};
+
+/// WinUI 3 native `ThemeShadow` at `32dp` (`Z = 32` -> `offset_y = 0.25 * Z = 8px`,
+/// soft `18px` key blur + `4px` ambient halo) for `MenuFlyoutPresenter`, `FlyoutPresenter`,
+/// and `TeachingTip`.
+pub const THEME_SHADOW_32: FluentElevation = FluentElevation {
+    ambient_blur: 4.0,
+    key_offset_y: 8.0,
+    key_blur: 18.0,
+};
+
 /// `shadow64`: `0 0 8px ambient, 0 32px 64px key` (Modal `ContentDialog`).
 pub const ELEVATION_64: FluentElevation = FluentElevation {
     ambient_blur: 8.0,
@@ -65,6 +81,7 @@ mod tests {
             ELEVATION_8,
             ELEVATION_16,
             ELEVATION_28,
+            ELEVATION_32,
             ELEVATION_64,
         ];
         assert!(elevations.windows(2).all(|w| w[0].key_blur < w[1].key_blur));
@@ -73,5 +90,8 @@ mod tests {
                 .windows(2)
                 .all(|w| w[0].key_offset_y < w[1].key_offset_y)
         );
+        assert_eq!(THEME_SHADOW_32.ambient_blur, 4.0);
+        assert_eq!(THEME_SHADOW_32.key_offset_y, 8.0);
+        assert_eq!(THEME_SHADOW_32.key_blur, 18.0);
     }
 }

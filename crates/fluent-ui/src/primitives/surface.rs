@@ -6,6 +6,7 @@ use crate::tokens::{
     shape::{CONTROL_CORNER_RADIUS, STROKE_THICK, STROKE_THIN},
 };
 use nsh_core::{
+    WindowsBackdrop, WindowsViewProps,
     canvas::{CanvasGradient, FillRule},
     color::Hsla,
     element::{AdaptiveColor, CanvasPaint, Painter, color as resolve_color},
@@ -197,6 +198,45 @@ pub fn paint_text_control_inner_fill(
         .fill()
 }
 
+/// Computes concentric inner corner radii for a `TextControl` (`1px` inset clamped at `0.0` so
+/// square interior corners remain razor-sharp `0px`).
+#[inline]
+fn text_control_inner_radii(outer_radii: Corners<Points>) -> Corners<Points> {
+    Corners {
+        top_left: px((outer_radii.top_left.0 - 1.0).max(0.0)),
+        top_right: px((outer_radii.top_right.0 - 1.0).max(0.0)),
+        bottom_right: px((outer_radii.bottom_right.0 - 1.0).max(0.0)),
+        bottom_left: px((outer_radii.bottom_left.0 - 1.0).max(0.0)),
+    }
+}
+
+/// Paints `TextControl` (`TextBox` / `NumberBox` / `AutoSuggestBox`) `InnerBorderEdge` interior
+/// fill with explicit per-corner `outer_radii` (e.g. `(4, 4, 0, 0)` when `AutoSuggestBox`
+/// `KeepInteriorCornersSquare="true"` opens downward), reserving `1px` bottom at rest or `2px`
+/// bottom when focused so the accent focus bar never overlaps fill.
+pub fn paint_text_control_inner_fill_corners(
+    painter: Painter,
+    w: f32,
+    h: f32,
+    outer_radii: Corners<Points>,
+    focused: bool,
+    fill: Hsla,
+) -> Painter {
+    let bottom_h = if focused { 2.0_f32 } else { 1.0_f32 };
+    let inner_radii = text_control_inner_radii(outer_radii);
+    painter
+        .begin_path()
+        .round_rect_corners(
+            Bounds::new(
+                Point::new(px(1.0), px(1.0)),
+                Size::new(px((w - 2.0).max(0.0)), px((h - 1.0 - bottom_h).max(0.0))),
+            ),
+            inner_radii,
+        )
+        .fill_color(fill)
+        .fill()
+}
+
 /// Paints the exact WinUI 3 `TextControlElevationBorderBrush` (unfocused `2px` bottom gradient)
 /// or `TextControlElevationBorderFocusedBrush` (focused `2px` solid accent bottom bevel +
 /// `1px` `ControlStrokeColorDefault` top/sides).
@@ -222,6 +262,47 @@ pub fn paint_text_control_elevation_border(
                 Size::new(px((w - 2.0).max(0.0)), px((h - 1.0 - bottom_h).max(0.0))),
             ),
             px(inner_r),
+        );
+
+    if focused {
+        let top_col = pick_theme(FluentColors::control_stroke_default(), is_dark);
+        let bot_col = resolve_color(FluentColors::accent_default());
+        p.clip_with(FillRule::EvenOdd)
+            .fill_color(top_col)
+            .fill_rect(0.0, 0.0, w, (h - bottom_h).max(0.0))
+            .fill_color(bot_col)
+            .fill_rect(0.0, (h - bottom_h).max(0.0), w, bottom_h)
+    } else {
+        p.fill_style(text_control_elevation_gradient(h, is_dark))
+            .fill_with(FillRule::EvenOdd)
+    }
+}
+
+/// Paints the exact WinUI 3 `TextControlElevationBorderBrush` / `TextControlElevationBorderFocusedBrush`
+/// with explicit per-corner `outer_radii` (e.g. `(4, 4, 0, 0)` when `AutoSuggestBox` dropdown is
+/// open below).
+pub fn paint_text_control_elevation_border_corners(
+    painter: Painter,
+    w: f32,
+    h: f32,
+    outer_radii: Corners<Points>,
+    focused: bool,
+    is_dark: bool,
+) -> Painter {
+    let bottom_h = if focused { 2.0_f32 } else { 1.0_f32 };
+    let inner_radii = text_control_inner_radii(outer_radii);
+    let p = painter
+        .begin_path()
+        .round_rect_corners(
+            Bounds::new(Point::new(px(0.0), px(0.0)), Size::new(px(w), px(h))),
+            outer_radii,
+        )
+        .round_rect_corners(
+            Bounds::new(
+                Point::new(px(1.0), px(1.0)),
+                Size::new(px((w - 2.0).max(0.0)), px((h - 1.0 - bottom_h).max(0.0))),
+            ),
+            inner_radii,
         );
 
     if focused {
@@ -281,6 +362,66 @@ pub fn paint_corner_chrome(
 }
 
 // ── Flush Pixel-Snapped `outline(1)` & Focus Ring Style Helpers ──────────────
+
+/// Direct2D `D2D1GaussianBlur` standard deviation (`28px` DIPs) used as the non-Windows fallback
+/// for WinUI 3 In-App Acrylic (`AcrylicInAppFillColorDefaultBrush`, `30px` frosted glass blur).
+pub const ACRYLIC_IN_APP_BLUR_RADIUS: f32 = 28.0;
+
+/// Returns [`WindowsViewProps`] enabling the Windows 11 Compositor cross-HWND host-backdrop
+/// blur (`DWMWA_USE_HOSTBACKDROPBRUSH` + `Compositor::CreateHostBackdropBrush()`) for `nsh_base`
+/// popups (such as `ComboBox`'s `select().popup_windows(...)`).
+#[inline]
+pub fn acrylic_in_app_windows_props() -> WindowsViewProps {
+    WindowsViewProps::default().backdrop(WindowsBackdrop::default())
+}
+
+/// Applies the In-App Acrylic tint style (`FluentColors::acrylic_in_app_tint()`).
+///
+/// On Windows, popup overlays live in a separate transparent `NshPopup` HWND where CSS
+/// `backdrop_blur` only samples `NshPopup`'s own empty backbuffer; pair this with
+/// [`acrylic_in_app_windows_props`] (for `nsh_base` popups) or [`acrylic_in_app_element`] /
+/// [`acrylic_in_app_surface`] (for custom `View` / `Overlay` popups) so the Windows 11
+/// Compositor `HostBackdropBrush` provides real cross-HWND frosted blur beneath the tint.
+/// On non-Windows platforms, this applies CSS `backdrop_blur(28px)` directly.
+pub fn acrylic_in_app_backdrop<S: Styled>(style: S) -> S {
+    #[cfg(windows)]
+    {
+        style.bg(FluentColors::acrylic_in_app_tint())
+    }
+    #[cfg(not(windows))]
+    {
+        style
+            .backdrop_blur(px(ACRYLIC_IN_APP_BLUR_RADIUS))
+            .bg(FluentColors::acrylic_in_app_tint())
+    }
+}
+
+/// Applies live cross-HWND In-App Acrylic frosted-glass backdrop blur and calibrated translucent
+/// tint (`FluentColors::acrylic_in_app_tint()`) to an interactive popup element (`View` / `Overlay`).
+///
+/// On Windows 11+, this wires `WindowsBackdrop::default()` (`DWMWA_USE_HOSTBACKDROPBRUSH` +
+/// `Compositor::CreateHostBackdropBrush()` clipped to the element's rounded corners) under the
+/// translucent tint; on other platforms it falls back to CSS `backdrop_blur(28px)`.
+pub fn acrylic_in_app_element<E: Interactive + Styled>(element: E) -> E {
+    #[cfg(windows)]
+    {
+        element
+            .windows_backdrop(WindowsBackdrop::default())
+            .bg(FluentColors::acrylic_in_app_tint())
+    }
+    #[cfg(not(windows))]
+    {
+        acrylic_in_app_backdrop(element)
+    }
+}
+
+/// Builds a [`View`] styled with live cross-HWND In-App Acrylic frosted-glass backdrop blur,
+/// calibrated translucent tint, and flush `1px` `InnerBorderEdge` `outline(1)` (`rounded(radius - 1)`
+/// so blur and tint sit strictly inside the `1px` border with zero corner bleed or double-composite).
+/// Host inside a `p(px(1.0))` wrapper (or add `.m(px(1.0))`) to reserve the `1px` outer border slot.
+pub fn acrylic_in_app_surface(radius: f32, stroke: AdaptiveColor) -> View {
+    inner_border_edge_outline(acrylic_in_app_element(view()), radius, stroke)
+}
 
 /// Applies flush pixel-snapped `1px` `InnerBorderEdge` border styling (`rounded(radius - 1)` +
 /// `outline(1)` with `outline_offset(0)`). Pair with a `1px` outer layout inset (`p(1)` / `m(1)`)
@@ -381,5 +522,71 @@ mod tests {
             FluentColors::card_default(),
             FluentColors::card_stroke(),
         );
+        let _acrylic = acrylic_in_app_surface(8.0, FluentColors::surface_stroke_flyout());
+        let _backdrop = acrylic_in_app_backdrop(view().rounded(px(7.0)));
+        let _element = acrylic_in_app_element(view().rounded(px(7.0)));
+        assert_eq!(
+            acrylic_in_app_windows_props().backdrop,
+            Some(WindowsBackdrop::default())
+        );
+        assert!((24.0..=30.0).contains(&ACRYLIC_IN_APP_BLUR_RADIUS));
+    }
+
+    #[test]
+    fn text_control_square_bottom_corners_clamp_inner_radii_cleanly() {
+        let rounded = Corners {
+            top_left: px(CONTROL_CORNER_RADIUS),
+            top_right: px(CONTROL_CORNER_RADIUS),
+            bottom_right: px(CONTROL_CORNER_RADIUS),
+            bottom_left: px(CONTROL_CORNER_RADIUS),
+        };
+        let rounded_inner = text_control_inner_radii(rounded);
+        assert_eq!(rounded_inner.top_left.0, 3.0);
+        assert_eq!(rounded_inner.top_right.0, 3.0);
+        assert_eq!(rounded_inner.bottom_right.0, 3.0);
+        assert_eq!(rounded_inner.bottom_left.0, 3.0);
+
+        let square_bottom = Corners {
+            top_left: px(CONTROL_CORNER_RADIUS),
+            top_right: px(CONTROL_CORNER_RADIUS),
+            bottom_right: px(0.0),
+            bottom_left: px(0.0),
+        };
+        let inner = text_control_inner_radii(square_bottom);
+        assert_eq!(inner.top_left.0, 3.0);
+        assert_eq!(inner.top_right.0, 3.0);
+        assert_eq!(inner.bottom_right.0, 0.0);
+        assert_eq!(inner.bottom_left.0, 0.0);
+
+        for &focused in &[false, true] {
+            let _ = paint_text_control_inner_fill_corners(
+                Painter::new(),
+                240.0,
+                32.0,
+                square_bottom,
+                focused,
+                Hsla::default(),
+            );
+        }
+        for &is_dark in &[false, true] {
+            let _ = paint_text_control_elevation_border_corners(
+                Painter::new(),
+                240.0,
+                32.0,
+                square_bottom,
+                false,
+                is_dark,
+            );
+        }
+        let _focused_border_typecheck = || {
+            paint_text_control_elevation_border_corners(
+                Painter::new(),
+                240.0,
+                32.0,
+                square_bottom,
+                true,
+                false,
+            )
+        };
     }
 }

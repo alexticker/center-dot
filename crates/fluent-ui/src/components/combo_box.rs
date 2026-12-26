@@ -16,7 +16,10 @@
 use crate::{
     primitives::{
         segoe_glyphs::{SegoeGlyph, paint_segoe_glyph},
-        surface::{control_elevation_gradient, focus_ring, paint_inner_border_edge_chrome},
+        surface::{
+            acrylic_in_app_backdrop, acrylic_in_app_windows_props, control_elevation_gradient,
+            focus_ring, paint_inner_border_edge_chrome,
+        },
     },
     tokens::{
         CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, CONTROL_PAD_X, DURATION_FAST_MS, DURATION_FASTER_MS,
@@ -203,8 +206,9 @@ pub fn combo_box_sized(
         .value(move || SelectValue::Controlled(Some(current())))
         .accessibility_label(move || Some(a11y_label()))
         .offset(px(4.0))
+        .popup_windows(acrylic_in_app_windows_props())
         .popup_style(|s| {
-            s.bg(FluentColors::acrylic_in_app_default())
+            acrylic_in_app_backdrop(s)
                 .border(px(STROKE_THIN))
                 .border_color(FluentColors::surface_stroke_flyout())
                 .rounded(px(COMBO_POPUP_CORNER_RADIUS))

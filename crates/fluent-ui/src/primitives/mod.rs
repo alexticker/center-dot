@@ -12,8 +12,10 @@ pub use segoe_glyphs::{
     animated_chevron_up_down, paint_animated_chevron_up_down, paint_segoe_glyph,
 };
 pub use surface::{
-    accent_elevation_gradient, control_elevation_gradient, focus_ring, inner_border_edge_frame,
-    inner_border_edge_outline, paint_border_ring, paint_control_border_ring, paint_corner_chrome,
+    ACRYLIC_IN_APP_BLUR_RADIUS, accent_elevation_gradient, acrylic_in_app_backdrop,
+    acrylic_in_app_element, acrylic_in_app_surface, acrylic_in_app_windows_props,
+    control_elevation_gradient, focus_ring, inner_border_edge_frame, inner_border_edge_outline,
+    paint_border_ring, paint_control_border_ring, paint_corner_chrome,
     paint_inner_border_edge_chrome, paint_inner_border_edge_fill, paint_outer_border_edge_ring,
     paint_text_control_elevation_border, paint_text_control_inner_fill, pick_theme,
     pressed_foreground_opacity, text_control_elevation_gradient,

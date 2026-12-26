@@ -7,7 +7,7 @@
 //! `AccentPalette` Slot 4/1 with `#005FB8`/`#60CDFF` fallback), WinUI 3 desktop parity takes
 //! precedence.
 
-use super::accent::{accent_fill_default, system_attention_accent};
+use super::accent::{AccentSlot, accent_fill_default, accent_slots_or, system_attention_accent};
 use nsh_core::{
     color::{Hsla, rgb, rgba},
     element::AdaptiveColor,
@@ -64,6 +64,11 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0xFFFFFFFF), rgba(0x000000FF))
     }
 
+    /// `TextOnAccentFillColorPrimary`: `#FFFFFFFF` Light / `#000000FF` Dark.
+    pub fn text_on_accent_primary() -> AdaptiveColor {
+        Self::text_on_accent()
+    }
+
     /// `TextOnAccentFillColorSecondary`: `#FFFFFFB3` Light / `#00000080` Dark.
     pub fn text_on_accent_secondary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0xFFFFFFB3), rgba(0x00000080))
@@ -75,6 +80,43 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0xFFFFFFFF), rgba(0xFFFFFF87))
     }
 
+    // ── Accent Text Fill Colors (`Common_themeresources_any.xaml`) ───────
+    /// `AccentTextFillColorPrimary`: `SystemAccentColorDark2` (Light) /
+    /// `SystemAccentColorLight3` (Dark), used by resting `HyperlinkButton`.
+    pub fn accent_text_primary() -> AdaptiveColor {
+        accent_slots_or(
+            AccentSlot::Dark2,
+            AccentSlot::Light3,
+            AdaptiveColor::new(rgb(0x00458A), rgb(0x99EBFF)),
+        )
+    }
+
+    /// `AccentTextFillColorSecondary`: `SystemAccentColorDark3` (Light) /
+    /// `SystemAccentColorLight3` (Dark), used by hovered `HyperlinkButton`.
+    pub fn accent_text_secondary() -> AdaptiveColor {
+        accent_slots_or(
+            AccentSlot::Dark3,
+            AccentSlot::Light3,
+            AdaptiveColor::new(rgb(0x002B5C), rgb(0x99EBFF)),
+        )
+    }
+
+    /// `AccentTextFillColorTertiary`: `SystemAccentColorDark1` (Light) /
+    /// `SystemAccentColorLight2` (Dark), used by pressed `HyperlinkButton`.
+    pub fn accent_text_tertiary() -> AdaptiveColor {
+        accent_slots_or(
+            AccentSlot::Dark1,
+            AccentSlot::Light2,
+            Self::fallback_accent(),
+        )
+    }
+
+    /// `AccentTextFillColorDisabled` (`Common_themeresources_any.xaml`):
+    /// `#0000005C` Light / `#FFFFFF5D` Dark.
+    pub fn accent_text_disabled() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x0000005C), rgba(0xFFFFFF5D))
+    }
+
     // ── Layer, Card & Surface Fill Colors (WinUI 3 two-layer Mica) ───────
     /// `LayerFillColorDefault`: Win11 Settings content pane layered over Mica.
     pub fn layer_default() -> AdaptiveColor {
@@ -84,6 +126,24 @@ impl FluentColors {
     /// `LayerFillColorAlt`: alternate elevated layer over Mica (`Common_themeresources_any.xaml`).
     pub fn layer_alt() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0xFFFFFFFF), rgba(0xFFFFFF0D))
+    }
+
+    /// `LayerOnAcrylicFillColorDefault` (`Common_themeresources_any.xaml`):
+    /// `#40FFFFFF` Light / `#09FFFFFF` Dark.
+    pub fn layer_on_acrylic_default() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFF40), rgba(0xFFFFFF09))
+    }
+
+    /// `LayerOnMicaBaseAltFillColorDefault` (`Common_themeresources_any.xaml:68,278`):
+    /// `#B3FFFFFF` (`0xFFFFFFB3`) Light / `#733A3A3A` (`0x3A3A3A73`) Dark (`TabView` inactive pressed).
+    pub fn layer_on_mica_base_alt_default() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFFB3), rgba(0x3A3A3A73))
+    }
+
+    /// `LayerOnMicaBaseAltFillColorSecondary` (`Common_themeresources_any.xaml:67,277`):
+    /// `#0A000000` (`0x0000000A`) Light / `#0FFFFFFF` (`0xFFFFFF0F`) Dark (`TabView` inactive hover).
+    pub fn layer_on_mica_base_alt_secondary() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x0000000A), rgba(0xFFFFFF0F))
     }
 
     /// `SolidBackgroundFillColorBase`: primary opaque desktop canvas (`#F3F3F3` Light / `#202020` Dark).
@@ -106,10 +166,18 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0xFFFFFFFF), rgba(0x2C2C2CFF))
     }
 
-    /// `AcrylicInAppFillColorDefaultBrush` / `AcrylicBackgroundFillColorDefaultBrush` fallback
-    /// (`#FCFCFC` Light / `#2C2C2C` Dark): ToolTip, ComboBox popup, NumberBox spin popup.
+    /// `AcrylicInAppFillColorDefaultBrush` / `AcrylicBackgroundFillColorDefaultBrush` opaque
+    /// fallback (`#FCFCFC` Light / `#2C2C2C` Dark): non-blurred fallback contexts.
     pub fn acrylic_in_app_default() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0xFCFCFCFF), rgba(0x2C2C2CFF))
+    }
+
+    /// Translucent tint veil for live Direct2D In-App Acrylic frosted glass
+    /// (`AcrylicInAppFillColorDefaultBrush` over `D2D1GaussianBlur`):
+    /// `#FCFCFCD1` (~82% opaque `#FCFCFC`) Light / `#2C2C2CD1` (~82% opaque `#2C2C2C`) Dark,
+    /// calibrated to match WinUI 3 `Common_themeresources_any.xaml` LuminosityOpacity + TintOpacity.
+    pub fn acrylic_in_app_tint() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFCFCFCD1), rgba(0x2C2C2CD1))
     }
 
     /// `CardBackgroundFillColorDefault`: WinUI 3 `SettingsCard` surface.
@@ -128,9 +196,10 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0x0000000F), rgba(0x00000019))
     }
 
-    /// `SurfaceStrokeColorDefault`: dialog outer border.
+    /// `SurfaceStrokeColorDefault` (`Common_themeresources_any.xaml` lines 50 & 260):
+    /// `#66757575` Light & Dark (`ContentDialog` & `TeachingTip` outer border).
     pub fn surface_stroke() -> AdaptiveColor {
-        AdaptiveColor::new(rgba(0x0000001A), rgba(0x75757566))
+        AdaptiveColor::new(rgba(0x75757566), rgba(0x75757566))
     }
 
     /// `SurfaceStrokeColorFlyoutBrush` (`Common_themeresources_any.xaml` lines 49 & 244):
@@ -165,19 +234,31 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0xF9F9F94D), rgba(0xFFFFFF0B))
     }
 
-    /// `ControlAltFillColorSecondary` (`ToggleSwitchFillOff` in `Common_themeresources_any.xaml`).
+    /// `ControlAltFillColorTransparent` (`Common_themeresources_any.xaml`):
+    /// `#00FFFFFF` Light / `#00FFFFFF` Dark.
+    pub fn control_alt_transparent() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFF00), rgba(0xFFFFFF00))
+    }
+
+    /// `ControlAltFillColorSecondary` (`ToggleSwitchFillOff` & `CheckBox` unchecked fill).
     pub fn control_alt_secondary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000006), rgba(0x00000019))
     }
 
-    /// `ControlAltFillColorTertiary` (`ToggleSwitchFillOffPointerOver`).
+    /// `ControlAltFillColorTertiary` (`ToggleSwitchFillOffPointerOver` & `CheckBox` hover fill).
     pub fn control_alt_tertiary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x0000000F), rgba(0xFFFFFF0B))
     }
 
-    /// `ControlAltFillColorQuarternary` (`ToggleSwitchFillOffPressed`).
+    /// `ControlAltFillColorQuarternary` (`ToggleSwitchFillOffPressed` & `CheckBox` pressed fill).
     pub fn control_alt_quarternary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000018), rgba(0xFFFFFF12))
+    }
+
+    /// `ControlAltFillColorDisabled` (`Common_themeresources_any.xaml`):
+    /// `#00FFFFFF` Light / `#00FFFFFF` Dark.
+    pub fn control_alt_disabled() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFF00), rgba(0xFFFFFF00))
     }
 
     /// `ControlFillColorInputActive`: focused TextBox / NumberBox fill.
@@ -190,9 +271,21 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0x00000072), rgba(0xFFFFFF8B))
     }
 
-    /// `ControlStrongStrokeColorDefault`: ToggleSwitch Off outline & TextBox bottom edge.
+    /// `ControlStrongStrokeColorDefault`: ToggleSwitch Off outline, CheckBox/Radio border & TextBox bottom edge.
     pub fn control_strong_stroke() -> AdaptiveColor {
+        Self::control_strong_stroke_default()
+    }
+
+    /// `ControlStrongStrokeColorDefault` (`Common_themeresources_any.xaml`):
+    /// `#72000000` Light / `#8BFFFFFF` Dark.
+    pub fn control_strong_stroke_default() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000072), rgba(0xFFFFFF8B))
+    }
+
+    /// `ControlStrongStrokeColorDisabled` (`Common_themeresources_any.xaml`):
+    /// `#37000000` Light / `#28FFFFFF` Dark.
+    pub fn control_strong_stroke_disabled() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x00000037), rgba(0xFFFFFF28))
     }
 
     /// `ControlStrokeColorDefault`: `#0F000000` Light / `#12FFFFFF` Dark.
@@ -214,6 +307,12 @@ impl FluentColors {
     /// Light `#66000000`, Dark `#23000000`.
     pub fn control_stroke_on_accent_secondary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000066), rgba(0x00000023))
+    }
+
+    /// `ControlStrokeColorOnAccentTertiary` (`Common_themeresources_any.xaml:43,253`):
+    /// `#37000000` (`0x00000037`) Light & Dark (`SplitButton` checked/accent divider).
+    pub fn control_stroke_on_accent_tertiary() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0x00000037), rgba(0x00000037))
     }
 
     /// Legacy alias for `ControlStrokeColorOnAccentSecondary` bottom bevel.
@@ -253,6 +352,12 @@ impl FluentColors {
     }
 
     // ── Subtle Fill Colors (Nav items, Subtle buttons, ComboBox items) ───
+    /// `SubtleFillColorTransparent` (`Common_themeresources_any.xaml`):
+    /// `#00FFFFFF` Light / `#00FFFFFF` Dark.
+    pub fn subtle_transparent() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFF00), rgba(0xFFFFFF00))
+    }
+
     /// `SubtleFillColorSecondary` (`Common_themeresources_any.xaml` lines 26 & 218):
     /// Light `#09000000`, Dark `#0FFFFFFF`.
     pub fn subtle_secondary() -> AdaptiveColor {
@@ -262,6 +367,12 @@ impl FluentColors {
     /// `SubtleFillColorTertiary`: Light `#06000000`, Dark `#0AFFFFFF`.
     pub fn subtle_tertiary() -> AdaptiveColor {
         AdaptiveColor::new(rgba(0x00000006), rgba(0xFFFFFF0A))
+    }
+
+    /// `SubtleFillColorDisabled` (`Common_themeresources_any.xaml`):
+    /// `#00FFFFFF` Light / `#00FFFFFF` Dark.
+    pub fn subtle_disabled() -> AdaptiveColor {
+        AdaptiveColor::new(rgba(0xFFFFFF00), rgba(0xFFFFFF00))
     }
 
     // ── Accent Fill Colors (Live Windows AccentPalette + Win11 Blue Fallback) ─
@@ -349,7 +460,36 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0x00000024), rgba(0x00000045))
     }
 
-    // ── System Status Colors (InfoBar & Semantic Indicators) ─────────────
+    // ── System Status Colors (InfoBar, InfoBadge & ProgressBar) ──────────
+    /// `SystemFillColorAttentionBrush` (`InfoBadge` Attention & `InfoBar` Informational):
+    /// `SystemAccentColor` (Light) / `SystemAccentColorLight2` (Dark).
+    pub fn status_attention() -> AdaptiveColor {
+        Self::accent_attention()
+    }
+
+    /// `SystemFillColorSuccessBrush` (`InfoBadge` Success): `#0F7B0F` Light / `#6CCB5F` Dark.
+    pub fn status_success() -> AdaptiveColor {
+        Self::success()
+    }
+
+    /// `SystemFillColorCautionBrush` (`InfoBadge` Caution & `ProgressBar` Paused):
+    /// `#9D5D00` Light / `#FCE100` Dark.
+    pub fn status_caution() -> AdaptiveColor {
+        Self::caution()
+    }
+
+    /// `SystemFillColorCriticalBrush` (`InfoBadge` Critical & `ProgressBar` Error):
+    /// `#C42B1C` Light / `#FF99A4` Dark.
+    pub fn status_critical() -> AdaptiveColor {
+        Self::critical()
+    }
+
+    /// `SystemFillColorSolidNeutralBrush` (`Common_themeresources_any.xaml` &
+    /// `InfoBadge_themeresources.xaml` Informational): `#8A8A8A` Light / `#9D9D9D` Dark.
+    pub fn status_neutral() -> AdaptiveColor {
+        AdaptiveColor::new(rgb(0x8A8A8A), rgb(0x9D9D9D))
+    }
+
     pub fn success() -> AdaptiveColor {
         AdaptiveColor::new(rgb(0x0F7B0F), rgb(0x6CCB5F))
     }
@@ -394,25 +534,25 @@ impl FluentColors {
         AdaptiveColor::new(rgba(0xF6F6F680), rgba(0xFFFFFF08))
     }
 
-    // ── Elevation Shadow Alphas (Fluent 2 `DESIGN.md` / `@fluentui/tokens`) ──
-    /// `colorNeutralShadowAmbient`: `rgba(0,0,0,0.12)` Light / `rgba(0,0,0,0.24)` Dark.
+    // ── Elevation Shadow Alphas (WinUI 3 desktop `ThemeShadow` calibrated) ──
+    /// `colorNeutralShadowAmbient`: `rgba(0,0,0,0.063)` Light / `rgba(0,0,0,0.141)` Dark.
     pub fn shadow_ambient() -> AdaptiveColor {
-        AdaptiveColor::new(rgba(0x0000001F), rgba(0x0000003D))
+        AdaptiveColor::new(rgba(0x00000010), rgba(0x00000024))
     }
 
-    /// `colorNeutralShadowKey`: `rgba(0,0,0,0.14)` Light / `rgba(0,0,0,0.28)` Dark.
+    /// `colorNeutralShadowKey`: `rgba(0,0,0,0.102)` Light / `rgba(0,0,0,0.220)` Dark.
     pub fn shadow_key() -> AdaptiveColor {
-        AdaptiveColor::new(rgba(0x00000024), rgba(0x00000047))
+        AdaptiveColor::new(rgba(0x0000001A), rgba(0x00000038))
     }
 
-    /// `colorNeutralShadowAmbientLighter`: `rgba(0,0,0,0.06)` Light / `rgba(0,0,0,0.12)` Dark.
+    /// `colorNeutralShadowAmbientLighter`: `rgba(0,0,0,0.035)` Light / `rgba(0,0,0,0.078)` Dark.
     pub fn shadow_ambient_lighter() -> AdaptiveColor {
-        AdaptiveColor::new(rgba(0x0000000F), rgba(0x0000001F))
+        AdaptiveColor::new(rgba(0x00000009), rgba(0x00000014))
     }
 
-    /// `colorNeutralShadowKeyLighter`: `rgba(0,0,0,0.07)` Light / `rgba(0,0,0,0.14)` Dark.
+    /// `colorNeutralShadowKeyLighter`: `rgba(0,0,0,0.047)` Light / `rgba(0,0,0,0.102)` Dark.
     pub fn shadow_key_lighter() -> AdaptiveColor {
-        AdaptiveColor::new(rgba(0x00000012), rgba(0x00000024))
+        AdaptiveColor::new(rgba(0x0000000C), rgba(0x0000001A))
     }
 
     /// `colorNeutralShadowAmbientDarker`: `rgba(0,0,0,0.20)` Light / `rgba(0,0,0,0.40)` Dark.
@@ -534,5 +674,140 @@ mod tests {
             Hsla::from(rgba(0xFFFFFFFF))
         );
         assert_eq!(FluentColors::layer_alt().dark, Hsla::from(rgba(0xFFFFFF0D)));
+
+        assert_eq!(
+            FluentColors::layer_on_acrylic_default().light,
+            Hsla::from(rgba(0xFFFFFF40))
+        );
+        assert_eq!(
+            FluentColors::layer_on_acrylic_default().dark,
+            Hsla::from(rgba(0xFFFFFF09))
+        );
+
+        assert_eq!(
+            FluentColors::layer_on_mica_base_alt_default().light,
+            Hsla::from(rgba(0xFFFFFFB3))
+        );
+        assert_eq!(
+            FluentColors::layer_on_mica_base_alt_default().dark,
+            Hsla::from(rgba(0x3A3A3A73))
+        );
+        assert_eq!(
+            FluentColors::layer_on_mica_base_alt_secondary().light,
+            Hsla::from(rgba(0x0000000A))
+        );
+        assert_eq!(
+            FluentColors::layer_on_mica_base_alt_secondary().dark,
+            Hsla::from(rgba(0xFFFFFF0F))
+        );
+        assert_eq!(
+            FluentColors::acrylic_in_app_default().light,
+            Hsla::from(rgba(0xFCFCFCFF))
+        );
+        assert_eq!(
+            FluentColors::acrylic_in_app_default().dark,
+            Hsla::from(rgba(0x2C2C2CFF))
+        );
+        assert_eq!(
+            FluentColors::acrylic_in_app_tint().light,
+            Hsla::from(rgba(0xFCFCFCD1))
+        );
+        assert_eq!(
+            FluentColors::acrylic_in_app_tint().dark,
+            Hsla::from(rgba(0x2C2C2CD1))
+        );
+        assert!(FluentColors::acrylic_in_app_tint().light.a < 0.86);
+        assert!(FluentColors::acrylic_in_app_tint().light.a > 0.78);
+        assert!(FluentColors::acrylic_in_app_tint().dark.a < 0.86);
+        assert!(FluentColors::acrylic_in_app_tint().dark.a > 0.78);
+
+        assert_eq!(
+            FluentColors::surface_tertiary().light,
+            Hsla::from(rgba(0xF9F9F9FF))
+        );
+        assert_eq!(
+            FluentColors::surface_tertiary().dark,
+            Hsla::from(rgba(0x282828FF))
+        );
+        assert_eq!(
+            FluentColors::surface_stroke().light,
+            Hsla::from(rgba(0x75757566))
+        );
+        assert_eq!(
+            FluentColors::surface_stroke().dark,
+            Hsla::from(rgba(0x75757566))
+        );
+        assert_eq!(
+            FluentColors::control_stroke_on_accent_tertiary().light,
+            Hsla::from(rgba(0x00000037))
+        );
+        assert_eq!(
+            FluentColors::control_stroke_on_accent_tertiary().dark,
+            Hsla::from(rgba(0x00000037))
+        );
+
+        assert_eq!(
+            FluentColors::control_alt_transparent().light,
+            Hsla::from(rgba(0xFFFFFF00))
+        );
+        assert_eq!(
+            FluentColors::control_alt_disabled().dark,
+            Hsla::from(rgba(0xFFFFFF00))
+        );
+        assert_eq!(
+            FluentColors::control_strong_stroke_default(),
+            FluentColors::control_strong_stroke()
+        );
+        assert_eq!(
+            FluentColors::control_strong_stroke_disabled().light,
+            Hsla::from(rgba(0x00000037))
+        );
+        assert_eq!(
+            FluentColors::control_strong_stroke_disabled().dark,
+            Hsla::from(rgba(0xFFFFFF28))
+        );
+
+        assert_eq!(
+            FluentColors::subtle_transparent().light,
+            Hsla::from(rgba(0xFFFFFF00))
+        );
+        assert_eq!(
+            FluentColors::subtle_disabled().dark,
+            Hsla::from(rgba(0xFFFFFF00))
+        );
+
+        assert_eq!(
+            FluentColors::text_on_accent_primary(),
+            FluentColors::text_on_accent()
+        );
+        assert_eq!(
+            FluentColors::text_on_accent_secondary().light,
+            Hsla::from(rgba(0xFFFFFFB3))
+        );
+        assert_eq!(
+            FluentColors::text_on_accent_secondary().dark,
+            Hsla::from(rgba(0x00000080))
+        );
+
+        assert_eq!(
+            FluentColors::accent_text_disabled().light,
+            Hsla::from(rgba(0x0000005C))
+        );
+        assert_eq!(
+            FluentColors::accent_text_disabled().dark,
+            Hsla::from(rgba(0xFFFFFF5D))
+        );
+
+        assert_eq!(FluentColors::status_success(), FluentColors::success());
+        assert_eq!(FluentColors::status_caution(), FluentColors::caution());
+        assert_eq!(FluentColors::status_critical(), FluentColors::critical());
+        assert_eq!(
+            FluentColors::status_neutral().light,
+            Hsla::from(rgb(0x8A8A8A))
+        );
+        assert_eq!(
+            FluentColors::status_neutral().dark,
+            Hsla::from(rgb(0x9D9D9D))
+        );
     }
 }

@@ -6,9 +6,11 @@
 //! [`nsh_core::element::accent_color`] signal so live Windows personalization changes
 //! trigger immediate re-evaluation across every control.
 
+#[cfg(not(test))]
+use nsh_core::element::accent_color;
 use nsh_core::{
     color::{Hsla, rgb},
-    element::{AdaptiveColor, accent_color},
+    element::AdaptiveColor,
 };
 use std::sync::Mutex;
 
@@ -274,9 +276,20 @@ fn cached_windows_accent_palette(reactive: Option<AdaptiveColor>) -> Option<Wind
 }
 
 /// Subscribes to NSH's reactive system accent signal so live Windows theme changes re-evaluate.
+///
+/// Unit tests run outside an NSH engine thread (where `nsh_core::element::accent_color()` panics
+/// because no ambient environment is installed), so `#[cfg(test)]` returns `None` and lets
+/// `cached_windows_accent_palette` / fallback resolution run headlessly.
 #[inline]
 pub fn reactive_accent_color() -> Option<AdaptiveColor> {
-    accent_color()
+    #[cfg(not(test))]
+    {
+        accent_color()
+    }
+    #[cfg(test)]
+    {
+        None
+    }
 }
 
 /// Resolves an arbitrary Light/Dark slot pair from the live Windows `AccentPalette`,

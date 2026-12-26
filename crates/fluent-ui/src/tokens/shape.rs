@@ -77,6 +77,27 @@ pub const SETTINGS_SUB_ROW_MIN_HEIGHT: f32 = 52.0;
 /// Official `SettingsExpanderItemPadding.Left` (`16 + 2 + 20 + 20 = 58px` aligned to header title).
 pub const SETTINGS_SUB_ROW_INDENT: f32 = 58.0;
 
+/// `CheckBox` & `RadioButton` official box/circle geometry (`CheckBox_themeresources.xaml`,
+/// `RadioButton_themeresources.xaml`).
+pub const CHECKBOX_SIZE: f32 = 20.0;
+pub const RADIO_SIZE: f32 = 20.0;
+
+/// `ProgressBar` & `ProgressRing` official geometry (`ProgressBar_themeresources.xaml`,
+/// `ProgressRing_themeresources.xaml`).
+pub const PROGRESS_BAR_TRACK_HEIGHT: f32 = 1.0;
+pub const PROGRESS_BAR_FILL_HEIGHT: f32 = 3.0;
+pub const PROGRESS_RING_SIZE: f32 = 32.0;
+
+/// `InfoBadge` official geometry (`InfoBadge_themeresources.xaml`).
+pub const BADGE_DOT_SIZE: f32 = 4.0;
+pub const BADGE_SIZE: f32 = 16.0;
+
+/// `MenuFlyoutItem`, `ListViewItem`, `TabViewItem`, and `Expander` official row/header heights.
+pub const MENU_ITEM_HEIGHT: f32 = 32.0;
+pub const LIST_ITEM_HEIGHT: f32 = 40.0;
+pub const TAB_ITEM_HEIGHT: f32 = 32.0;
+pub const EXPANDER_HEADER_MIN_HEIGHT: f32 = 48.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +116,17 @@ mod tests {
         assert_eq!(SETTINGS_CARD_MIN_HEIGHT, 68.0);
         assert_eq!(SETTINGS_SUB_ROW_MIN_HEIGHT, 52.0);
         assert_eq!(NAV_ITEM_STRIDE, 40.0);
+        assert_eq!(CHECKBOX_SIZE, 20.0);
+        assert_eq!(RADIO_SIZE, 20.0);
+        assert_eq!(PROGRESS_BAR_TRACK_HEIGHT, 1.0);
+        assert_eq!(PROGRESS_BAR_FILL_HEIGHT, 3.0);
+        assert_eq!(PROGRESS_RING_SIZE, 32.0);
+        assert_eq!(BADGE_DOT_SIZE, 4.0);
+        assert_eq!(BADGE_SIZE, 16.0);
+        assert_eq!(MENU_ITEM_HEIGHT, 32.0);
+        assert_eq!(LIST_ITEM_HEIGHT, 40.0);
+        assert_eq!(TAB_ITEM_HEIGHT, 32.0);
+        assert_eq!(EXPANDER_HEADER_MIN_HEIGHT, 48.0);
     }
 
     #[test]
