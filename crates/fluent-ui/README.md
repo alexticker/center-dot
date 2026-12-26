@@ -30,7 +30,7 @@ crates/fluent-ui/
     │   └── segoe_glyphs.rs       # Cached SegoeIcons.ttf paths & 0°↔180° rotating chevron
     ├── icons/                    # Decoupled Standalone `.svg` & Path Icon System
     │   └── mod.rs                # WinUI 3 IconSource, zero-dep cached SVG parser, paint_icon, icon/icon_colored/icon_sized
-    └── components/               # Production WinUI 3 Components (37 component modules)
+    └── components/               # Production WinUI 3 Components (36 component modules)
         ├── mod.rs
         ├── auto_suggest_box.rs   # AutoSuggestBox (query icon + Acrylic suggestion flyout)
         ├── badge.rs              # InfoBadge (Dot, Value pill, Icon across 5 severities)
@@ -59,7 +59,6 @@ crates/fluent-ui/
         ├── progress.rs           # ProgressBar & ProgressRing (determinate, indeterminate, paused/error)
         ├── radio.rs              # RadioButton & RadioButtons group with roving keyboard focus
         ├── rating_control.rs     # RatingControl (interactive & read-only fractional star ratings)
-        ├── scroll_bar.rs         # FluentScrollView (auto-expanding Win11 thin overlay scrollbars)
         ├── segmented.rs          # Segmented (GPU spring sliding-pill control)
         ├── selector_bar.rs       # SelectorBar (horizontal filter bar with sliding bottom indicator)
         ├── settings.rs           # SettingsCard, SettingsExpander, SettingsGroup, SectionHeader, Divider
@@ -100,7 +99,7 @@ All visual constants live in `fluent_ui::tokens` (also re-exported flat at `flue
 
 ## Component Catalog
 
-`fluent-ui` provides **37 production WinUI 3 component modules** shared identically across **Luma** and **CenterDot** and visually audited side-by-side against native Microsoft WinUI 3 controls in Light and Dark themes.
+`fluent-ui` provides **36 production WinUI 3 component modules** shared identically across **Luma** and **CenterDot** and visually audited side-by-side against native Microsoft WinUI 3 controls in Light and Dark themes.
 
 | # | Component Family | Module | Key Exports | WinUI 3 Highlights |
 | --- | --- | --- | --- | --- |
@@ -140,7 +139,6 @@ All visual constants live in `fluent_ui::tokens` (also re-exported flat at `flue
 | 34 | **PersonPicture** | `components::person_picture` | `PresenceStatus`, `person_picture`, `person_picture_with_initials` | Circular `24–96px` avatar (`InnerBorderEdge` + `1px` `card_stroke()`), UTF-8 Latin/CJK initials + `SegoeGlyph::Contact` fallback, deterministic FNV-1a palette, `PresenceStatus` badge with `2px` cutout ring |
 | 35 | **RatingControl** | `components::rating_control` | `rating_control`, `rating_control_readonly` | `1–10` `FavoriteStar`/`FavoriteStarFill` stars (`24×24` hit targets), Direct2D fractional clip for read-only half-stars, hover preview, clearable toggle, arrow/`0–9` keys, UIA `Adjustable` |
 | 36 | **PipsPager** | `components::pips_pager` | `pips_pager` | Sliding pip viewport (`max_visible_pips` default `5`), `167ms` GPU dot scaling (`6px` active/hover, `4px` normal, `2.5px` overflow edge pips), optional `20×20` caret nav buttons, `Left`/`Right`/`Home`/`End` keys |
-| 37 | **FluentScrollView** | `components::scroll_bar` | `ScrollDirection`, `fluent_scroll_view` | `Vertical`/`Horizontal`/`Both` smooth desktop scroll container with Win11 auto-expanding overlay scrollbars (`2px` panning indicator → `6px` pill in `12px` Acrylic track + `8px` step carets, `2000ms` idle auto-hide, thumb drag) |
 
 ---
 
@@ -283,9 +281,9 @@ let panel = view()
 
 ## Accessibility & Motion
 
-- **ARIA Roles & States**: Interactive controls expose semantic NSH accessibility roles (`Button`, `Checkbox`, `Radio`, `Radiogroup`, `Switch`, `Spinbutton`, `Link`, `Progressbar`, `Menu`, `Menuitem`, `TabList`, `Tab`, `TabPanel`, `Navigation`, `Toolbar`, `Tree`, `TreeItem`, `Adjustable`, `Scrollbar`), checked/disabled states, value announcements, and localized accessibility labels.
+- **ARIA Roles & States**: Interactive controls expose semantic NSH accessibility roles (`Button`, `Checkbox`, `Radio`, `Radiogroup`, `Switch`, `Spinbutton`, `Link`, `Progressbar`, `Menu`, `Menuitem`, `TabList`, `Tab`, `TabPanel`, `Navigation`, `Toolbar`, `Tree`, `TreeItem`, `Adjustable`), checked/disabled states, value announcements, and localized accessibility labels.
 - **Keyboard Focus Visuals**: Controls share `fluent_ui::primitives::surface::focus_ring`, rendering WinUI 3's two-tone focus indicator (`2px` `FocusStrokeColorOuter` + `1px` `FocusStrokeColorInner` offset) exclusively on `:focus-visible`.
-- **Windows Reduce Motion**: Animated components (`ContentDialogHost`, `SettingsExpander`, `Expander`, `ColorPickerDialog`, `PageContainer`, `NavigationView`, `SelectorBar`, `RadioButton`, `ProgressBar`, `ProgressRing`, `MenuFlyout`, `Flyout`, `TreeView`, `CommandBar`, `PipsPager`, `FluentScrollView`) observe NSH's `reduce_motion()` signal and snap instantaneously to target states when Windows visual animations are disabled.
+- **Windows Reduce Motion**: Animated components (`ContentDialogHost`, `SettingsExpander`, `Expander`, `ColorPickerDialog`, `PageContainer`, `NavigationView`, `SelectorBar`, `RadioButton`, `ProgressBar`, `ProgressRing`, `MenuFlyout`, `Flyout`, `TreeView`, `CommandBar`, `PipsPager`) observe NSH's `reduce_motion()` signal and snap instantaneously to target states when Windows visual animations are disabled.
 
 ---
 

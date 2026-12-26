@@ -28,7 +28,6 @@ pub mod pips_pager;
 pub mod progress;
 pub mod radio;
 pub mod rating_control;
-pub mod scroll_bar;
 pub mod segmented;
 pub mod selector_bar;
 pub mod settings;
@@ -80,7 +79,6 @@ pub use progress::{
 };
 pub use radio::{RadioOption, radio_button, radio_button_disabled, radio_group};
 pub use rating_control::{rating_control, rating_control_readonly};
-pub use scroll_bar::{ScrollDirection, fluent_scroll_view};
 pub use segmented::{segmented, segmented_compact, segmented_reactive};
 pub use selector_bar::{SelectorBarItemSpec, selector_bar};
 pub use settings::{
