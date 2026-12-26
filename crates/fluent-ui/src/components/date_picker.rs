@@ -16,10 +16,13 @@
 //!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]),
 //!   `on_press_outside` & `Esc` dismiss with focus restore:
 //!   - `44px` header row with `YYYY年M月` (`BodyStrong` Medium) and `32×32` subtle prev/next
-//!     month buttons (`CaretUpSolid8` / `CaretDownSolid8`, `TextFillColorPrimary` foreground).
+//!     month buttons (`CaretUpSolid8` / `CaretDownSolid8`, `TextFillColorPrimary` foreground,
+//!     disabled at `[min_date, max_date]` / year `1..=9999` bounds).
 //!   - `1px` `DividerStrokeColorDefault` separator.
 //!   - 7-column weekday header (`日 一 二 三 四 五 六`, `12px` Regular `TextFillColorPrimary`).
-//!   - 6×7 (`42`-cell) grid of `40×40` circular day cells (`2px` column gap, `3px` row gap):
+//!   - 6×7 (`42`-cell) fixed reactive grid of `40×40` circular day cells (`2px` column gap,
+//!     `3px` row gap) with zero DOM teardown/remount on month switch and full keyboard
+//!     navigation (Arrow keys, `PageUp`/`PageDown`, `Home`/`End`, `Enter`/`Space`, `Esc`):
 //!     solid accent today circle, crisp `1px` outer accent ring on selected day, tight inner
 //!     white ring when selected equals today, out-of-month `TextFillColorTertiary`, and
 //!     out-of-bounds `TextFillColorDisabled`.
@@ -40,7 +43,8 @@ use crate::{
     },
 };
 use nsh_core::{
-    AccessibilityRole, AccessibilityState, KeyEvent, MouseEvent, PressEvent, WheelEvent,
+    AccessibilityCurrent, AccessibilityRole, AccessibilityState, KeyEvent, MouseEvent, PressEvent,
+    WheelEvent,
     animation::Easing,
     element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, dark, spawn},
     geometry::{Bounds, Point, Points, px},
@@ -67,8 +71,13 @@ const TODAY_SELECTED_INNER_RING_INSET: f32 = 1.5;
 const POPUP_ENTER_OFFSET_Y: f32 = -6.0;
 
 const WEEKDAY_LABELS: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+const DAY_LABELS: [&str; 32] = [
+    "", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
+];
 
-/// Pure-Rust proleptic Gregorian civil calendar date (`year`, `month` `1..=12`, `day` `1..=31`).
+/// Pure-Rust proleptic Gregorian civil calendar date (`year: 1..=9999`, `month: 1..=12`,
+/// `day: 1..=31`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CalendarDate {
     pub year: i32,
@@ -77,9 +86,33 @@ pub struct CalendarDate {
 }
 
 impl CalendarDate {
-    /// Constructs a valid [`CalendarDate`], clamping `month` into `1..=12` and `day` into
-    /// `1..=days_in_month(year, month)`.
+    /// Minimum supported Gregorian civil year (`0001`).
+    pub const MIN_YEAR: i32 = 1;
+    /// Maximum supported Gregorian civil year (`9999`).
+    pub const MAX_YEAR: i32 = 9999;
+    /// Earliest supported date (`0001-01-01`).
+    pub const MIN: Self = Self {
+        year: Self::MIN_YEAR,
+        month: 1,
+        day: 1,
+    };
+    /// Latest supported date (`9999-12-31`).
+    pub const MAX: Self = Self {
+        year: Self::MAX_YEAR,
+        month: 12,
+        day: 31,
+    };
+
+    /// Constructs a valid [`CalendarDate`], clamping `year` into `1..=9999`, `month` into
+    /// `1..=12`, and `day` into `1..=days_in_month(year, month)`.
     pub const fn new(year: i32, month: u8, day: u8) -> Self {
+        let y = if year < Self::MIN_YEAR {
+            Self::MIN_YEAR
+        } else if year > Self::MAX_YEAR {
+            Self::MAX_YEAR
+        } else {
+            year
+        };
         let m = if month < 1 {
             1
         } else if month > 12 {
@@ -87,7 +120,7 @@ impl CalendarDate {
         } else {
             month
         };
-        let max_d = Self::days_in_month(year, m);
+        let max_d = Self::days_in_month(y, m);
         let d = if day < 1 {
             1
         } else if day > max_d {
@@ -96,16 +129,16 @@ impl CalendarDate {
             day
         };
         Self {
-            year,
+            year: y,
             month: m,
             day: d,
         }
     }
 
-    /// Checked constructor returning `None` if `month` is outside `1..=12` or `day` is outside
-    /// `1..=days_in_month(year, month)`.
+    /// Checked constructor returning `None` if `year` is outside `1..=9999`, `month` is outside
+    /// `1..=12`, or `day` is outside `1..=days_in_month(year, month)`.
     pub const fn try_new(year: i32, month: u8, day: u8) -> Option<Self> {
-        if month < 1 || month > 12 {
+        if year < Self::MIN_YEAR || year > Self::MAX_YEAR || month < 1 || month > 12 {
             return None;
         }
         let max_d = Self::days_in_month(year, month);
@@ -148,18 +181,46 @@ impl CalendarDate {
     }
 
     /// Shifts this date by `delta_months` months (positive or negative across year boundaries),
-    /// clamping `day` to the target month's length (e.g. `2026-01-31 + 1 month -> 2026-02-28`).
+    /// clamping the target year/month into `0001-01..=9999-12` and clamping `day` to the target
+    /// month's length (e.g. `2026-01-31 + 1 month -> 2026-02-28`).
     pub const fn add_months(self, delta_months: i32) -> Self {
-        let total = (self.year as i64) * 12 + (self.month as i64 - 1) + (delta_months as i64);
+        let base = Self::new(self.year, self.month, self.day);
+        let min_total = (Self::MIN_YEAR as i64) * 12;
+        let max_total = (Self::MAX_YEAR as i64) * 12 + 11;
+        let raw_total = (base.year as i64) * 12 + (base.month as i64 - 1) + (delta_months as i64);
+        let total = if raw_total < min_total {
+            min_total
+        } else if raw_total > max_total {
+            max_total
+        } else {
+            raw_total
+        };
         let new_year = total.div_euclid(12) as i32;
         let new_month = (total.rem_euclid(12) + 1) as u8;
         let max_d = Self::days_in_month(new_year, new_month);
-        let new_day = if self.day > max_d { max_d } else { self.day };
+        let new_day = if base.day > max_d { max_d } else { base.day };
         Self {
             year: new_year,
             month: new_month,
             day: new_day,
         }
+    }
+
+    /// Shifts this date by `delta_days` days, clamping safely into
+    /// [`CalendarDate::MIN`]..=[`CalendarDate::MAX`] (`0001-01-01..=9999-12-31`).
+    pub const fn add_days(self, delta_days: i32) -> Self {
+        let base = Self::new(self.year, self.month, self.day);
+        let min_days = days_from_civil(Self::MIN_YEAR, 1, 1);
+        let max_days = days_from_civil(Self::MAX_YEAR, 12, 31);
+        let raw = days_from_civil(base.year, base.month, base.day) + (delta_days as i64);
+        let clamped = if raw < min_days {
+            min_days
+        } else if raw > max_days {
+            max_days
+        } else {
+            raw
+        };
+        civil_from_days(clamped)
     }
 
     /// Formats this date in ISO 8601 `"YYYY-MM-DD"` format.
@@ -190,13 +251,25 @@ impl CalendarDate {
 
     /// Generates the 6×7 (`42`-cell, Sunday-first) calendar grid for `(year, month)`.
     /// Each entry is `(date, is_in_month)`.
+    ///
+    /// At the extreme year boundaries (`0001-01` and `9999-12`), leading/trailing out-of-month
+    /// cells preserve exact weekday alignment using proleptic Gregorian neighbors (`0000-12` /
+    /// `10000-01`) without wrapping or duplicating in-month dates.
     pub const fn month_grid(year: i32, month: u8) -> [(Self, bool); 42] {
         let first = Self::new(year, month, 1);
         let lead = first.weekday() as usize;
-        let prev = first.add_months(-1);
-        let prev_days = Self::days_in_month(prev.year, prev.month);
+        let (prev_year, prev_month) = if first.month == 1 {
+            (first.year - 1, 12)
+        } else {
+            (first.year, first.month - 1)
+        };
+        let prev_days = Self::days_in_month(prev_year, prev_month);
         let cur_days = Self::days_in_month(first.year, first.month) as usize;
-        let next = first.add_months(1);
+        let (next_year, next_month) = if first.month == 12 {
+            (first.year + 1, 1)
+        } else {
+            (first.year, first.month + 1)
+        };
 
         let placeholder = (first, false);
         let mut cells = [placeholder; 42];
@@ -207,8 +280,8 @@ impl CalendarDate {
                 let d = prev_days - (lead - 1 - idx) as u8;
                 cells[idx] = (
                     Self {
-                        year: prev.year,
-                        month: prev.month,
+                        year: prev_year,
+                        month: prev_month,
                         day: d,
                     },
                     false,
@@ -227,8 +300,8 @@ impl CalendarDate {
                 let d = (idx - lead - cur_days + 1) as u8;
                 cells[idx] = (
                     Self {
-                        year: next.year,
-                        month: next.month,
+                        year: next_year,
+                        month: next_month,
                         day: d,
                     },
                     false,
@@ -251,6 +324,217 @@ const fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + (day as i64) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+/// Howard Hinnant's inverse civil-from-days algorithm: converts days since `1970-01-01` back to
+/// `(year, month, day)`.
+#[inline]
+const fn civil_from_days(days: i64) -> CalendarDate {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+    CalendarDate {
+        year,
+        month: m as u8,
+        day: d as u8,
+    }
+}
+
+/// Sanitizes an explicit trigger width, rejecting `NaN`, `±Inf`, and non-positive values.
+#[inline]
+fn sanitize_trigger_width(width: f32) -> Option<f32> {
+    if width.is_finite() && width > 0.0 {
+        Some(width)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `date` lies within the supported `1..=9999` Gregorian range AND the
+/// optional inclusive `[min_date, max_date]` bounds.
+#[inline]
+fn is_date_selectable(
+    date: CalendarDate,
+    min_date: Option<CalendarDate>,
+    max_date: Option<CalendarDate>,
+) -> bool {
+    date.year >= CalendarDate::MIN_YEAR
+        && date.year <= CalendarDate::MAX_YEAR
+        && date.is_within(min_date, max_date)
+}
+
+/// Clamps `date` safely into `CalendarDate::MIN..=CalendarDate::MAX` and `[min_date, max_date]`
+/// (never panicking even if a caller passes inverted `min_date > max_date`).
+#[inline]
+fn clamp_date_to_bounds(
+    date: CalendarDate,
+    min_date: Option<CalendarDate>,
+    max_date: Option<CalendarDate>,
+) -> CalendarDate {
+    let mut d = CalendarDate::new(date.year, date.month, date.day);
+    if let (Some(min), Some(max)) = (min_date, max_date)
+        && min > max
+    {
+        return d;
+    }
+    if let Some(min) = min_date {
+        let min = CalendarDate::new(min.year, min.month, min.day);
+        if d < min {
+            d = min;
+        }
+    }
+    if let Some(max) = max_date {
+        let max = CalendarDate::new(max.year, max.month, max.day);
+        if d > max {
+            d = max;
+        }
+    }
+    d
+}
+
+/// Chooses the initial anchor date when opening the popup: currently selected date (preserving
+/// its month), or `today` clamped into `[min_date, max_date]` when nothing is selected.
+#[inline]
+fn initial_calendar_date(
+    selected: Option<CalendarDate>,
+    today: CalendarDate,
+    min_date: Option<CalendarDate>,
+    max_date: Option<CalendarDate>,
+) -> CalendarDate {
+    match selected {
+        Some(d) => CalendarDate::new(d.year, d.month, d.day),
+        None => clamp_date_to_bounds(today, min_date, max_date),
+    }
+}
+
+/// Returns `true` when shifting `view_month` by `delta_months` moves to a distinct month that
+/// does not step further past `[min_date, max_date]` or `0001-01..=9999-12`.
+#[inline]
+fn can_step_month(
+    view_month: CalendarDate,
+    delta_months: i32,
+    min_date: Option<CalendarDate>,
+    max_date: Option<CalendarDate>,
+) -> bool {
+    if delta_months == 0 {
+        return false;
+    }
+    let cur = CalendarDate::new(view_month.year, view_month.month, 1);
+    let target = cur.add_months(delta_months);
+    if target.year == cur.year && target.month == cur.month {
+        return false;
+    }
+    if delta_months < 0
+        && let Some(min) = min_date
+    {
+        let min = CalendarDate::new(min.year, min.month, 1);
+        if (target.year, target.month) < (min.year, min.month) {
+            return false;
+        }
+    }
+    if delta_months > 0
+        && let Some(max) = max_date
+    {
+        let max = CalendarDate::new(max.year, max.month, 1);
+        if (target.year, target.month) > (max.year, max.month) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Zero-allocation static day label for valid days `1..=31`.
+#[inline]
+fn day_label_str(day: u8) -> SharedString {
+    DAY_LABELS
+        .get(day as usize)
+        .copied()
+        .map(SharedString::new_static)
+        .unwrap_or_else(|| SharedString::from(day.to_string()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CalendarNavKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp { shift: bool },
+    PageDown { shift: bool },
+    Home,
+    End,
+}
+
+#[inline]
+fn parse_calendar_nav_key(ev: &KeyEvent) -> Option<CalendarNavKey> {
+    if ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.cmd {
+        return None;
+    }
+    match ev.key.as_ref() {
+        "ArrowLeft" if !ev.modifiers.shift => Some(CalendarNavKey::Left),
+        "ArrowRight" if !ev.modifiers.shift => Some(CalendarNavKey::Right),
+        "ArrowUp" if !ev.modifiers.shift => Some(CalendarNavKey::Up),
+        "ArrowDown" if !ev.modifiers.shift => Some(CalendarNavKey::Down),
+        "Home" if !ev.modifiers.shift => Some(CalendarNavKey::Home),
+        "End" if !ev.modifiers.shift => Some(CalendarNavKey::End),
+        "PageUp" => Some(CalendarNavKey::PageUp {
+            shift: ev.modifiers.shift,
+        }),
+        "PageDown" => Some(CalendarNavKey::PageDown {
+            shift: ev.modifiers.shift,
+        }),
+        _ => None,
+    }
+}
+
+#[inline]
+fn apply_calendar_nav_key(
+    current: CalendarDate,
+    key: CalendarNavKey,
+    min_date: Option<CalendarDate>,
+    max_date: Option<CalendarDate>,
+) -> CalendarDate {
+    let candidate = match key {
+        CalendarNavKey::Left => current.add_days(-1),
+        CalendarNavKey::Right => current.add_days(1),
+        CalendarNavKey::Up => current.add_days(-7),
+        CalendarNavKey::Down => current.add_days(7),
+        CalendarNavKey::PageUp { shift } => current.add_months(if shift { -12 } else { -1 }),
+        CalendarNavKey::PageDown { shift } => current.add_months(if shift { 12 } else { 1 }),
+        CalendarNavKey::Home => CalendarDate::new(current.year, current.month, 1),
+        CalendarNavKey::End => CalendarDate::new(
+            current.year,
+            current.month,
+            CalendarDate::days_in_month(current.year, current.month),
+        ),
+    };
+    clamp_date_to_bounds(candidate, min_date, max_date)
+}
+
+#[inline]
+fn is_alt_down_key(ev: &KeyEvent) -> bool {
+    !ev.repeat
+        && ev.modifiers.alt
+        && !ev.modifiers.ctrl
+        && !ev.modifiers.cmd
+        && !ev.modifiers.shift
+        && (ev.key.as_ref() == "ArrowDown" || ev.code.as_ref() == "ArrowDown")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DayCellMeta {
+    date: CalendarDate,
+    in_month: bool,
+    is_today: bool,
+    is_selected: bool,
+    is_disabled: bool,
 }
 
 fn elevation_shadows(elev: FluentElevation) -> [BoxShadow; 2] {
@@ -286,20 +570,31 @@ fn is_activate_key(ev: &KeyEvent) -> bool {
 }
 
 /// Subtle `32×32` navigation button (`CaretUpSolid8` / `CaretDownSolid8`) in the `CalendarView`
-/// header row.
+/// header row, honoring disabled state at `[min_date, max_date]` and year `1..=9999` boundaries.
 fn calendar_nav_button(
     glyph: SegoeGlyph,
     a11y_label: &'static str,
+    enabled: impl Fn() -> bool + 'static,
     on_click: impl Fn() + 'static,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let hovered = signal(false);
     let pressed = signal(false);
+    let enabled: Rc<dyn Fn() -> bool> = Rc::new(enabled);
+    let enabled_icon = Rc::clone(&enabled);
+    let enabled_disabled = Rc::clone(&enabled);
+    let enabled_focus = Rc::clone(&enabled);
+    let enabled_bg = Rc::clone(&enabled);
+    let enabled_down = Rc::clone(&enabled);
+    let enabled_press = Rc::clone(&enabled);
+    let enabled_key = Rc::clone(&enabled);
     let on_click = Rc::new(on_click);
     let on_click_key = Rc::clone(&on_click);
 
     let icon = canvas(move || {
-        let color = if pressed.get() {
+        let color = if !enabled_icon() {
+            FluentColors::text_disabled()
+        } else if pressed.get() {
             FluentColors::text_secondary()
         } else {
             FluentColors::text_primary()
@@ -312,7 +607,8 @@ fn calendar_nav_button(
     view()
         .role(AccessibilityRole::Button)
         .label(a11y_label)
-        .focusable(true)
+        .disabled(move || !enabled_disabled())
+        .focusable(move || enabled_focus())
         .w(px(CALENDAR_NAV_BTN_SIZE))
         .h(px(CALENDAR_NAV_BTN_SIZE))
         .rounded(px(CONTROL_CORNER_RADIUS))
@@ -320,7 +616,9 @@ fn calendar_nav_button(
         .items_center()
         .justify_center()
         .bg(move || {
-            if pressed.get() {
+            if !enabled_bg() {
+                AdaptiveColor::TRANSPARENT
+            } else if pressed.get() {
                 FluentColors::subtle_tertiary()
             } else if hovered.get() {
                 FluentColors::subtle_secondary()
@@ -343,11 +641,19 @@ fn calendar_nav_button(
             hovered.set(false);
             pressed.set(false);
         })
-        .on_press_down(move |_: &PressEvent| pressed.set(true))
+        .on_press_down(move |_: &PressEvent| {
+            if enabled_down() {
+                pressed.set(true);
+            }
+        })
         .on_press_up(move |_: &PressEvent| pressed.set(false))
-        .on_press(move |_: &PressEvent| on_click())
+        .on_press(move |_: &PressEvent| {
+            if enabled_press() {
+                on_click();
+            }
+        })
         .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) {
+            if is_activate_key(ev) && enabled_key() {
                 on_click_key();
             }
         })
@@ -355,9 +661,11 @@ fn calendar_nav_button(
 }
 
 /// Paints the circular WinUI 3 `CalendarViewDayItem` chrome (`40×40`) in a single Direct2D pass:
-/// - Today: solid `AccentFillColorDefault` circle (`Secondary` hover, `Tertiary` press).
+/// - Today: solid `AccentFillColorDefault` circle (`Secondary` hover, `Tertiary` press,
+///   `AccentFillColorDisabled` when out-of-range).
 /// - Today + Selected: solid accent circle + crisp `1px` inner `TextOnAccentFillColorPrimary` ring.
-/// - Selected (not today): hover/press subtle fill + crisp `1px` outer `AccentFillColorDefault` ring.
+/// - Selected (not today): hover/press subtle fill + crisp `1px` outer `AccentFillColorDefault`
+///   ring (`AccentFillColorDisabled` when out-of-range).
 /// - Normal: transparent rest, `SubtleFillColorSecondary` hover, `SubtleFillColorTertiary` press.
 fn paint_day_cell_chrome(
     is_today: bool,
@@ -366,13 +674,40 @@ fn paint_day_cell_chrome(
     hovered: bool,
     pressed: bool,
 ) -> Painter {
-    if is_disabled {
-        return Painter::new();
-    }
-
     let center = CALENDAR_CELL_SIZE * 0.5;
     let outer_r = center - 0.5;
     let mut p = Painter::new();
+
+    if is_disabled {
+        if is_today {
+            let today_outer_r = center;
+            p = p
+                .begin_path()
+                .arc(px(center), px(center), px(today_outer_r), 0.0, TAU)
+                .close_path()
+                .fill_color(resolve_color(FluentColors::accent_disabled()))
+                .fill();
+            if is_selected {
+                let inner_ring_r = today_outer_r - TODAY_SELECTED_INNER_RING_INSET;
+                p = p
+                    .begin_path()
+                    .arc(px(center), px(center), px(inner_ring_r), 0.0, TAU)
+                    .close_path()
+                    .stroke_color(resolve_color(FluentColors::text_on_accent_disabled()))
+                    .line_width(px(STROKE_THIN))
+                    .stroke();
+            }
+        } else if is_selected {
+            p = p
+                .begin_path()
+                .arc(px(center), px(center), px(outer_r - 0.5), 0.0, TAU)
+                .close_path()
+                .stroke_color(resolve_color(FluentColors::accent_disabled()))
+                .line_width(px(STROKE_THIN))
+                .stroke();
+        }
+        return p;
+    }
 
     if is_today {
         let fill = if pressed {
@@ -456,6 +791,8 @@ pub fn calendar_date_picker(
     let value_fn: Rc<dyn Fn() -> Option<CalendarDate>> = Rc::new(value);
     let on_change: Rc<dyn Fn(CalendarDate)> = Rc::new(on_change);
     let placeholder_rx = placeholder.into_reactive();
+    let today = CalendarDate::new(today.year, today.month, today.day);
+    let safe_width = sanitize_trigger_width(width);
 
     let open = signal(false);
     let mounted = signal(false);
@@ -465,21 +802,22 @@ pub fn calendar_date_picker(
     let pressed = signal(false);
     let suppress_next_open = stored(false);
     let closed_by_outside = stored(false);
+    let focus_raf: Stored<Option<Spawned<()>>> = stored(None);
+    let close_task: Stored<Option<Spawned<()>>> = stored(None);
+    let suppress_reset_raf: Stored<Option<Spawned<()>>> = stored(None);
+    let cell_refs_holder: Stored<Option<[ElementRef; 42]>> = stored(None);
     let box_size = signal((
-        if width > 0.0 {
-            width
-        } else {
-            DEFAULT_TRIGGER_MIN_WIDTH
-        },
+        safe_width.unwrap_or(DEFAULT_TRIGGER_MIN_WIDTH),
         CONTROL_HEIGHT,
     ));
 
-    let initial_anchor = untracked(|| value_fn()).unwrap_or(today);
+    let initial_anchor = initial_calendar_date(untracked(|| value_fn()), today, min_date, max_date);
     let view_month = signal(CalendarDate::new(
         initial_anchor.year,
         initial_anchor.month,
         1,
     ));
+    let focused_date = signal(initial_anchor);
 
     let trigger_ref = element_ref();
     let popup_ref = element_ref();
@@ -487,27 +825,65 @@ pub fn calendar_date_picker(
     let popup_opacity = animated_value(0.0_f32);
     let popup_ty = animated_value(0.0_f32);
 
-    let bg_anim = animated_value(1.0_f32);
+    let cancel_focus_raf = move || {
+        if let Some(task) = focus_raf.try_with(Option::take).flatten() {
+            task.cancel();
+        }
+    };
+    let cancel_close_task = move || {
+        if let Some(task) = close_task.try_with(Option::take).flatten() {
+            task.cancel();
+        }
+    };
+    let cancel_suppress_reset_raf = move || {
+        if let Some(task) = suppress_reset_raf.try_with(Option::take).flatten() {
+            task.cancel();
+        }
+    };
+
+    cleanup(move || {
+        cancel_focus_raf();
+        cancel_close_task();
+        cancel_suppress_reset_raf();
+    });
+
+    let focus_active_cell = move || {
+        let target = focused_date.get_untracked();
+        if is_date_selectable(target, min_date, max_date) {
+            let ym = view_month.get_untracked();
+            let grid = CalendarDate::month_grid(ym.year, ym.month);
+            if let Some(idx) = grid.iter().position(|(d, _)| *d == target)
+                && let Some(refs) = cell_refs_holder.try_with(|opt| *opt).flatten()
+            {
+                refs[idx].focus();
+                return;
+            }
+        }
+        popup_ref.focus();
+    };
+
+    let bg_anim = animated_value(0.0_f32);
     let bg_paint = bg_anim.interpolate_colors(
         &[0.0, 1.0, 2.0],
         &[
-            FluentColors::control_tertiary(),
             FluentColors::control_default(),
             FluentColors::control_secondary(),
+            FluentColors::control_tertiary(),
         ],
     );
-    let last_bg_target = Cell::new(1.0_f32);
+    let last_bg_target = Cell::new(0.0_f32);
     effect(move || {
         let target = if pressed.get() {
-            0.0
-        } else if hovered.get() {
             2.0
-        } else {
+        } else if hovered.get() {
             1.0
+        } else {
+            0.0
         };
         if (target - last_bg_target.get()).abs() > 1e-3 {
             last_bg_target.set(target);
             if reduce_motion() {
+                bg_anim.stop();
                 bg_anim.set(target);
             } else {
                 let _ = bg_anim.timing(target, DURATION_FASTER_MS, fast_out_slow_in);
@@ -518,13 +894,16 @@ pub fn calendar_date_picker(
     // Manage popup mount/open/close animation lifecycle and focus restoration.
     effect(move || {
         if open.get() {
+            cancel_focus_raf();
+            cancel_close_task();
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             closed_by_outside.replace(false);
-            let was_open = mounted.get_untracked() && !closing.get_untracked();
+            let was_mounted = mounted.get_untracked();
+            let was_closing = closing.get_untracked();
             mounted.set(true);
             closing.set(false);
-            if !was_open {
+            if !was_mounted {
                 popup_opacity.stop();
                 popup_ty.stop();
                 if reduce_motion() {
@@ -536,45 +915,74 @@ pub fn calendar_date_picker(
                     let _ = popup_opacity.timing(1.0, DURATION_FAST_MS, fast_out_slow_in);
                     let _ = popup_ty.timing(0.0, DURATION_FAST_MS, fast_out_slow_in);
                 }
-                request_animation_frame(move |_| {
-                    if open.get_untracked() {
-                        popup_ref.focus();
+            } else if was_closing {
+                // Re-opened mid-close fade: smoothly reverse back to open without snapping.
+                popup_opacity.stop();
+                popup_ty.stop();
+                if reduce_motion() {
+                    popup_opacity.set(1.0);
+                    popup_ty.set(0.0);
+                } else {
+                    let _ = popup_opacity.timing(1.0, DURATION_FASTER_MS, fast_out_slow_in);
+                    let _ = popup_ty.timing(0.0, DURATION_FAST_MS, fast_out_slow_in);
+                }
+            }
+            if !was_mounted || was_closing {
+                let task = request_animation_frame(move |_| {
+                    if generation.get() == g && open.get_untracked() {
+                        focus_active_cell();
                     }
                 });
+                focus_raf.replace(Some(task));
             }
         } else if mounted.get_untracked() && !closing.get_untracked() {
+            cancel_focus_raf();
+            cancel_close_task();
             if !closed_by_outside.replace(false) {
                 trigger_ref.focus_back(popup_ref);
             }
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             if reduce_motion() {
+                popup_opacity.stop();
+                popup_ty.stop();
                 mounted.set(false);
                 closing.set(false);
             } else {
                 closing.set(true);
                 popup_opacity.stop();
                 let fade_end = popup_opacity.timing(0.0, DURATION_FASTER_MS, Easing::Linear);
-                spawn(async move {
+                let task = spawn(async move {
                     let _ = fade_end.await;
                     if generation.get() == g {
                         mounted.set(false);
                         closing.set(false);
                     }
                 });
+                close_task.replace(Some(task));
             }
         }
     });
 
-    let toggle_open: Rc<dyn Fn()> = {
+    let open_popup: Rc<dyn Fn()> = {
         let value_fn = Rc::clone(&value_fn);
         Rc::new(move || {
-            let next = !open.get_untracked();
-            if next {
-                let anchor = untracked(|| value_fn()).unwrap_or(today);
-                view_month.set(CalendarDate::new(anchor.year, anchor.month, 1));
+            let anchor = initial_calendar_date(untracked(|| value_fn()), today, min_date, max_date);
+            view_month.set(CalendarDate::new(anchor.year, anchor.month, 1));
+            focused_date.set(anchor);
+            trigger_ref.focus_back_origin();
+            open.set(true);
+        })
+    };
+
+    let toggle_open: Rc<dyn Fn()> = {
+        let open_popup = Rc::clone(&open_popup);
+        Rc::new(move || {
+            if open.get_untracked() {
+                open.set(false);
+            } else {
+                open_popup();
             }
-            open.set(next);
         })
     };
 
@@ -647,6 +1055,7 @@ pub fn calendar_date_picker(
 
     let toggle_press = Rc::clone(&toggle_open);
     let toggle_key = Rc::clone(&toggle_open);
+    let open_alt_down = Rc::clone(&open_popup);
     let mut trigger = view()
         .element_ref(&trigger_ref)
         .relative()
@@ -668,11 +1077,13 @@ pub fn calendar_date_picker(
         .on_mouse_leave(move |_: &MouseEvent| {
             hovered.set(false);
             pressed.set(false);
+            cancel_suppress_reset_raf();
             suppress_next_open.replace(false);
         })
         .on_press_down(move |_: &PressEvent| pressed.set(true))
         .on_press_up(move |_: &PressEvent| pressed.set(false))
         .on_press(move |_: &PressEvent| {
+            cancel_suppress_reset_raf();
             if suppress_next_open.replace(false) {
                 return;
             }
@@ -680,26 +1091,32 @@ pub fn calendar_date_picker(
         })
         .on_key_down(move |ev: &KeyEvent| {
             if is_activate_key(ev) {
+                cancel_suppress_reset_raf();
                 suppress_next_open.replace(false);
                 toggle_key();
+            } else if is_alt_down_key(ev) && !open.get_untracked() {
+                cancel_suppress_reset_raf();
+                suppress_next_open.replace(false);
+                open_alt_down();
             }
         })
         .on_layout(move |b: &Bounds<Points>| {
             let w = b.size.width.0;
             let h = b.size.height.0;
-            let (pw, ph) = box_size.get_untracked();
-            if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
-                box_size.set((w, h));
+            if w.is_finite() && h.is_finite() {
+                let (pw, ph) = box_size.get_untracked();
+                if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
+                    box_size.set((w, h));
+                }
             }
         })
         .child(trigger_chrome)
         .child(trigger_text)
         .child(calendar_glyph);
 
-    trigger = if width > 0.0 {
-        trigger.w(px(width))
-    } else {
-        trigger.min_w(px(DEFAULT_TRIGGER_MIN_WIDTH))
+    trigger = match safe_width {
+        Some(w) => trigger.w(px(w)),
+        None => trigger.min_w(px(DEFAULT_TRIGGER_MIN_WIDTH)),
     };
 
     let value_for_popup = Rc::clone(&value_fn);
@@ -712,6 +1129,37 @@ pub fn calendar_date_picker(
                 let ym = view_month.get();
                 CalendarDate::month_grid(ym.year, ym.month)
             });
+            let value_for_selected = Rc::clone(&value_for_popup);
+            let selected_date = computed(move || value_for_selected());
+
+            let cell_refs: [ElementRef; 42] = std::array::from_fn(|_| element_ref());
+            cell_refs_holder.replace(Some(cell_refs));
+            cleanup(move || {
+                cell_refs_holder.replace(None);
+            });
+
+            let step_view_month = move |delta_months: i32, refocus_if_boundary: bool| {
+                let cur_ym = view_month.get_untracked();
+                if !can_step_month(cur_ym, delta_months, min_date, max_date) {
+                    return;
+                }
+                let next_ym = cur_ym.add_months(delta_months);
+                view_month.set(next_ym);
+                let cur_focus = focused_date.get_untracked();
+                let next_day = cur_focus
+                    .day
+                    .min(CalendarDate::days_in_month(next_ym.year, next_ym.month));
+                let next_focus = clamp_date_to_bounds(
+                    CalendarDate::new(next_ym.year, next_ym.month, next_day),
+                    min_date,
+                    max_date,
+                );
+                focused_date.set(next_focus);
+                if refocus_if_boundary && !can_step_month(next_ym, delta_months, min_date, max_date)
+                {
+                    focus_active_cell();
+                }
+            };
 
             let header = view()
                 .w_full()
@@ -739,12 +1187,14 @@ pub fn calendar_date_picker(
                         .child(calendar_nav_button(
                             SegoeGlyph::CaretUpSolid8,
                             "Previous month",
-                            move || view_month.set(view_month.get_untracked().add_months(-1)),
+                            move || can_step_month(view_month.get(), -1, min_date, max_date),
+                            move || step_view_month(-1, true),
                         ))
                         .child(calendar_nav_button(
                             SegoeGlyph::CaretDownSolid8,
                             "Next month",
-                            move || view_month.set(view_month.get_untracked().add_months(1)),
+                            move || can_step_month(view_month.get(), 1, min_date, max_date),
+                            move || step_view_month(1, true),
                         )),
                 );
 
@@ -778,6 +1228,7 @@ pub fn calendar_date_picker(
                 );
             }
 
+            let on_commit_key = Rc::clone(&on_change_for_popup);
             let mut day_rows = view()
                 .w_full()
                 .px(px(CALENDAR_GRID_PAD_X))
@@ -786,10 +1237,21 @@ pub fn calendar_date_picker(
                 .gap(px(CALENDAR_ROW_GAP))
                 .on_wheel(move |ev: &WheelEvent| {
                     let (_, dy) = ev.delta.xy();
-                    if dy < 0.0 {
-                        view_month.set(view_month.get_untracked().add_months(-1));
-                    } else if dy > 0.0 {
-                        view_month.set(view_month.get_untracked().add_months(1));
+                    if dy.is_finite() {
+                        if dy < 0.0 {
+                            step_view_month(-1, false);
+                        } else if dy > 0.0 {
+                            step_view_month(1, false);
+                        }
+                    }
+                })
+                .on_key_down(move |ev: &KeyEvent| {
+                    if is_activate_key(ev) {
+                        let target = focused_date.get_untracked();
+                        if is_date_selectable(target, min_date, max_date) {
+                            on_commit_key(target);
+                            open.set(false);
+                        }
                     }
                 });
 
@@ -802,21 +1264,35 @@ pub fn calendar_date_picker(
 
                 for col in 0..7 {
                     let cell_idx = row * 7 + col;
+                    let cell_ref = cell_refs[cell_idx];
                     let cell_hovered = signal(false);
                     let cell_pressed = signal(false);
-                    let val_chrome = Rc::clone(&value_for_popup);
-                    let val_text = Rc::clone(&value_for_popup);
                     let on_pick = Rc::clone(&on_change_for_popup);
 
+                    // Per-cell memo: changing selection repaints ONLY the 2 affected cells,
+                    // and switching months updates all 42 fixed cells in place with zero
+                    // DOM teardown/remount.
+                    let cell_meta = computed(move || {
+                        let (date, in_month) = grid.get()[cell_idx];
+                        DayCellMeta {
+                            date,
+                            in_month,
+                            is_today: date == today,
+                            is_selected: selected_date.get() == Some(date),
+                            is_disabled: !is_date_selectable(date, min_date, max_date),
+                        }
+                    });
+                    let cell_is_tab_stop = computed(move || {
+                        let meta = cell_meta.get();
+                        !meta.is_disabled && meta.date == focused_date.get()
+                    });
+
                     let cell_bg = canvas(move || {
-                        let (cell_date, _) = grid.get()[cell_idx];
-                        let is_today = cell_date == today;
-                        let is_selected = val_chrome() == Some(cell_date);
-                        let is_disabled = !cell_date.is_within(min_date, max_date);
+                        let meta = cell_meta.get();
                         paint_day_cell_chrome(
-                            is_today,
-                            is_selected,
-                            is_disabled,
+                            meta.is_today,
+                            meta.is_selected,
+                            meta.is_disabled,
                             cell_hovered.get(),
                             cell_pressed.get(),
                         )
@@ -825,38 +1301,66 @@ pub fn calendar_date_picker(
                     .inset(px(0.0))
                     .pointer_events(PointerEvents::None);
 
-                    let day_label = text(move || {
-                        let (cell_date, _) = grid.get()[cell_idx];
-                        SharedString::from(cell_date.day.to_string())
-                    })
-                    .text_size(px(TYPE_BODY))
-                    .line_height(px(LINE_HEIGHT_BODY))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(move || {
-                        let (cell_date, in_month) = grid.get()[cell_idx];
-                        if !cell_date.is_within(min_date, max_date) {
-                            return FluentColors::text_disabled();
-                        }
-                        if cell_date == today {
-                            return FluentColors::text_on_accent_primary();
-                        }
-                        if val_text() == Some(cell_date) {
-                            return FluentColors::accent_text_primary();
-                        }
-                        if !in_month {
-                            return FluentColors::text_tertiary();
-                        }
-                        if cell_pressed.get() {
-                            FluentColors::text_secondary()
-                        } else {
-                            FluentColors::text_primary()
-                        }
-                    })
-                    .pointer_events(PointerEvents::None);
+                    let day_label = text(move || day_label_str(cell_meta.get().date.day))
+                        .text_size(px(TYPE_BODY))
+                        .line_height(px(LINE_HEIGHT_BODY))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(move || {
+                            let meta = cell_meta.get();
+                            if meta.is_disabled {
+                                if meta.is_today {
+                                    return FluentColors::text_on_accent_disabled();
+                                }
+                                if meta.is_selected {
+                                    return FluentColors::accent_text_disabled();
+                                }
+                                return FluentColors::text_disabled();
+                            }
+                            if meta.is_today {
+                                return if cell_pressed.get() {
+                                    FluentColors::text_on_accent_secondary()
+                                } else {
+                                    FluentColors::text_on_accent_primary()
+                                };
+                            }
+                            if meta.is_selected {
+                                return if cell_pressed.get() {
+                                    FluentColors::accent_text_tertiary()
+                                } else {
+                                    FluentColors::accent_text_primary()
+                                };
+                            }
+                            if !meta.in_month {
+                                return if cell_hovered.get() && !cell_pressed.get() {
+                                    FluentColors::text_primary()
+                                } else {
+                                    FluentColors::text_tertiary()
+                                };
+                            }
+                            if cell_pressed.get() {
+                                FluentColors::text_secondary()
+                            } else {
+                                FluentColors::text_primary()
+                            }
+                        })
+                        .pointer_events(PointerEvents::None);
 
                     let cell_btn = view()
+                        .element_ref(&cell_ref)
                         .relative()
                         .role(AccessibilityRole::Button)
+                        .label(move || SharedString::from(cell_meta.get().date.format_display()))
+                        .disabled(move || cell_meta.get().is_disabled)
+                        .accessibility_state(move || {
+                            let meta = cell_meta.get();
+                            AccessibilityState {
+                                selected: meta.is_selected,
+                                current: meta.is_today.then_some(AccessibilityCurrent::Date),
+                                ..Default::default()
+                            }
+                        })
+                        .focusable(move || cell_is_tab_stop.get())
+                        .focus_visible(focus_ring)
                         .w(px(CALENDAR_CELL_SIZE))
                         .h(px(CALENDAR_CELL_SIZE))
                         .rounded(px(RADIUS_CIRCULAR))
@@ -868,16 +1372,16 @@ pub fn calendar_date_picker(
                             cell_pressed.set(false);
                         })
                         .on_press_down(move |_: &PressEvent| {
-                            let (cell_date, _) = grid.get_untracked()[cell_idx];
-                            if cell_date.is_within(min_date, max_date) {
+                            if !cell_meta.get_untracked().is_disabled {
                                 cell_pressed.set(true);
                             }
                         })
                         .on_press_up(move |_: &PressEvent| cell_pressed.set(false))
                         .on_press(move |_: &PressEvent| {
-                            let (cell_date, _) = grid.get_untracked()[cell_idx];
-                            if cell_date.is_within(min_date, max_date) {
-                                on_pick(cell_date);
+                            let meta = cell_meta.get_untracked();
+                            if !meta.is_disabled {
+                                focused_date.set(meta.date);
+                                on_pick(meta.date);
                                 open.set(false);
                             }
                         })
@@ -890,12 +1394,36 @@ pub fn calendar_date_picker(
                 day_rows = day_rows.child(row_view);
             }
 
+            // `shadow_bounds_reserve` locks the popup's full `THEME_SHADOW_32` extent into
+            // `drawn_area` from Frame 0 so `NshPopup` allocates its final HWND rectangle once
+            // on open and never calls `SetWindowPos` mid-animation.
+            let shadow_reserve_outset =
+                (THEME_SHADOW_32.key_offset_y.abs() + 1.5 * THEME_SHADOW_32.key_blur).ceil() + 2.0;
+            let shadow_bounds_reserve = view()
+                .absolute()
+                .inset(px(-shadow_reserve_outset))
+                .pointer_events(PointerEvents::None);
+
             let surface = view()
                 .element_ref(&popup_ref)
+                .relative()
                 .focusable(true)
                 .p(px(STROKE_THIN))
                 .rounded(px(OVERLAY_CORNER_RADIUS))
                 .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
+                .on_key_down(move |ev: &KeyEvent| {
+                    if let Some(nav_key) = parse_calendar_nav_key(ev) {
+                        let current = focused_date.get_untracked();
+                        let next = apply_calendar_nav_key(current, nav_key, min_date, max_date);
+                        focused_date.set(next);
+                        let cur_ym = view_month.get_untracked();
+                        if cur_ym.year != next.year || cur_ym.month != next.month {
+                            view_month.set(CalendarDate::new(next.year, next.month, 1));
+                        }
+                        focus_active_cell();
+                    }
+                })
+                .child(shadow_bounds_reserve)
                 .child(
                     acrylic_in_app_surface(
                         OVERLAY_CORNER_RADIUS,
@@ -920,21 +1448,29 @@ pub fn calendar_date_picker(
                 .closing(move || closing.get())
                 .bind_opacity(&popup_opacity)
                 .bind_translate_y(&popup_ty)
-                .style_with(move |s| {
+                .pointer_events(move || {
                     if closing.get() {
-                        s.pointer_events(PointerEvents::None)
+                        PointerEvents::None
                     } else {
-                        s.pointer_events(PointerEvents::Auto)
+                        PointerEvents::Auto
                     }
                 })
                 .on_press_outside(move |_: &Point<Points>| {
                     if hovered.get_untracked() {
                         suppress_next_open.replace(true);
+                        cancel_suppress_reset_raf();
+                        let task = request_animation_frame(move |_| {
+                            if !pressed.get_untracked() {
+                                suppress_next_open.replace(false);
+                            }
+                        });
+                        suppress_reset_raf.replace(Some(task));
                     }
                     closed_by_outside.replace(true);
                     open.set(false);
                 })
                 .on_cancel(move || {
+                    cancel_suppress_reset_raf();
                     suppress_next_open.replace(false);
                     open.set(false);
                 })
@@ -1091,5 +1627,191 @@ mod tests {
         );
         assert_eq!(CALENDAR_POPUP_OFFSET_Y, 6.0);
         assert_eq!(TODAY_SELECTED_INNER_RING_INSET, 1.5);
+        let shadow_reserve_outset =
+            (THEME_SHADOW_32.key_offset_y.abs() + 1.5 * THEME_SHADOW_32.key_blur).ceil() + 2.0;
+        assert!(shadow_reserve_outset >= 37.0);
+    }
+
+    #[test]
+    fn year_bounds_and_day_arithmetic_stay_safe() {
+        assert_eq!(CalendarDate::new(0, 1, 1), CalendarDate::MIN);
+        assert_eq!(CalendarDate::new(-500, 6, 15), CalendarDate::new(1, 6, 15));
+        assert_eq!(CalendarDate::new(10_000, 12, 31), CalendarDate::MAX);
+        assert_eq!(CalendarDate::new(i32::MAX, 12, 31), CalendarDate::MAX);
+        assert_eq!(CalendarDate::new(i32::MIN, 1, 1), CalendarDate::MIN);
+        assert!(CalendarDate::try_new(0, 12, 31).is_none());
+        assert!(CalendarDate::try_new(10_000, 1, 1).is_none());
+        assert_eq!(CalendarDate::try_new(1, 1, 1), Some(CalendarDate::MIN));
+        assert_eq!(CalendarDate::try_new(9999, 12, 31), Some(CalendarDate::MAX));
+
+        // `add_months` clamps safely near year 1 and year 9999 and extreme deltas.
+        assert_eq!(
+            CalendarDate::new(1, 1, 15).add_months(-1),
+            CalendarDate::new(1, 1, 15)
+        );
+        assert_eq!(
+            CalendarDate::new(1, 1, 15).add_months(i32::MIN),
+            CalendarDate::new(1, 1, 15)
+        );
+        assert_eq!(
+            CalendarDate::new(9999, 12, 15).add_months(1),
+            CalendarDate::new(9999, 12, 15)
+        );
+        assert_eq!(
+            CalendarDate::new(9999, 12, 15).add_months(i32::MAX),
+            CalendarDate::new(9999, 12, 15)
+        );
+
+        // `add_days` round-trips across leap days, year boundaries, and clamps at MIN/MAX.
+        assert_eq!(
+            CalendarDate::new(2024, 2, 28).add_days(1),
+            CalendarDate::new(2024, 2, 29)
+        );
+        assert_eq!(
+            CalendarDate::new(2024, 2, 29).add_days(1),
+            CalendarDate::new(2024, 3, 1)
+        );
+        assert_eq!(
+            CalendarDate::new(2026, 12, 31).add_days(1),
+            CalendarDate::new(2027, 1, 1)
+        );
+        assert_eq!(
+            CalendarDate::new(2026, 1, 1).add_days(-1),
+            CalendarDate::new(2025, 12, 31)
+        );
+        assert_eq!(CalendarDate::MIN.add_days(-1), CalendarDate::MIN);
+        assert_eq!(CalendarDate::MIN.add_days(i32::MIN), CalendarDate::MIN);
+        assert_eq!(CalendarDate::MAX.add_days(1), CalendarDate::MAX);
+        assert_eq!(CalendarDate::MAX.add_days(i32::MAX), CalendarDate::MAX);
+
+        // Extreme month grids preserve weekday alignment and mark out-of-range neighbors disabled.
+        let min_grid = CalendarDate::month_grid(1, 1);
+        for (i, (date, _)) in min_grid.iter().enumerate() {
+            assert_eq!(date.weekday() as usize, i % 7);
+        }
+        assert!(!min_grid[0].1);
+        assert!(!is_date_selectable(min_grid[0].0, None, None));
+        assert_eq!(min_grid[1], (CalendarDate::MIN, true));
+        assert!(is_date_selectable(min_grid[1].0, None, None));
+
+        let max_grid = CalendarDate::month_grid(9999, 12);
+        for (i, (date, _)) in max_grid.iter().enumerate() {
+            assert_eq!(date.weekday() as usize, i % 7);
+        }
+        assert!(!max_grid[41].1);
+        assert!(!is_date_selectable(max_grid[41].0, None, None));
+    }
+
+    #[test]
+    fn trigger_width_sanitization_rejects_non_finite_and_non_positive() {
+        assert_eq!(sanitize_trigger_width(f32::NAN), None);
+        assert_eq!(sanitize_trigger_width(f32::INFINITY), None);
+        assert_eq!(sanitize_trigger_width(f32::NEG_INFINITY), None);
+        assert_eq!(sanitize_trigger_width(0.0), None);
+        assert_eq!(sanitize_trigger_width(-160.0), None);
+        assert_eq!(sanitize_trigger_width(220.0), Some(220.0));
+    }
+
+    #[test]
+    fn bounds_clamping_month_stepping_and_initial_anchor_work() {
+        let min = Some(CalendarDate::new(2026, 12, 10));
+        let max = Some(CalendarDate::new(2027, 1, 20));
+        let today = CalendarDate::new(2026, 11, 5);
+
+        // Unselected picker clamps `today` into `[min, max]` so popup opens on a valid month.
+        assert_eq!(
+            initial_calendar_date(None, today, min, max),
+            CalendarDate::new(2026, 12, 10)
+        );
+        // Selected date initializes view month to that selected date.
+        assert_eq!(
+            initial_calendar_date(Some(CalendarDate::new(2027, 1, 15)), today, min, max),
+            CalendarDate::new(2027, 1, 15)
+        );
+
+        // Inverted bounds (`min > max`) never panic.
+        assert_eq!(
+            clamp_date_to_bounds(today, max, min),
+            CalendarDate::new(2026, 11, 5)
+        );
+        assert!(!is_date_selectable(today, max, min));
+
+        // Month navigation disables stepping past `[min, max]` or year `1..=9999`.
+        assert!(!can_step_month(
+            CalendarDate::new(2026, 12, 1),
+            -1,
+            min,
+            max
+        ));
+        assert!(can_step_month(CalendarDate::new(2026, 12, 1), 1, min, max));
+        assert!(can_step_month(CalendarDate::new(2027, 1, 1), -1, min, max));
+        assert!(!can_step_month(CalendarDate::new(2027, 1, 1), 1, min, max));
+        assert!(!can_step_month(CalendarDate::MIN, -1, None, None));
+        assert!(!can_step_month(CalendarDate::MAX, 1, None, None));
+    }
+
+    #[test]
+    fn keyboard_navigation_handles_arrows_paging_home_end_and_bounds() {
+        let mut ev = KeyEvent::default();
+        ev.key = SharedString::new_static("ArrowLeft");
+        assert_eq!(parse_calendar_nav_key(&ev), Some(CalendarNavKey::Left));
+        ev.modifiers.ctrl = true;
+        assert_eq!(parse_calendar_nav_key(&ev), None);
+
+        let mut pg = KeyEvent::default();
+        pg.key = SharedString::new_static("PageUp");
+        assert_eq!(
+            parse_calendar_nav_key(&pg),
+            Some(CalendarNavKey::PageUp { shift: false })
+        );
+        pg.modifiers.shift = true;
+        assert_eq!(
+            parse_calendar_nav_key(&pg),
+            Some(CalendarNavKey::PageUp { shift: true })
+        );
+
+        let mut alt_down = KeyEvent::default();
+        alt_down.key = SharedString::new_static("ArrowDown");
+        alt_down.modifiers.alt = true;
+        assert!(is_alt_down_key(&alt_down));
+        alt_down.modifiers.alt = false;
+        assert!(!is_alt_down_key(&alt_down));
+
+        let min = Some(CalendarDate::new(2026, 12, 10));
+        let max = Some(CalendarDate::new(2027, 1, 20));
+        let cur = CalendarDate::new(2026, 12, 12);
+
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::Left, min, max),
+            CalendarDate::new(2026, 12, 11)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::Up, min, max),
+            CalendarDate::new(2026, 12, 10)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::Down, min, max),
+            CalendarDate::new(2026, 12, 19)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::PageDown { shift: false }, min, max),
+            CalendarDate::new(2027, 1, 12)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::PageDown { shift: true }, min, max),
+            CalendarDate::new(2027, 1, 20)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::Home, min, max),
+            CalendarDate::new(2026, 12, 10)
+        );
+        assert_eq!(
+            apply_calendar_nav_key(cur, CalendarNavKey::End, min, max),
+            CalendarDate::new(2026, 12, 31)
+        );
+
+        for day in 1..=31 {
+            assert_eq!(day_label_str(day).as_ref(), day.to_string());
+        }
     }
 }

@@ -40,13 +40,19 @@ use crate::{
     },
 };
 use nsh_core::{
-    AccessibilityRole, AccessibilityState, KeyEvent, MouseEvent, PressEvent, WheelEvent,
+    AccessibilityRole, AccessibilityState, KeyCapture, KeyEvent, MouseEvent, PressEvent,
+    WheelDelta, WheelEvent,
     animation::Easing,
     element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, dark, spawn},
     geometry::{Bounds, Point, Points, px},
+    keymap::Keystroke,
     prelude::*,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 const TIME_PICKER_MIN_WIDTH: f32 = 242.0;
 const VISIBLE_ROWS: usize = 7;
@@ -55,12 +61,21 @@ const ROW_HEIGHT: f32 = 40.0;
 const FLYOUT_BODY_HEIGHT: f32 = ROW_HEIGHT * VISIBLE_ROWS as f32; // 280px
 const HIGHLIGHT_BAND_HEIGHT: f32 = ROW_HEIGHT; // 40px
 const HIGHLIGHT_BAND_TOP: f32 = ROW_HEIGHT * CENTER_ROW_SLOT as f32; // 120px
-const STEP_BTN_HEIGHT: f32 = 28.0;
+/// Official WinUI 3 `LoopingSelectorUpDownButtonHeight = 34` (`DateTimePickerFlyout_themeresources.xaml`),
+/// tall enough to completely occlude row 0 / row 6 text while leaving rows 1 / 5 unobstructed.
+const STEP_BTN_HEIGHT: f32 = 34.0;
+const STEP_BTN_PRESSED_SCALE: f32 = 0.875;
 const STEP_CARET_SIZE: f32 = 8.0;
 const ACTION_BAR_HEIGHT: f32 = 40.0;
 const ACCEPT_GLYPH_SIZE: f32 = 16.0;
 const CANCEL_GLYPH_SIZE: f32 = 16.0;
 const POPUP_ENTER_OFFSET_Y: f32 = -6.0;
+/// Precision wheel / touchpad vertical distance in DIPs per discrete row step (`1:1` with `ROW_HEIGHT`).
+const WHEEL_POINT_STEP_THRESHOLD: f32 = ROW_HEIGHT;
+/// Idle timeout after which residual fractional touchpad scroll delta is discarded.
+const WHEEL_IDLE_RESET: Duration = Duration::from_millis(200);
+/// Maximum discrete column steps emitted by a single wheel event to guard against spike deltas.
+const MAX_WHEEL_STEPS_PER_EVENT: i32 = 3;
 
 const PERIOD_AM_LABEL: &str = "上午";
 const PERIOD_PM_LABEL: &str = "下午";
@@ -156,25 +171,27 @@ impl ClockTime {
         stops
     }
 
-    /// Rounds `minute` (clamped to `0..=59`) to the nearest valid stop for `minute_increment`.
-    pub fn snap_minute(minute: u8, increment: u8) -> u8 {
-        let clamped = minute.min(59);
-        let stops = Self::minute_stops(increment);
-        let mut best = stops[0];
-        let mut best_dist = clamped.abs_diff(best);
-        for &stop in &stops[1..] {
-            let dist = clamped.abs_diff(stop);
-            if dist < best_dist {
-                best = stop;
-                best_dist = dist;
-            }
+    /// Rounds `minute` (clamped to `0..=59`) to the nearest valid stop for `minute_increment`
+    /// in O(1) time with zero heap allocations.
+    #[inline]
+    pub const fn snap_minute(minute: u8, increment: u8) -> u8 {
+        let clamped = if minute > 59 { 59 } else { minute };
+        let inc = Self::normalize_increment(increment);
+        let max_k = 59 / inc;
+        let lo_k = clamped / inc;
+        let hi_k = if lo_k < max_k { lo_k + 1 } else { max_k };
+        let lo = lo_k * inc;
+        let hi = hi_k * inc;
+        if clamped.abs_diff(hi) < clamped.abs_diff(lo) {
+            hi
+        } else {
+            lo
         }
-        best
     }
 
     /// Returns a copy of `self` with `minute` snapped to the nearest `minute_increment` stop.
     #[inline]
-    pub fn snapped(self, increment: u8) -> Self {
+    pub const fn snapped(self, increment: u8) -> Self {
         Self {
             hour: self.hour,
             minute: Self::snap_minute(self.minute, increment),
@@ -187,7 +204,7 @@ impl ClockTime {
     pub const fn step_hour(self, format: ClockFormat, delta: i32) -> Self {
         match format {
             ClockFormat::Hour24 => {
-                let next_h = (self.hour as i32 + delta).rem_euclid(24) as u8;
+                let next_h = (self.hour as i64 + delta as i64).rem_euclid(24) as u8;
                 Self {
                     hour: next_h,
                     minute: self.minute,
@@ -196,21 +213,23 @@ impl ClockTime {
             ClockFormat::Hour12 => {
                 let (h12, is_pm) = self.hour_12();
                 // Map 1..=12 -> 0..=11, step modulo 12, map back to 1..=12.
-                let idx = ((h12 as i32 - 1) + delta).rem_euclid(12) as u8;
+                let idx = ((h12 as i64 - 1) + delta as i64).rem_euclid(12) as u8;
                 Self::from_12h(idx + 1, is_pm, self.minute)
             }
         }
     }
 
-    /// Steps the minute field by `delta` valid stops for `minute_increment` (wrapping around).
-    pub fn step_minute(self, increment: u8, delta: i32) -> Self {
-        let stops = Self::minute_stops(increment);
-        let snapped = Self::snap_minute(self.minute, increment);
-        let pos = stops.iter().position(|&m| m == snapped).unwrap_or(0) as i32;
-        let next_pos = (pos + delta).rem_euclid(stops.len() as i32) as usize;
+    /// Steps the minute field by `delta` valid stops for `minute_increment` (wrapping around)
+    /// in O(1) time with zero heap allocations.
+    pub const fn step_minute(self, increment: u8, delta: i32) -> Self {
+        let inc = Self::normalize_increment(increment);
+        let count = ((59 / inc) + 1) as i64;
+        let snapped = Self::snap_minute(self.minute, inc);
+        let pos = (snapped / inc) as i64;
+        let next_pos = (pos + delta as i64).rem_euclid(count) as u8;
         Self {
             hour: self.hour,
-            minute: stops[next_pos],
+            minute: next_pos * inc,
         }
     }
 
@@ -252,13 +271,72 @@ fn elevation_shadows(elev: FluentElevation) -> [BoxShadow; 2] {
     ]
 }
 
-#[inline]
-fn is_activate_key(ev: &KeyEvent) -> bool {
-    !ev.repeat
-        && !ev.modifiers.ctrl
-        && !ev.modifiers.alt
-        && !ev.modifiers.cmd
-        && (ev.key.as_ref() == "Enter" || ev.key.as_ref() == " " || ev.code.as_ref() == "Space")
+fn column_key_capture() -> KeyCapture {
+    KeyCapture::keys(
+        ["up", "down", "left", "right", "home", "end", "enter"]
+            .into_iter()
+            .filter_map(|k| Keystroke::parse_with(k, false).ok()),
+    )
+}
+
+fn surface_key_capture() -> KeyCapture {
+    KeyCapture::keys(
+        ["up", "down", "left", "right"]
+            .into_iter()
+            .filter_map(|k| Keystroke::parse_with(k, false).ok()),
+    )
+}
+
+/// Zero-allocation wheel step accumulator for discrete notched mice (`WheelDelta::Lines`) and
+/// precision touchpads / high-resolution wheels (`WheelDelta::Points`).
+struct WheelStepAccumulator {
+    acc_points: Cell<f32>,
+    last_event: Cell<Option<Instant>>,
+}
+
+impl WheelStepAccumulator {
+    const fn new() -> Self {
+        Self {
+            acc_points: Cell::new(0.0),
+            last_event: Cell::new(None),
+        }
+    }
+
+    fn push(&self, delta: WheelDelta, now: Instant) -> i32 {
+        match delta {
+            WheelDelta::Lines(l) => {
+                if !l.y.is_finite() || l.y == 0.0 || l.x.abs() > l.y.abs() {
+                    return 0;
+                }
+                self.acc_points.set(0.0);
+                self.last_event.set(Some(now));
+                if l.y < 0.0 { -1 } else { 1 }
+            }
+            WheelDelta::Points(p) => {
+                let dx = p.x.0;
+                let dy = p.y.0;
+                if !dy.is_finite() || dy == 0.0 || dx.abs() > dy.abs() {
+                    return 0;
+                }
+                let mut acc = self.acc_points.get();
+                let expired = self
+                    .last_event
+                    .get()
+                    .is_some_and(|prev| now.saturating_duration_since(prev) > WHEEL_IDLE_RESET);
+                if expired || (acc != 0.0 && acc.signum() != dy.signum()) {
+                    acc = 0.0;
+                }
+                self.last_event.set(Some(now));
+                acc += dy;
+                let raw_steps = (acc / WHEEL_POINT_STEP_THRESHOLD).trunc() as i32;
+                if raw_steps != 0 {
+                    acc -= (raw_steps as f32) * WHEEL_POINT_STEP_THRESHOLD;
+                }
+                self.acc_points.set(acc);
+                raw_steps.clamp(-MAX_WHEEL_STEPS_PER_EVENT, MAX_WHEEL_STEPS_PER_EVENT)
+            }
+        }
+    }
 }
 
 /// Formats an hour for WinUI 3 trigger/flyout display without a leading zero (`"9"`, `"2"`).
@@ -296,35 +374,53 @@ fn visible_column_slots(
     out
 }
 
-/// Renders a single looping/steppable picker column (`h(280px)`) with 7 stacked `40px` rows,
-/// hover-only top/bottom `CaretUpSolid8`/`CaretDownSolid8` step button overlays, click-to-center
-/// row selection, and mouse-wheel stepping.
+/// Renders a single looping/steppable picker column (`h(280px)`) with 7 fixed `40px` slot rows
+/// reading memoized reactive text (zero DOM allocation on step/wheel), hover-only `34px`
+/// top/bottom `CaretUpSolid8`/`CaretDownSolid8` step button overlays, click-to-center row
+/// selection, precision-aware mouse-wheel stepping, and keyboard (`Up`/`Down`/`Left`/`Right`/
+/// `Home`/`End`/`Enter`) support.
+#[allow(clippy::too_many_arguments)]
 fn picker_column(
+    col_ref: ElementRef,
     items: Rc<Vec<SharedString>>,
     looping: bool,
     current_index: impl Fn() -> usize + 'static,
     on_select_index: impl Fn(usize) + 'static,
+    on_focus_col: impl Fn() + 'static,
+    on_move_col: impl Fn(i32) + 'static,
+    on_commit: impl Fn() + 'static,
+    col_label: &'static str,
     up_label: &'static str,
     down_label: &'static str,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let len = items.len();
-    let current_index: Rc<dyn Fn() -> usize> = Rc::new(current_index);
+    let always_populated = looping && len > 1;
+    let cur_idx = computed(move || {
+        if len == 0 {
+            0
+        } else {
+            current_index().min(len - 1)
+        }
+    });
+    let slots = computed(move || visible_column_slots(len, cur_idx.get(), looping));
     let on_select_index: Rc<dyn Fn(usize)> = Rc::new(on_select_index);
+    let on_focus_col: Rc<dyn Fn()> = Rc::new(on_focus_col);
+    let on_move_col: Rc<dyn Fn(i32)> = Rc::new(on_move_col);
+    let on_commit: Rc<dyn Fn()> = Rc::new(on_commit);
     let col_hovered = signal(false);
 
     let step: Rc<dyn Fn(i32)> = {
-        let current_index = Rc::clone(&current_index);
         let on_select_index = Rc::clone(&on_select_index);
         Rc::new(move |delta: i32| {
-            if len == 0 {
+            if len == 0 || delta == 0 {
                 return;
             }
-            let cur = current_index().min(len - 1) as i32;
+            let cur = cur_idx.get_untracked().min(len - 1) as i64;
             let next = if looping {
-                (cur + delta).rem_euclid(len as i32) as usize
+                (cur + delta as i64).rem_euclid(len as i64) as usize
             } else {
-                (cur + delta).clamp(0, (len - 1) as i32) as usize
+                (cur + delta as i64).clamp(0, (len - 1) as i64) as usize
             };
             on_select_index(next);
         })
@@ -334,7 +430,7 @@ fn picker_column(
         let hovered = signal(false);
         let pressed = signal(false);
         let step_btn = Rc::clone(&step);
-        let cur_for_vis = Rc::clone(&current_index);
+        let on_focus_btn = Rc::clone(&on_focus_col);
         let can_step = move || {
             if len <= 1 {
                 return false;
@@ -342,21 +438,46 @@ fn picker_column(
             if looping {
                 return true;
             }
-            let cur = cur_for_vis().min(len - 1);
+            let cur = cur_idx.get().min(len - 1);
             if delta < 0 { cur > 0 } else { cur + 1 < len }
         };
-        let can_step_op = can_step.clone();
-        let can_step_pe = can_step;
+        let can_step_untracked = move || {
+            if len <= 1 {
+                return false;
+            }
+            if looping {
+                return true;
+            }
+            let cur = cur_idx.get_untracked().min(len - 1);
+            if delta < 0 { cur > 0 } else { cur + 1 < len }
+        };
 
         let caret = canvas(move || {
-            let color = if pressed.get() {
-                FluentColors::text_secondary()
-            } else {
+            let active = (hovered.get() || pressed.get()) && col_hovered.get() && can_step();
+            let color = if active {
                 FluentColors::text_primary()
+            } else {
+                FluentColors::text_secondary()
             };
             paint_segoe_glyph(glyph, STEP_CARET_SIZE, resolve_color(color))
         })
         .size(px(STEP_CARET_SIZE))
+        .transition_transform()
+        .duration(move || {
+            if reduce_motion() {
+                0.0
+            } else {
+                DURATION_FASTER_MS
+            }
+        })
+        .ease_bezier(x1, y1, x2, y2)
+        .scale(move || {
+            if pressed.get() && !reduce_motion() {
+                STEP_BTN_PRESSED_SCALE
+            } else {
+                1.0_f32
+            }
+        })
         .pointer_events(PointerEvents::None);
 
         let mut btn = view()
@@ -365,6 +486,7 @@ fn picker_column(
             .right(px(0.0))
             .role(AccessibilityRole::Button)
             .label(a11y)
+            .focusable(false)
             .h(px(STEP_BTN_HEIGHT))
             .px(px(4.0))
             .py(px(2.0))
@@ -372,7 +494,7 @@ fn picker_column(
             .items_center()
             .justify_center()
             .opacity(move || {
-                if col_hovered.get() && can_step_op() {
+                if col_hovered.get() && can_step() {
                     1.0_f32
                 } else {
                     0.0_f32
@@ -388,7 +510,7 @@ fn picker_column(
             })
             .ease_bezier(x1, y1, x2, y2)
             .style_with(move |s| {
-                if col_hovered.get() && can_step_pe() {
+                if col_hovered.get() && can_step() {
                     s.pointer_events(PointerEvents::Auto)
                 } else {
                     s.pointer_events(PointerEvents::None)
@@ -401,7 +523,15 @@ fn picker_column(
             })
             .on_press_down(move |_: &PressEvent| pressed.set(true))
             .on_press_up(move |_: &PressEvent| pressed.set(false))
-            .on_press(move |_: &PressEvent| step_btn(delta))
+            .on_press(move |_: &PressEvent| {
+                col_ref.focus();
+                on_focus_btn();
+                step_btn(delta);
+                if !can_step_untracked() {
+                    hovered.set(false);
+                    pressed.set(false);
+                }
+            })
             .child(
                 view()
                     .w_full()
@@ -410,7 +540,9 @@ fn picker_column(
                     .items_center()
                     .justify_center()
                     .bg(move || {
-                        if pressed.get() {
+                        if !col_hovered.get() || !can_step() {
+                            AdaptiveColor::TRANSPARENT
+                        } else if pressed.get() {
                             FluentColors::subtle_tertiary()
                         } else if hovered.get() {
                             FluentColors::subtle_secondary()
@@ -439,21 +571,48 @@ fn picker_column(
         btn
     };
 
+    let wheel_acc = WheelStepAccumulator::new();
     let step_wheel = Rc::clone(&step);
+    let step_key = Rc::clone(&step);
+    let select_key = Rc::clone(&on_select_index);
+    let on_focus_evt = Rc::clone(&on_focus_col);
+    let move_col_key = Rc::clone(&on_move_col);
+    let commit_key = Rc::clone(&on_commit);
+
     let mut col = view()
+        .element_ref(&col_ref)
+        .group()
         .relative()
         .flex_1()
         .h(px(FLYOUT_BODY_HEIGHT))
+        .role(AccessibilityRole::Adjustable)
+        .label(col_label)
+        .focusable(true)
+        .capture_keys(column_key_capture())
         .flex_col()
         .items_stretch()
+        .on_focus(move || on_focus_evt())
         .on_mouse_enter(move |_: &MouseEvent| col_hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| col_hovered.set(false))
         .on_wheel(move |ev: &WheelEvent| {
-            let (_, dy) = ev.delta.xy();
-            if dy < 0.0 {
-                step_wheel(-1);
-            } else if dy > 0.0 {
-                step_wheel(1);
+            let steps = wheel_acc.push(ev.delta, Instant::now());
+            if steps != 0 {
+                step_wheel(steps);
+            }
+        })
+        .on_key_down(move |ev: &KeyEvent| {
+            if ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.cmd {
+                return;
+            }
+            match ev.key.as_ref() {
+                "ArrowUp" => step_key(-1),
+                "ArrowDown" => step_key(1),
+                "Home" if !ev.repeat && len > 0 => select_key(0),
+                "End" if !ev.repeat && len > 0 => select_key(len - 1),
+                "ArrowLeft" if !ev.repeat => move_col_key(-1),
+                "ArrowRight" if !ev.repeat => move_col_key(1),
+                "Enter" if !ev.repeat => commit_key(),
+                _ => {}
             }
         });
 
@@ -462,19 +621,15 @@ fn picker_column(
         let row_hovered = signal(false);
         let row_pressed = signal(false);
         let items_label = Rc::clone(&items);
-        let cur_for_text = Rc::clone(&current_index);
-        let cur_for_down = Rc::clone(&current_index);
-        let cur_for_press = Rc::clone(&current_index);
-        let cur_for_bg = Rc::clone(&current_index);
         let select_for_press = Rc::clone(&on_select_index);
+        let on_focus_row = Rc::clone(&on_focus_col);
 
-        let row_text = text(move || {
-            let slots = visible_column_slots(len, cur_for_text(), looping);
-            match slots[slot].and_then(|idx| items_label.get(idx)) {
+        let row_text = text(
+            move || match slots.get()[slot].and_then(|idx| items_label.get(idx)) {
                 Some(s) => s.clone(),
                 None => SharedString::from(""),
-            }
-        })
+            },
+        )
         .text_size(px(TYPE_BODY))
         .line_height(px(LINE_HEIGHT_BODY))
         .font_weight(if is_center {
@@ -494,10 +649,11 @@ fn picker_column(
         .pointer_events(PointerEvents::None);
 
         let row_inner = view()
+            .focusable(false)
             .w_full()
             .h(px(ROW_HEIGHT))
             .px(px(4.0))
-            .py(px(1.0))
+            .py(px(2.0))
             .items_center()
             .justify_center()
             .on_mouse_enter(move |_: &MouseEvent| row_hovered.set(true))
@@ -506,20 +662,16 @@ fn picker_column(
                 row_pressed.set(false);
             })
             .on_press_down(move |_: &PressEvent| {
-                if !is_center {
-                    let slots = visible_column_slots(len, cur_for_down(), looping);
-                    if slots[slot].is_some() {
-                        row_pressed.set(true);
-                    }
+                if !is_center && slots.get_untracked()[slot].is_some() {
+                    row_pressed.set(true);
                 }
             })
             .on_press_up(move |_: &PressEvent| row_pressed.set(false))
             .on_press(move |_: &PressEvent| {
-                if !is_center {
-                    let slots = visible_column_slots(len, cur_for_press(), looping);
-                    if let Some(target_idx) = slots[slot] {
-                        select_for_press(target_idx);
-                    }
+                col_ref.focus();
+                on_focus_row();
+                if !is_center && let Some(target_idx) = slots.get_untracked()[slot] {
+                    select_for_press(target_idx);
                 }
             })
             .child(
@@ -533,8 +685,7 @@ fn picker_column(
                         if is_center {
                             return AdaptiveColor::TRANSPARENT;
                         }
-                        let slots = visible_column_slots(len, cur_for_bg(), looping);
-                        if slots[slot].is_none() {
+                        if !always_populated && slots.get()[slot].is_none() {
                             return AdaptiveColor::TRANSPARENT;
                         }
                         if row_pressed.get() {
@@ -561,7 +712,15 @@ fn picker_column(
         col = col.child(row_inner);
     }
 
-    col.child(make_step_btn(SegoeGlyph::CaretUpSolid8, -1, true, up_label))
+    let focus_overlay = view()
+        .absolute()
+        .inset(px(3.0))
+        .rounded(px(CONTROL_CORNER_RADIUS))
+        .pointer_events(PointerEvents::None)
+        .group_focus_visible(focus_ring);
+
+    col.child(focus_overlay)
+        .child(make_step_btn(SegoeGlyph::CaretUpSolid8, -1, true, up_label))
         .child(make_step_btn(
             SegoeGlyph::CaretDownSolid8,
             1,
@@ -580,8 +739,6 @@ fn flyout_action_button(
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let hovered = signal(false);
     let pressed = signal(false);
-    let on_click = Rc::new(on_click);
-    let on_click_key = Rc::clone(&on_click);
 
     let icon = canvas(move || {
         let color = if pressed.get() {
@@ -595,6 +752,7 @@ fn flyout_action_button(
     .pointer_events(PointerEvents::None);
 
     view()
+        .group()
         .flex_1()
         .h_full()
         .p(px(4.0))
@@ -603,7 +761,6 @@ fn flyout_action_button(
         .focusable(true)
         .items_center()
         .justify_center()
-        .focus_visible(focus_ring)
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| {
             hovered.set(false);
@@ -611,12 +768,8 @@ fn flyout_action_button(
         })
         .on_press_down(move |_: &PressEvent| pressed.set(true))
         .on_press_up(move |_: &PressEvent| pressed.set(false))
+        // `nsh-core` natively activates focused `on_press` controls on Enter/Space (no duplicate `on_key_down`).
         .on_press(move |_: &PressEvent| on_click())
-        .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) {
-                on_click_key();
-            }
-        })
         .child(
             view()
                 .w_full()
@@ -624,6 +777,7 @@ fn flyout_action_button(
                 .rounded(px(CONTROL_CORNER_RADIUS))
                 .items_center()
                 .justify_center()
+                .group_focus_visible(focus_ring)
                 .bg(move || {
                     if pressed.get() {
                         FluentColors::subtle_tertiary()
@@ -658,7 +812,27 @@ pub fn time_picker(
     let value_fn: Rc<dyn Fn() -> ClockTime> = Rc::new(value);
     let on_change: Rc<dyn Fn(ClockTime)> = Rc::new(on_change);
     let inc = ClockTime::normalize_increment(minute_increment);
-    let minute_stops = Rc::new(ClockTime::minute_stops(inc));
+    let stops_len = ((59 / inc) + 1) as usize;
+
+    // Pre-allocate static column label tables once per `time_picker` instance so opening the
+    // flyout performs zero string formatting or vector allocations.
+    let hour_items: Rc<Vec<SharedString>> = Rc::new(match format {
+        ClockFormat::Hour24 => (0..24).map(format_hour_display).collect(),
+        ClockFormat::Hour12 => (1..=12).map(format_hour_display).collect(),
+    });
+    let minute_items: Rc<Vec<SharedString>> = Rc::new(
+        ClockTime::minute_stops(inc)
+            .into_iter()
+            .map(|m| SharedString::from(format!("{m:02}")))
+            .collect(),
+    );
+    let period_items: Rc<Vec<SharedString>> = Rc::new(vec![
+        SharedString::from(PERIOD_AM_LABEL),
+        SharedString::from(PERIOD_PM_LABEL),
+    ]);
+
+    let col_count: usize = if format == ClockFormat::Hour12 { 3 } else { 2 };
+    let initial_col: usize = if format == ClockFormat::Hour12 { 1 } else { 0 };
 
     let open = signal(false);
     let mounted = signal(false);
@@ -666,34 +840,43 @@ pub fn time_picker(
     let generation = stored(0_u64);
     let hovered = signal(false);
     let pressed = signal(false);
-    let suppress_next_open = stored(false);
     let closed_by_outside = stored(false);
     let box_size = signal((TIME_PICKER_MIN_WIDTH, CONTROL_HEIGHT));
     let draft = signal(untracked(|| value_fn()).snapped(inc));
+    let active_col = signal(initial_col);
 
     let trigger_ref = element_ref();
     let popup_ref = element_ref();
+    let period_col_ref = element_ref();
+    let hour_col_ref = element_ref();
+    let minute_col_ref = element_ref();
 
     let popup_opacity = animated_value(0.0_f32);
     let popup_ty = animated_value(0.0_f32);
 
-    let bg_anim = animated_value(1.0_f32);
+    let bg_anim = animated_value(0.0_f32);
     let bg_paint = bg_anim.interpolate_colors(
         &[0.0, 1.0, 2.0],
         &[
-            FluentColors::control_tertiary(),
             FluentColors::control_default(),
             FluentColors::control_secondary(),
+            FluentColors::control_tertiary(),
         ],
     );
-    let last_bg_target = Cell::new(1.0_f32);
+    cleanup(move || {
+        bg_anim.stop();
+        popup_opacity.stop();
+        popup_ty.stop();
+    });
+
+    let last_bg_target = Cell::new(0.0_f32);
     effect(move || {
         let target = if pressed.get() {
-            0.0
-        } else if hovered.get() {
             2.0
-        } else {
+        } else if hovered.get() {
             1.0
+        } else {
+            0.0
         };
         if (target - last_bg_target.get()).abs() > 1e-3 {
             last_bg_target.set(target);
@@ -705,13 +888,15 @@ pub fn time_picker(
         }
     });
 
-    // Manage flyout mount/open/close animation lifecycle and focus restoration.
+    // Manage flyout mount/open/close animation lifecycle, task cleanup, and focus restoration.
     effect(move || {
         if open.get() {
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             closed_by_outside.replace(false);
-            let was_open = mounted.get_untracked() && !closing.get_untracked();
+            let was_mounted = mounted.get_untracked();
+            let was_closing = closing.get_untracked();
+            let was_open = was_mounted && !was_closing;
             mounted.set(true);
             closing.set(false);
             if !was_open {
@@ -720,17 +905,23 @@ pub fn time_picker(
                 if reduce_motion() {
                     popup_opacity.set(1.0);
                     popup_ty.set(0.0);
+                } else if was_mounted && was_closing {
+                    // Re-opened mid-exit fade: smoothly recover from current opacity/offset.
+                    let _ = popup_opacity.timing(1.0, DURATION_FASTER_MS, fast_out_slow_in);
+                    let _ = popup_ty.timing(0.0, DURATION_FAST_MS, fast_out_slow_in);
                 } else {
                     popup_opacity.set(0.0);
                     popup_ty.set(POPUP_ENTER_OFFSET_Y);
                     let _ = popup_opacity.timing(1.0, DURATION_FAST_MS, fast_out_slow_in);
                     let _ = popup_ty.timing(0.0, DURATION_FAST_MS, fast_out_slow_in);
                 }
-                request_animation_frame(move |_| {
+                active_col.set(initial_col);
+                let raf = request_animation_frame(move |_| {
                     if open.get_untracked() {
-                        popup_ref.focus();
+                        hour_col_ref.focus();
                     }
                 });
+                cleanup(move || raf.cancel());
             }
         } else if mounted.get_untracked() && !closing.get_untracked() {
             if !closed_by_outside.replace(false) {
@@ -739,19 +930,22 @@ pub fn time_picker(
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             if reduce_motion() {
+                popup_opacity.stop();
+                popup_ty.stop();
                 mounted.set(false);
                 closing.set(false);
             } else {
                 closing.set(true);
                 popup_opacity.stop();
                 let fade_end = popup_opacity.timing(0.0, DURATION_FASTER_MS, Easing::Linear);
-                spawn(async move {
+                let task = spawn(async move {
                     let _ = fade_end.await;
                     if generation.get() == g {
                         mounted.set(false);
                         closing.set(false);
                     }
                 });
+                cleanup(move || task.cancel());
             }
         }
     });
@@ -855,7 +1049,7 @@ pub fn time_picker(
     };
 
     let toggle_press = Rc::clone(&toggle_open);
-    let toggle_key = Rc::clone(&toggle_open);
+    let open_alt_down = Rc::clone(&toggle_open);
     let mut trigger = view()
         .element_ref(&trigger_ref)
         .relative()
@@ -878,20 +1072,22 @@ pub fn time_picker(
         .on_mouse_leave(move |_: &MouseEvent| {
             hovered.set(false);
             pressed.set(false);
-            suppress_next_open.replace(false);
         })
         .on_press_down(move |_: &PressEvent| pressed.set(true))
         .on_press_up(move |_: &PressEvent| pressed.set(false))
-        .on_press(move |_: &PressEvent| {
-            if suppress_next_open.replace(false) {
-                return;
-            }
-            toggle_press();
-        })
+        // `nsh-core` natively fires `on_press` for Enter/Space on focused controls, and
+        // `overlay().anchor(&trigger_ref)` excludes the trigger from `on_press_outside`, so
+        // clicking or activating while open toggles cleanly closed without re-opening.
+        .on_press(move |_: &PressEvent| toggle_press())
         .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) {
-                suppress_next_open.replace(false);
-                toggle_key();
+            if !ev.repeat
+                && ev.modifiers.alt
+                && !ev.modifiers.ctrl
+                && !ev.modifiers.cmd
+                && (ev.key.as_ref() == "ArrowDown" || ev.code.as_ref() == "ArrowDown")
+                && !open.get_untracked()
+            {
+                open_alt_down();
             }
         })
         .on_layout(move |b: &Bounds<Points>| {
@@ -935,30 +1131,64 @@ pub fn time_picker(
         .child(minute_cell);
 
     let on_change_for_flyout = Rc::clone(&on_change);
-    let stops_for_flyout = Rc::clone(&minute_stops);
+    let hour_items_flyout = Rc::clone(&hour_items);
+    let minute_items_flyout = Rc::clone(&minute_items);
+    let period_items_flyout = Rc::clone(&period_items);
 
     let flyout_overlay = when(
         move || mounted.get(),
         move || {
-            let hour_items: Rc<Vec<SharedString>> = Rc::new(match format {
-                ClockFormat::Hour24 => (0..24).map(format_hour_display).collect(),
-                ClockFormat::Hour12 => (1..=12).map(format_hour_display).collect(),
-            });
+            let commit: Rc<dyn Fn()> = {
+                let on_change = Rc::clone(&on_change_for_flyout);
+                Rc::new(move || {
+                    closed_by_outside.replace(false);
+                    on_change(draft.get_untracked());
+                    open.set(false);
+                })
+            };
 
-            let minute_items: Rc<Vec<SharedString>> = Rc::new(
-                stops_for_flyout
-                    .iter()
-                    .map(|&m| SharedString::from(format!("{m:02}")))
-                    .collect(),
-            );
+            let focus_col = move |idx: usize| {
+                let clamped = idx.min(col_count - 1);
+                active_col.set(clamped);
+                match (format, clamped) {
+                    (ClockFormat::Hour12, 0) => period_col_ref.focus(),
+                    (ClockFormat::Hour12, 1) | (ClockFormat::Hour24, 0) => hour_col_ref.focus(),
+                    _ => minute_col_ref.focus(),
+                }
+            };
+            let move_col = move |delta: i32| {
+                let cur = active_col.get_untracked() as i32;
+                let next = (cur + delta).clamp(0, (col_count - 1) as i32) as usize;
+                focus_col(next);
+            };
+            let step_active_col = move |delta: i32| {
+                let cur = draft.get_untracked();
+                let next = match (format, active_col.get_untracked()) {
+                    (ClockFormat::Hour12, 0) => {
+                        let (_, is_pm) = cur.hour_12();
+                        let next_pm = if delta < 0 {
+                            false
+                        } else if delta > 0 {
+                            true
+                        } else {
+                            is_pm
+                        };
+                        cur.with_period(next_pm)
+                    }
+                    (ClockFormat::Hour12, 1) | (ClockFormat::Hour24, 0) => {
+                        cur.step_hour(format, delta)
+                    }
+                    _ => cur.step_minute(inc, delta),
+                };
+                draft.set(next);
+            };
 
-            let period_items: Rc<Vec<SharedString>> = Rc::new(vec![
-                SharedString::from(PERIOD_AM_LABEL),
-                SharedString::from(PERIOD_PM_LABEL),
-            ]);
-
+            let hour_col_idx = initial_col;
+            let minute_col_idx = col_count - 1;
+            let commit_hour = Rc::clone(&commit);
             let hour_col = picker_column(
-                hour_items,
+                hour_col_ref,
+                Rc::clone(&hour_items_flyout),
                 true,
                 move || {
                     let cur = draft.get();
@@ -978,26 +1208,31 @@ pub fn time_picker(
                     };
                     draft.set(updated);
                 },
+                move || active_col.set(hour_col_idx),
+                move_col,
+                move || commit_hour(),
+                "Hour",
                 "Previous hour",
                 "Next hour",
             );
 
-            let stops_read = Rc::clone(&stops_for_flyout);
-            let stops_write = Rc::clone(&stops_for_flyout);
-            let minute_looping = stops_for_flyout.len() > 1;
+            let minute_looping = stops_len > 1;
+            let commit_minute = Rc::clone(&commit);
             let minute_col = picker_column(
-                minute_items,
+                minute_col_ref,
+                Rc::clone(&minute_items_flyout),
                 minute_looping,
-                move || {
-                    let m = ClockTime::snap_minute(draft.get().minute, inc);
-                    stops_read.iter().position(|&s| s == m).unwrap_or(0)
-                },
+                move || (ClockTime::snap_minute(draft.get().minute, inc) / inc) as usize,
                 move |idx| {
-                    if let Some(&m) = stops_write.get(idx) {
+                    if idx < stops_len {
                         let cur = draft.get_untracked();
-                        draft.set(ClockTime::new(cur.hour, m));
+                        draft.set(ClockTime::new(cur.hour, (idx as u8) * inc));
                     }
                 },
+                move || active_col.set(minute_col_idx),
+                move_col,
+                move || commit_minute(),
+                "Minute",
                 "Previous minute",
                 "Next minute",
             );
@@ -1018,14 +1253,20 @@ pub fn time_picker(
                 .items_stretch();
 
             if format == ClockFormat::Hour12 {
+                let commit_period = Rc::clone(&commit);
                 let period_col = picker_column(
-                    period_items,
+                    period_col_ref,
+                    Rc::clone(&period_items_flyout),
                     false,
                     move || usize::from(draft.get().hour_12().1),
                     move |idx| {
                         let cur = draft.get_untracked();
                         draft.set(cur.with_period(idx == 1));
                     },
+                    move || active_col.set(0),
+                    move_col,
+                    move || commit_period(),
+                    "Period",
                     "AM",
                     "PM",
                 );
@@ -1060,15 +1301,8 @@ pub fn time_picker(
                 .h(px(STROKE_THIN))
                 .bg(FluentColors::divider_stroke());
 
-            let commit = {
-                let on_change = Rc::clone(&on_change_for_flyout);
-                Rc::new(move || {
-                    on_change(draft.get_untracked());
-                    open.set(false);
-                })
-            };
             let commit_btn = Rc::clone(&commit);
-            let commit_key = Rc::clone(&commit);
+            let commit_surface = Rc::clone(&commit);
 
             let action_bar = view()
                 .w_full()
@@ -1085,32 +1319,51 @@ pub fn time_picker(
                     SegoeGlyph::ChromeClose,
                     CANCEL_GLYPH_SIZE,
                     "Cancel",
-                    move || open.set(false),
+                    move || {
+                        closed_by_outside.replace(false);
+                        open.set(false);
+                    },
                 ));
+
+            // Lock the popup's full `THEME_SHADOW_32` extent into `drawn_area` from Frame 0 so
+            // `NshPopup` allocates its final HWND bounds once on open and never calls
+            // `SetWindowPos` mid-animation.
+            let shadow_reserve_outset =
+                (THEME_SHADOW_32.key_offset_y.abs() + 1.5 * THEME_SHADOW_32.key_blur).ceil() + 2.0;
+            let shadow_bounds_reserve = view()
+                .absolute()
+                .inset(px(-shadow_reserve_outset))
+                .pointer_events(PointerEvents::None);
 
             let surface = view()
                 .element_ref(&popup_ref)
+                .relative()
                 .focusable(true)
+                .capture_keys(surface_key_capture())
                 .p(px(STROKE_THIN))
                 .rounded(px(OVERLAY_CORNER_RADIUS))
                 .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                 .on_key_down(move |ev: &KeyEvent| {
-                    if !ev.repeat
-                        && !ev.modifiers.ctrl
-                        && !ev.modifiers.alt
-                        && !ev.modifiers.cmd
-                        && ev.key.as_ref() == "Enter"
-                    {
-                        commit_key();
+                    if ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.cmd {
+                        return;
+                    }
+                    match ev.key.as_ref() {
+                        "ArrowUp" => step_active_col(-1),
+                        "ArrowDown" => step_active_col(1),
+                        "ArrowLeft" if !ev.repeat => move_col(-1),
+                        "ArrowRight" if !ev.repeat => move_col(1),
+                        "Enter" if !ev.repeat => commit_surface(),
+                        _ => {}
                     }
                 })
+                .child(shadow_bounds_reserve)
                 .child(
                     acrylic_in_app_surface(
                         OVERLAY_CORNER_RADIUS,
                         FluentColors::surface_stroke_flyout(),
                     )
                     .role(AccessibilityRole::Dialog)
-                    .w(px(TIME_PICKER_MIN_WIDTH))
+                    .w(px(TIME_PICKER_MIN_WIDTH - 2.0 * STROKE_THIN))
                     .overflow_hidden()
                     .flex_col()
                     .child(picker_body)
@@ -1135,14 +1388,11 @@ pub fn time_picker(
                     }
                 })
                 .on_press_outside(move |_: &Point<Points>| {
-                    if hovered.get_untracked() {
-                        suppress_next_open.replace(true);
-                    }
                     closed_by_outside.replace(true);
                     open.set(false);
                 })
                 .on_cancel(move || {
-                    suppress_next_open.replace(false);
+                    closed_by_outside.replace(false);
                     open.set(false);
                 })
                 .child(surface)
@@ -1331,7 +1581,187 @@ mod tests {
         assert_eq!(VISIBLE_ROWS, 7);
         assert_eq!(FLYOUT_BODY_HEIGHT, 280.0);
         assert_eq!(HIGHLIGHT_BAND_TOP, 120.0);
+        assert_eq!(STEP_BTN_HEIGHT, 34.0);
         assert_eq!(ACCEPT_GLYPH_SIZE, 16.0);
         assert_eq!(CANCEL_GLYPH_SIZE, 16.0);
+    }
+
+    #[test]
+    fn non_divisor_and_boundary_minute_increments_snap_and_loop_cleanly() {
+        // increment == 0 normalizes to 1 (60 stops)
+        assert_eq!(ClockTime::minute_stops(0).len(), 60);
+        assert_eq!(ClockTime::snap_minute(42, 0), 42);
+        assert_eq!(
+            ClockTime::new(10, 59).step_minute(0, 1),
+            ClockTime::new(10, 0)
+        );
+        assert_eq!(
+            ClockTime::new(10, 0).step_minute(0, -1),
+            ClockTime::new(10, 59)
+        );
+
+        // increment >= 60 clamps to 59 ([0, 59]) and loops cleanly without blank slots
+        assert_eq!(ClockTime::minute_stops(60), vec![0, 59]);
+        assert_eq!(ClockTime::minute_stops(255), vec![0, 59]);
+        assert_eq!(ClockTime::snap_minute(29, 60), 0);
+        assert_eq!(ClockTime::snap_minute(30, 60), 59);
+        assert_eq!(
+            ClockTime::new(8, 0).step_minute(60, 1),
+            ClockTime::new(8, 59)
+        );
+        assert_eq!(
+            ClockTime::new(8, 59).step_minute(60, 1),
+            ClockTime::new(8, 0)
+        );
+        assert!(visible_column_slots(2, 0, true).iter().all(Option::is_some));
+
+        // Non-divisor increment = 7: [0, 7, 14, 21, 28, 35, 42, 49, 56]
+        assert_eq!(
+            ClockTime::minute_stops(7),
+            vec![0, 7, 14, 21, 28, 35, 42, 49, 56]
+        );
+        assert_eq!(ClockTime::snap_minute(59, 7), 56);
+        assert_eq!(
+            ClockTime::new(12, 56).step_minute(7, 1),
+            ClockTime::new(12, 0)
+        );
+        assert_eq!(
+            ClockTime::new(12, 0).step_minute(7, -1),
+            ClockTime::new(12, 56)
+        );
+
+        // Non-divisor increment = 25: [0, 25, 50]
+        assert_eq!(ClockTime::minute_stops(25), vec![0, 25, 50]);
+        assert_eq!(ClockTime::snap_minute(37, 25), 25);
+        assert_eq!(ClockTime::snap_minute(38, 25), 50);
+        assert_eq!(ClockTime::snap_minute(59, 25), 50);
+        assert_eq!(
+            ClockTime::new(6, 50).step_minute(25, 1),
+            ClockTime::new(6, 0)
+        );
+        assert_eq!(
+            ClockTime::new(6, 0).step_minute(25, -1),
+            ClockTime::new(6, 50)
+        );
+        assert_eq!(
+            visible_column_slots(3, 1, true),
+            [
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(1)
+            ]
+        );
+
+        // Exhaustive parity check: O(1) const `snap_minute` matches brute-force `minute_stops`
+        // scan across every `(minute, increment)` pair.
+        for inc in 0..=65_u8 {
+            let stops = ClockTime::minute_stops(inc);
+            let norm = ClockTime::normalize_increment(inc);
+            assert_eq!(stops.len(), ((59 / norm) + 1) as usize);
+            for minute in 0..=65_u8 {
+                let clamped = minute.min(59);
+                let mut best = stops[0];
+                let mut best_dist = clamped.abs_diff(best);
+                for &stop in &stops[1..] {
+                    let d = clamped.abs_diff(stop);
+                    if d < best_dist {
+                        best = stop;
+                        best_dist = d;
+                    }
+                }
+                assert_eq!(
+                    ClockTime::snap_minute(minute, inc),
+                    best,
+                    "mismatch for minute={minute}, inc={inc}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_step_accumulator_handles_notches_touchpad_and_reversals() {
+        let acc = WheelStepAccumulator::new();
+        let t0 = Instant::now();
+
+        // Standard discrete wheel notches (`Lines`: negative = up/-1, positive = down/+1).
+        assert_eq!(acc.push(WheelDelta::Lines(Point::new(0.0, -3.0)), t0), -1);
+        assert_eq!(acc.push(WheelDelta::Lines(Point::new(0.0, 3.0)), t0), 1);
+        // Horizontal-dominant swipe ignored.
+        assert_eq!(acc.push(WheelDelta::Lines(Point::new(5.0, 1.0)), t0), 0);
+
+        // Precision touchpad: micro-deltas accumulate until `ROW_HEIGHT` (40px) is crossed.
+        let t1 = t0 + Duration::from_millis(16);
+        assert_eq!(
+            acc.push(WheelDelta::Points(Point::new(px(0.0), px(15.0))), t1),
+            0
+        );
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(15.0))),
+                t1 + Duration::from_millis(16)
+            ),
+            0
+        );
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(15.0))),
+                t1 + Duration::from_millis(32)
+            ),
+            1
+        );
+        // Remainder (5px) carries forward: +35px reaches 40px -> +1.
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(35.0))),
+                t1 + Duration::from_millis(48)
+            ),
+            1
+        );
+
+        // Direction reversal clears stale residual immediately.
+        let t2 = t1 + Duration::from_millis(64);
+        assert_eq!(
+            acc.push(WheelDelta::Points(Point::new(px(0.0), px(25.0))), t2),
+            0
+        );
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(-40.0))),
+                t2 + Duration::from_millis(16)
+            ),
+            -1
+        );
+
+        // Idle timeout (> 200ms) discards stale partial delta.
+        let t3 = t2 + Duration::from_millis(50);
+        assert_eq!(
+            acc.push(WheelDelta::Points(Point::new(px(0.0), px(30.0))), t3),
+            0
+        );
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(20.0))),
+                t3 + Duration::from_millis(250)
+            ),
+            0
+        );
+
+        // Large anomalous spike is clamped to `±MAX_WHEEL_STEPS_PER_EVENT`.
+        let t4 = t3 + Duration::from_millis(300);
+        assert_eq!(
+            acc.push(WheelDelta::Points(Point::new(px(0.0), px(500.0))), t4),
+            MAX_WHEEL_STEPS_PER_EVENT
+        );
+        assert_eq!(
+            acc.push(
+                WheelDelta::Points(Point::new(px(0.0), px(-500.0))),
+                t4 + Duration::from_millis(16)
+            ),
+            -MAX_WHEEL_STEPS_PER_EVENT
+        );
     }
 }

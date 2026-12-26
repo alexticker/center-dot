@@ -11,16 +11,18 @@
 //!   hover -> `SubtleFillColorTertiary` press; selected rows use `SubtleFillColorSecondary` at
 //!   rest (`SubtleFillColorTertiary` hover / `SubtleFillColorSecondary` press); disabled rows
 //!   use `SubtleFillColorDisabled` + `TextFillColorDisabled`.
-//! - Single-mode selected row shows a `3×16px` `AccentFillColorDefault` left `SelectionIndicator`
-//!   pill (`83ms` linear opacity + `167ms` `CURVE_CHEVRON_FLIP` `scale_y` entrance, `0.625` press
-//!   squish, honoring `reduce_motion()`).
+//! - Single-mode selected row shows a `3×16px` `AccentFillColorDefault` (`TextFillColorDisabled`
+//!   when disabled) left `SelectionIndicator` pill (`83ms` linear opacity + `167ms`
+//!   `CURVE_CHEVRON_FLIP` `scale_y` entrance, `0.625` press squish, honoring `reduce_motion()`).
 //! - Multi-mode renders a WinUI 3 inline `20×20px` check box (`3px` radius, `16px`
 //!   [`SegoeGlyph::CheckMark`], `AccentFillColorDefault` checked / `ControlAltFillColorSecondary`
-//!   + `1px` `ControlStrongStrokeColorDefault` unchecked).
+//!   (hover `Tertiary` / press `Quarternary` / disabled `Disabled`) + `1px`
+//!   `ControlStrongStrokeColorDefault` unchecked).
 //! - Full keyboard navigation (`Up`/`Down`/`Home`/`End` across visible flattened rows, `Right`
 //!   expands collapsed branch or moves to first enabled child, `Left` collapses expanded branch
 //!   or moves to parent, `Enter`/`Space` selects or toggles), single-Tab-stop roving focus,
-//!   [`focus_ring`], and UIA `Tree` / `TreeItem` roles with `accessibility_level` and `expanded`.
+//!   [`focus_ring`], and UIA `Tree` / `TreeItem` roles with `accessibility_level`, `expanded`
+//!   state, and `"expand"` / `"collapse"` accessibility actions.
 
 use crate::{
     icons::{IconSource, paint_icon},
@@ -30,12 +32,13 @@ use crate::{
     },
     tokens::{
         CHECKBOX_SIZE, CONTROL_CORNER_RADIUS, CURVE_CHEVRON_FLIP, CURVE_LINEAR, DURATION_FAST_MS,
-        DURATION_FASTER_MS, FAST_OUT_SLOW_IN, FluentColors, NAV_INDICATOR_HEIGHT,
-        NAV_INDICATOR_WIDTH, SPACE_S, STROKE_THIN, TYPE_BODY, bezier_easing,
+        DURATION_FASTER_MS, FAST_OUT_SLOW_IN, FluentColors, LINE_HEIGHT_BODY, NAV_INDICATOR_HEIGHT,
+        NAV_INDICATOR_RADIUS, NAV_INDICATOR_WIDTH, SPACE_S, STROKE_THIN, TYPE_BODY, bezier_easing,
     },
 };
 use nsh_core::{
-    AccessibilityRole, AccessibilityState, Checked, MouseEvent, PressEvent, TransformKind,
+    AccessibilityActionDef, AccessibilityRole, AccessibilityState, Checked, MouseEvent, PressEvent,
+    TransformKind,
     element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color},
     geometry::px,
     keymap::When,
@@ -70,7 +73,7 @@ const TREE_CONTENT_GAP: f32 = SPACE_S;
 const TREE_CHECKBOX_RADIUS: f32 = 3.0;
 const TREE_CHECK_GLYPH_SIZE: f32 = 16.0;
 /// Single-selection `3×16` accent indicator pill geometry & press squish ratio.
-const TREE_INDICATOR_RADIUS: f32 = 1.5;
+const TREE_INDICATOR_RADIUS: f32 = NAV_INDICATOR_RADIUS;
 const TREE_INDICATOR_PRESS_SCALE_Y: f32 = 0.625;
 
 /// Hierarchical node specification for [`tree_view`] and [`tree_view_multi`].
@@ -142,6 +145,7 @@ struct FlatTreeNode<T: Clone + PartialEq + 'static> {
     icon: Option<IconSource>,
     depth: usize,
     parent: Option<usize>,
+    sibling_index: usize,
     children: Vec<usize>,
     initially_expanded: bool,
     disabled: bool,
@@ -168,6 +172,7 @@ fn flatten_tree<T: Clone + PartialEq + 'static>(
         node: TreeNode<T>,
         depth: usize,
         parent: Option<usize>,
+        sibling_index: usize,
         out: &mut Vec<FlatTreeNode<T>>,
     ) -> usize {
         let idx = out.len();
@@ -177,13 +182,14 @@ fn flatten_tree<T: Clone + PartialEq + 'static>(
             icon: node.icon,
             depth,
             parent,
+            sibling_index,
             children: Vec::new(),
             initially_expanded: node.initially_expanded && !node.children.is_empty(),
             disabled: node.disabled,
         });
         let mut child_indices = Vec::with_capacity(node.children.len());
-        for child in node.children {
-            let child_idx = visit(child, depth + 1, Some(idx), out);
+        for (sib_idx, child) in node.children.into_iter().enumerate() {
+            let child_idx = visit(child, depth + 1, Some(idx), sib_idx, out);
             child_indices.push(child_idx);
         }
         out[idx].children = child_indices;
@@ -192,38 +198,65 @@ fn flatten_tree<T: Clone + PartialEq + 'static>(
 
     let mut out = Vec::new();
     let mut roots = Vec::with_capacity(nodes.len());
-    for root in nodes {
-        roots.push(visit(root, 0, None, &mut out));
+    for (sib_idx, root) in nodes.into_iter().enumerate() {
+        roots.push(visit(root, 0, None, sib_idx, &mut out));
     }
     (out, roots)
 }
 
-/// Collects the currently visible node indices in visual top-to-bottom order given each node's
-/// expanded state.
-fn visible_node_indices<T: Clone + PartialEq + 'static>(
+/// Returns `true` when `candidate` is a strict descendant of `ancestor` in `flat`.
+fn is_descendant_of<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    roots: &[usize],
-    expanded: &[bool],
-) -> Vec<usize> {
-    fn walk<T: Clone + PartialEq + 'static>(
-        flat: &[FlatTreeNode<T>],
-        idx: usize,
-        expanded: &[bool],
-        vis: &mut Vec<usize>,
-    ) {
-        vis.push(idx);
-        if expanded.get(idx).copied().unwrap_or(false) {
-            for &child in &flat[idx].children {
-                walk(flat, child, expanded, vis);
-            }
+    candidate: usize,
+    ancestor: usize,
+) -> bool {
+    let mut parent = flat.get(candidate).and_then(|n| n.parent);
+    while let Some(p) = parent {
+        if p == ancestor {
+            return true;
         }
+        parent = flat[p].parent;
     }
+    false
+}
 
-    let mut vis = Vec::with_capacity(flat.len());
-    for &root in roots {
-        walk(flat, root, expanded, &mut vis);
+/// Returns `true` when every ancestor of `idx` is currently expanded (`O(depth)`, zero alloc).
+fn is_node_visible_with<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    idx: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+) -> bool {
+    let Some(node) = flat.get(idx) else {
+        return false;
+    };
+    let mut parent = node.parent;
+    while let Some(p) = parent {
+        if !is_expanded(p) {
+            return false;
+        }
+        parent = flat[p].parent;
     }
-    vis
+    true
+}
+
+/// Returns `idx` when visible, or its highest collapsed ancestor (which is visible).
+fn nearest_visible_ancestor<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    idx: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if idx >= flat.len() {
+        return None;
+    }
+    let mut highest_collapsed = None;
+    let mut parent = flat[idx].parent;
+    while let Some(anc) = parent {
+        if !is_expanded(anc) {
+            highest_collapsed = Some(anc);
+        }
+        parent = flat[anc].parent;
+    }
+    Some(highest_collapsed.unwrap_or(idx))
 }
 
 /// Action resolved for the `Right` arrow key on a focused tree row.
@@ -240,20 +273,20 @@ enum TreeLeftAction {
     Focus(usize),
 }
 
-/// Resolves WinUI 3 `TreeView` `Right` key behavior:
-/// - Collapsed branch -> expand it.
-/// - Expanded branch -> move focus to its first enabled child.
-/// - Leaf -> no-op.
-fn resolve_right_key<T: Clone + PartialEq + 'static>(
+/// Resolves WinUI 3 `TreeView` `Right` key behavior without allocating:
+/// - Collapsed enabled branch -> expand it.
+/// - Expanded enabled branch -> move focus to its first enabled child.
+/// - Leaf or disabled node -> no-op.
+fn resolve_right_key_with<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    expanded: &[bool],
     current: usize,
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<TreeRightAction> {
     let node = flat.get(current)?;
-    if !node.is_branch() {
+    if node.disabled || !node.is_branch() {
         return None;
     }
-    if !expanded.get(current).copied().unwrap_or(false) {
+    if !is_expanded(current) {
         return Some(TreeRightAction::Expand(current));
     }
     node.children
@@ -263,16 +296,19 @@ fn resolve_right_key<T: Clone + PartialEq + 'static>(
         .map(TreeRightAction::Focus)
 }
 
-/// Resolves WinUI 3 `TreeView` `Left` key behavior:
-/// - Expanded branch -> collapse it.
-/// - Collapsed branch or leaf -> move focus to nearest enabled ancestor.
-fn resolve_left_key<T: Clone + PartialEq + 'static>(
+/// Resolves WinUI 3 `TreeView` `Left` key behavior without allocating:
+/// - Expanded enabled branch -> collapse it.
+/// - Collapsed enabled branch or leaf -> move focus to nearest enabled ancestor.
+fn resolve_left_key_with<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    expanded: &[bool],
     current: usize,
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<TreeLeftAction> {
     let node = flat.get(current)?;
-    if node.is_branch() && expanded.get(current).copied().unwrap_or(false) {
+    if node.disabled {
+        return None;
+    }
+    if node.is_branch() && is_expanded(current) {
         return Some(TreeLeftAction::Collapse(current));
     }
     let mut parent = node.parent;
@@ -285,46 +321,192 @@ fn resolve_left_key<T: Clone + PartialEq + 'static>(
     None
 }
 
-fn first_visible_enabled<T: Clone + PartialEq + 'static>(
+fn first_visible_enabled_in_subtree<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    visible: &[usize],
+    idx: usize,
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    visible.iter().copied().find(|&idx| !flat[idx].disabled)
+    let node = &flat[idx];
+    if !node.disabled {
+        return Some(idx);
+    }
+    if node.is_branch() && is_expanded(idx) {
+        for &child in &node.children {
+            if let Some(found) = first_visible_enabled_in_subtree(flat, child, is_expanded) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
-fn last_visible_enabled<T: Clone + PartialEq + 'static>(
+fn first_visible_enabled_with<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    visible: &[usize],
+    roots: &[usize],
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    visible.iter().copied().rfind(|&idx| !flat[idx].disabled)
+    for &root in roots {
+        if let Some(found) = first_visible_enabled_in_subtree(flat, root, is_expanded) {
+            return Some(found);
+        }
+    }
+    None
 }
 
-fn prev_visible_enabled<T: Clone + PartialEq + 'static>(
+fn last_visible_enabled_in_subtree<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    visible: &[usize],
-    current: usize,
+    idx: usize,
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let pos = visible.iter().position(|&idx| idx == current)?;
-    if pos > 0
-        && let Some(&prev) = visible[..pos].iter().rfind(|&&idx| !flat[idx].disabled)
-    {
+    let node = &flat[idx];
+    if node.is_branch() && is_expanded(idx) {
+        for &child in node.children.iter().rev() {
+            if let Some(found) = last_visible_enabled_in_subtree(flat, child, is_expanded) {
+                return Some(found);
+            }
+        }
+    }
+    (!node.disabled).then_some(idx)
+}
+
+fn last_visible_enabled_with<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    roots: &[usize],
+    is_expanded: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    for &root in roots.iter().rev() {
+        if let Some(found) = last_visible_enabled_in_subtree(flat, root, is_expanded) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn next_visible_node<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    roots: &[usize],
+    cur: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let node = flat.get(cur)?;
+    if node.is_branch() && is_expanded(cur) {
+        return node.children.first().copied();
+    }
+    let mut cursor = cur;
+    loop {
+        let n = &flat[cursor];
+        let siblings = match n.parent {
+            Some(p) => &flat[p].children,
+            None => roots,
+        };
+        if let Some(&next_sib) = siblings.get(n.sibling_index + 1) {
+            return Some(next_sib);
+        }
+        cursor = n.parent?;
+    }
+}
+
+fn prev_visible_node<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    roots: &[usize],
+    cur: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let node = flat.get(cur)?;
+    if node.sibling_index > 0 {
+        let siblings = match node.parent {
+            Some(p) => &flat[p].children,
+            None => roots,
+        };
+        let mut prev = siblings[node.sibling_index - 1];
+        while flat[prev].is_branch() && is_expanded(prev) {
+            if let Some(&last_child) = flat[prev].children.last() {
+                prev = last_child;
+            } else {
+                break;
+            }
+        }
         return Some(prev);
     }
-    first_visible_enabled(flat, visible)
+    node.parent
 }
 
-fn next_visible_enabled<T: Clone + PartialEq + 'static>(
+fn prev_visible_enabled_with<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    visible: &[usize],
+    roots: &[usize],
     current: usize,
+    is_expanded: &impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    let pos = visible.iter().position(|&idx| idx == current)?;
-    if pos + 1 < visible.len()
-        && let Some(&next) = visible[pos + 1..].iter().find(|&&idx| !flat[idx].disabled)
-    {
-        return Some(next);
+    let anchor = nearest_visible_ancestor(flat, current, is_expanded)?;
+    if anchor != current && !flat[anchor].disabled {
+        return Some(anchor);
     }
-    last_visible_enabled(flat, visible)
+    let mut cursor = anchor;
+    while let Some(prev) = prev_visible_node(flat, roots, cursor, is_expanded) {
+        if !flat[prev].disabled {
+            return Some(prev);
+        }
+        cursor = prev;
+    }
+    first_visible_enabled_with(flat, roots, is_expanded)
+}
+
+fn next_visible_enabled_with<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    roots: &[usize],
+    current: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let anchor = nearest_visible_ancestor(flat, current, is_expanded)?;
+    if anchor != current && !flat[anchor].disabled {
+        return Some(anchor);
+    }
+    let mut cursor = anchor;
+    while let Some(next) = next_visible_node(flat, roots, cursor, is_expanded) {
+        if !flat[next].disabled {
+            return Some(next);
+        }
+        cursor = next;
+    }
+    last_visible_enabled_with(flat, roots, is_expanded)
+}
+
+fn find_first_visible_selected_in_subtree<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    idx: usize,
+    is_expanded: &impl Fn(usize) -> bool,
+    is_selected: &dyn Fn(&T) -> bool,
+) -> Option<usize> {
+    let node = &flat[idx];
+    if !node.disabled && is_selected(&node.id) {
+        return Some(idx);
+    }
+    if node.is_branch() && is_expanded(idx) {
+        for &child in &node.children {
+            if let Some(found) =
+                find_first_visible_selected_in_subtree(flat, child, is_expanded, is_selected)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn find_first_visible_selected_with<T: Clone + PartialEq + 'static>(
+    flat: &[FlatTreeNode<T>],
+    roots: &[usize],
+    is_expanded: &impl Fn(usize) -> bool,
+    is_selected: &dyn Fn(&T) -> bool,
+) -> Option<usize> {
+    for &root in roots {
+        if let Some(found) =
+            find_first_visible_selected_in_subtree(flat, root, is_expanded, is_selected)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,31 +515,52 @@ enum TreeSelectionMode {
     Multi,
 }
 
-/// Resolves the single roving Tab-stop node among currently visible enabled rows.
-fn roving_stop_node<T: Clone + PartialEq + 'static>(
+/// Resolves the single roving Tab-stop node among currently visible enabled rows in `O(depth)`
+/// when focused (and zero heap allocations in all cases).
+fn resolve_roving_stop_with<T: Clone + PartialEq + 'static>(
     flat: &[FlatTreeNode<T>],
-    visible: &[usize],
+    roots: &[usize],
     mode: TreeSelectionMode,
     focused: Option<usize>,
-    selected: Option<usize>,
     last_focused: Option<usize>,
+    is_expanded: &impl Fn(usize) -> bool,
+    is_selected: &dyn Fn(&T) -> bool,
 ) -> Option<usize> {
-    let is_valid = |idx: usize| visible.contains(&idx) && !flat[idx].disabled;
+    let is_valid = |idx: usize| {
+        flat.get(idx).is_some_and(|n| !n.disabled) && is_node_visible_with(flat, idx, is_expanded)
+    };
     if let Some(i) = focused
         && is_valid(i)
     {
         return Some(i);
     }
-    let candidates = match mode {
-        TreeSelectionMode::Single => [selected, last_focused],
-        TreeSelectionMode::Multi => [last_focused, selected],
-    };
-    for cand in candidates.into_iter().flatten() {
-        if is_valid(cand) {
-            return Some(cand);
+    match mode {
+        TreeSelectionMode::Single => {
+            if let Some(sel) =
+                find_first_visible_selected_with(flat, roots, is_expanded, is_selected)
+            {
+                return Some(sel);
+            }
+            if let Some(last) = last_focused
+                && is_valid(last)
+            {
+                return Some(last);
+            }
+        }
+        TreeSelectionMode::Multi => {
+            if let Some(last) = last_focused
+                && is_valid(last)
+            {
+                return Some(last);
+            }
+            if let Some(sel) =
+                find_first_visible_selected_with(flat, roots, is_expanded, is_selected)
+            {
+                return Some(sel);
+            }
         }
     }
-    first_visible_enabled(flat, visible)
+    first_visible_enabled_with(flat, roots, is_expanded)
 }
 
 /// Renders a `16px` leading [`IconSource`] matching `TreeViewItem` foreground states.
@@ -389,19 +592,15 @@ fn leading_icon(source: IconSource, disabled: bool, pressed: Signal<bool>) -> im
 /// Official WinUI 3 `TreeViewItem` inline `20×20` multi-selection check box (`3px` radius,
 /// `16px` [`SegoeGlyph::CheckMark`], matching `ListViewItem` multi-select styling).
 fn multi_check_indicator(
-    checked: Rc<dyn Fn() -> bool>,
+    checked: Memo<bool>,
     hovered: Signal<bool>,
     pressed: Signal<bool>,
     disabled: bool,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
-    let checked_bg = Rc::clone(&checked);
-    let checked_border_w = Rc::clone(&checked);
-    let checked_border_c = Rc::clone(&checked);
-    let checked_glyph = Rc::clone(&checked);
 
     let check_glyph = canvas(move || {
-        if !checked_glyph() {
+        if !checked.get() {
             return Painter::new();
         }
         let ink = resolve_color(if disabled {
@@ -422,18 +621,18 @@ fn multi_check_indicator(
         .rounded(px(TREE_CHECKBOX_RADIUS))
         .items_center()
         .justify_center()
-        .border(move || px(if checked_border_w() { 0.0 } else { STROKE_THIN }))
+        .border(move || px(if checked.get() { 0.0 } else { STROKE_THIN }))
         .border_color(move || {
-            if checked_border_c() {
+            if checked.get() {
                 AdaptiveColor::TRANSPARENT
-            } else if disabled {
+            } else if disabled || pressed.get() {
                 FluentColors::control_strong_stroke_disabled()
             } else {
                 FluentColors::control_strong_stroke_default()
             }
         })
         .bg(move || {
-            if checked_bg() {
+            if checked.get() {
                 if disabled {
                     FluentColors::accent_disabled()
                 } else if pressed.get() {
@@ -443,6 +642,12 @@ fn multi_check_indicator(
                 } else {
                     FluentColors::accent_default()
                 }
+            } else if disabled {
+                FluentColors::control_alt_disabled()
+            } else if pressed.get() {
+                FluentColors::control_alt_quarternary()
+            } else if hovered.get() {
+                FluentColors::control_alt_tertiary()
             } else {
                 FluentColors::control_alt_secondary()
             }
@@ -464,70 +669,64 @@ fn multi_check_indicator(
 /// pill (`83ms` linear opacity + `167ms` `CURVE_CHEVRON_FLIP` `scale_y` entrance, `0.625` press
 /// squish, honoring `reduce_motion()`).
 fn selection_indicator_pill(
-    is_selected: Rc<dyn Fn() -> bool>,
+    is_selected: Memo<bool>,
     pressed: Signal<bool>,
     disabled: bool,
 ) -> impl IntoElement {
-    let initial_selected = untracked(|| is_selected());
+    let initial_selected = is_selected.get_untracked();
     let ind_opacity = animated_value(if initial_selected { 1.0_f32 } else { 0.0_f32 });
     let ind_scale_y = animated_value(if initial_selected { 1.0_f32 } else { 0.0_f32 });
     let last_state = stored((initial_selected, false));
 
-    {
-        let selected_vis = Rc::clone(&is_selected);
-        effect(move || {
-            let sel = selected_vis();
-            let is_pressed = !disabled && pressed.get();
-            let (prev_sel, prev_pressed) = last_state.get();
-            if sel == prev_sel && is_pressed == prev_pressed {
-                return;
-            }
-            last_state.replace((sel, is_pressed));
+    effect(move || {
+        let sel = is_selected.get();
+        let is_pressed = !disabled && pressed.get();
+        let (prev_sel, prev_pressed) = last_state.get();
+        if sel == prev_sel && is_pressed == prev_pressed {
+            return;
+        }
+        last_state.replace((sel, is_pressed));
 
-            let target_opacity = if sel { 1.0_f32 } else { 0.0_f32 };
-            let target_scale_y = if !sel {
-                0.0_f32
-            } else if is_pressed {
-                TREE_INDICATOR_PRESS_SCALE_Y
-            } else {
-                1.0_f32
-            };
+        let target_opacity = if sel { 1.0_f32 } else { 0.0_f32 };
+        let target_scale_y = if !sel {
+            0.0_f32
+        } else if is_pressed {
+            TREE_INDICATOR_PRESS_SCALE_Y
+        } else {
+            1.0_f32
+        };
 
-            if reduce_motion() {
-                ind_opacity.set(target_opacity);
-                ind_scale_y.set(target_scale_y);
-                return;
-            }
+        if reduce_motion() {
+            ind_opacity.set(target_opacity);
+            ind_scale_y.set(target_scale_y);
+            return;
+        }
 
-            if sel != prev_sel {
-                let _ = ind_opacity.timing(
-                    target_opacity,
-                    DURATION_FASTER_MS,
-                    bezier_easing(CURVE_LINEAR),
-                );
-                if sel {
-                    ind_scale_y.set(0.0);
-                    let _ = ind_scale_y.timing(
-                        target_scale_y,
-                        DURATION_FAST_MS,
-                        bezier_easing(CURVE_CHEVRON_FLIP),
-                    );
-                } else {
-                    let _ = ind_scale_y.timing(
-                        0.0,
-                        DURATION_FASTER_MS,
-                        bezier_easing(CURVE_CHEVRON_FLIP),
-                    );
-                }
-            } else if sel && is_pressed != prev_pressed {
+        if sel != prev_sel {
+            let _ = ind_opacity.timing(
+                target_opacity,
+                DURATION_FASTER_MS,
+                bezier_easing(CURVE_LINEAR),
+            );
+            if sel {
+                ind_scale_y.set(0.0);
                 let _ = ind_scale_y.timing(
                     target_scale_y,
                     DURATION_FAST_MS,
-                    bezier_easing(FAST_OUT_SLOW_IN),
+                    bezier_easing(CURVE_CHEVRON_FLIP),
                 );
+            } else {
+                let _ =
+                    ind_scale_y.timing(0.0, DURATION_FASTER_MS, bezier_easing(CURVE_CHEVRON_FLIP));
             }
-        });
-    }
+        } else if sel && is_pressed != prev_pressed {
+            let _ = ind_scale_y.timing(
+                target_scale_y,
+                DURATION_FAST_MS,
+                bezier_easing(FAST_OUT_SLOW_IN),
+            );
+        }
+    });
 
     view()
         .absolute()
@@ -544,7 +743,7 @@ fn selection_indicator_pill(
                 .origin_center()
                 .bg(move || {
                     if disabled {
-                        FluentColors::accent_disabled()
+                        FluentColors::text_disabled()
                     } else {
                         FluentColors::accent_default()
                     }
@@ -561,6 +760,7 @@ fn branch_chevron_button(
     disabled: bool,
     row_pressed: Signal<bool>,
     chevron_hovered: Signal<bool>,
+    on_toggle: impl Fn() + 'static,
 ) -> impl IntoElement {
     let initial_deg = if expanded.get_untracked() {
         TREE_CHEVRON_EXPANDED_DEG
@@ -569,6 +769,7 @@ fn branch_chevron_button(
     };
     let chevron_deg = animated_value(initial_deg);
     let last_expanded = stored(expanded.get_untracked());
+    let chevron_pressed = signal(false);
 
     effect(move || {
         let is_exp = expanded.get();
@@ -591,10 +792,10 @@ fn branch_chevron_button(
     let glyph = canvas(move || {
         let ink = resolve_color(if disabled {
             FluentColors::text_disabled()
-        } else if row_pressed.get() {
-            FluentColors::text_tertiary()
-        } else {
+        } else if row_pressed.get() || chevron_pressed.get() {
             FluentColors::text_secondary()
+        } else {
+            FluentColors::text_primary()
         });
         paint_segoe_glyph(SegoeGlyph::ChevronRightMed, TREE_CHEVRON_GLYPH_SIZE, ink)
     })
@@ -618,15 +819,25 @@ fn branch_chevron_button(
         .items_center()
         .justify_center()
         .focusable(false)
+        .accessibility_elements_hidden(true)
         .on_mouse_enter(move |_: &MouseEvent| {
             if !disabled {
                 chevron_hovered.set(true);
             }
         })
-        .on_mouse_leave(move |_: &MouseEvent| chevron_hovered.set(false))
+        .on_mouse_leave(move |_: &MouseEvent| {
+            chevron_hovered.set(false);
+            chevron_pressed.set(false);
+        })
+        .on_press_down(move |_: &PressEvent| {
+            if !disabled {
+                chevron_pressed.set(true);
+            }
+        })
+        .on_press_up(move |_: &PressEvent| chevron_pressed.set(false))
         .on_press(move |_: &PressEvent| {
             if !disabled {
-                expanded.set(!expanded.get_untracked());
+                on_toggle();
             }
         })
         .child(rotating_glyph)
@@ -635,14 +846,58 @@ fn branch_chevron_button(
 /// Shared reactive state passed through recursive subtree rendering.
 struct TreeContext<T: Clone + PartialEq + 'static> {
     flat: Rc<Vec<FlatTreeNode<T>>>,
-    expanded_flags: Rc<Vec<Signal<bool>>>,
-    item_refs: Rc<Vec<ElementRef>>,
+    roots: Rc<Vec<usize>>,
+    expanded_flags: Rc<Vec<Option<Signal<bool>>>>,
+    item_refs: Vec<ElementRef>,
     focused_node: Signal<Option<usize>>,
     last_focused_node: Signal<Option<usize>>,
     tab_stop_node: Memo<Option<usize>>,
     is_selected_fn: Rc<dyn Fn(&T) -> bool>,
     on_activate: Rc<dyn Fn(T)>,
     mode: TreeSelectionMode,
+}
+
+impl<T: Clone + PartialEq + 'static> TreeContext<T> {
+    #[inline]
+    fn is_expanded_untracked(&self, idx: usize) -> bool {
+        self.expanded_flags
+            .get(idx)
+            .copied()
+            .flatten()
+            .is_some_and(|sig| sig.get_untracked())
+    }
+
+    fn focus_node(&self, idx: usize) {
+        self.focused_node.set(Some(idx));
+        self.last_focused_node.set(Some(idx));
+        if let Some(item_ref) = self.item_refs.get(idx) {
+            item_ref.focus();
+        }
+    }
+
+    /// Updates a branch's expanded state; if collapsing would unmount the currently focused
+    /// descendant, rescues keyboard focus onto the collapsed branch first.
+    fn set_branch_expanded(&self, idx: usize, next: bool) {
+        let Some(node) = self.flat.get(idx) else {
+            return;
+        };
+        if node.disabled {
+            return;
+        }
+        let Some(expanded_sig) = self.expanded_flags[idx] else {
+            return;
+        };
+        if expanded_sig.get_untracked() == next {
+            return;
+        }
+        if !next
+            && let Some(focused) = self.focused_node.get_untracked()
+            && is_descendant_of(&self.flat, focused, idx)
+        {
+            self.focus_node(idx);
+        }
+        expanded_sig.set(next);
+    }
 }
 
 fn render_subtree<T: Clone + PartialEq + 'static>(
@@ -665,18 +920,17 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
     let pressed = signal(false);
     let chevron_hovered = signal(false);
 
-    let val_for_sel = node.id.clone();
-    let sel_fn = Rc::clone(&ctx.is_selected_fn);
-    let is_selected: Rc<dyn Fn() -> bool> = Rc::new(move || sel_fn(&val_for_sel));
+    // Per-row memo: evaluates selection once per row and deduplicates unchanged `bool` results
+    // so unaffected rows skip bg/indicator/checkbox/a11y updates on selection changes.
+    let is_selected = {
+        let flat = Rc::clone(&ctx.flat);
+        let sel_fn = Rc::clone(&ctx.is_selected_fn);
+        computed(move || sel_fn(&flat[idx].id))
+    };
 
-    let val_for_press = node.id.clone();
-    let activate_press = Rc::clone(&ctx.on_activate);
     let focused_node = ctx.focused_node;
     let last_focused_node = ctx.last_focused_node;
     let tab_stop_node = ctx.tab_stop_node;
-
-    let sel_bg = Rc::clone(&is_selected);
-    let sel_a11y = Rc::clone(&is_selected);
     let a11y_label = label.clone();
 
     let mut backplate = view()
@@ -691,10 +945,11 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
         .flex_row()
         .items_center()
         .bg(move || {
-            let selected = sel_bg();
             if disabled {
-                FluentColors::subtle_disabled()
-            } else if selected {
+                return FluentColors::subtle_disabled();
+            }
+            let selected = is_selected.get();
+            if selected {
                 if pressed.get() {
                     FluentColors::subtle_secondary()
                 } else if hovered.get() {
@@ -722,25 +977,23 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
 
     match mode {
         TreeSelectionMode::Single => {
-            backplate = backplate.child(selection_indicator_pill(
-                Rc::clone(&is_selected),
-                pressed,
-                disabled,
-            ));
+            backplate = backplate.child(selection_indicator_pill(is_selected, pressed, disabled));
         }
         TreeSelectionMode::Multi => {
             backplate = backplate.child(view().ml(px(SPACE_S)).mr(px(4.0)).flex_shrink(0.0).child(
-                multi_check_indicator(Rc::clone(&is_selected), hovered, pressed, disabled),
+                multi_check_indicator(is_selected, hovered, pressed, disabled),
             ));
         }
     }
 
-    if is_branch {
+    if let Some(exp_sig) = expanded_sig {
+        let ctx_toggle = Rc::clone(&ctx);
         backplate = backplate.child(branch_chevron_button(
-            expanded_sig,
+            exp_sig,
             disabled,
             pressed,
             chevron_hovered,
+            move || ctx_toggle.set_branch_expanded(idx, !exp_sig.get_untracked()),
         ));
     } else {
         // Reserve the exact `24px` chevron column width so leaf labels align cleanly with siblings.
@@ -768,7 +1021,11 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
 
     content_row = content_row.child(
         text(label)
+            .flex_1()
+            .min_w(px(0.0))
+            .truncate()
             .text_size(px(TYPE_BODY))
+            .line_height(px(LINE_HEIGHT_BODY))
             .font_weight(FontWeight::NORMAL)
             .text_color(move || {
                 if disabled {
@@ -783,7 +1040,8 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
 
     backplate = backplate.child(content_row);
 
-    let row = view()
+    let ctx_press = Rc::clone(&ctx);
+    let mut row = view()
         .element_ref(&item_ref)
         .w_full()
         .min_h(px(TREE_ITEM_HEIGHT))
@@ -791,17 +1049,16 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
         .py(px(TREE_ITEM_BACKPLATE_MARGIN_Y))
         .flex_col()
         .rounded(px(CONTROL_CORNER_RADIUS))
-        .focusable(move || !disabled && tab_stop_node.get() == Some(idx))
         .disabled(disabled)
         .role(AccessibilityRole::TreeItem)
         .accessibility_level((depth + 1) as u32)
         .label(a11y_label)
         .accessibility_state(move || {
-            let selected = sel_a11y();
+            let selected = is_selected.get();
             AccessibilityState {
                 disabled,
                 selected,
-                expanded: is_branch.then(|| expanded_sig.get()),
+                expanded: expanded_sig.map(|sig| sig.get()),
                 checked: (mode == TreeSelectionMode::Multi).then_some(if selected {
                     Checked::True
                 } else {
@@ -836,30 +1093,48 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
                 focused_node.set(None);
             }
         })
-        .on_press(move || {
-            if chevron_hovered.get_untracked() {
+        .on_press(move |e: &PressEvent| {
+            if e.clicks > 0 && chevron_hovered.get_untracked() {
                 return;
             }
             if !disabled {
-                focused_node.set(Some(idx));
-                last_focused_node.set(Some(idx));
-                item_ref.focus();
-                activate_press(val_for_press.clone());
+                ctx_press.focus_node(idx);
+                (ctx_press.on_activate)(ctx_press.flat[idx].id.clone());
             }
         })
         .child(backplate);
 
-    if !is_branch {
-        return row.into_element();
+    row = if disabled {
+        row.focusable(false)
+    } else {
+        row.focusable(move || tab_stop_node.get() == Some(idx))
+    };
+
+    if is_branch && !disabled {
+        let ctx_a11y = Rc::clone(&ctx);
+        let action = |name: &str| AccessibilityActionDef {
+            name: name.into(),
+            label: None,
+        };
+        row = row
+            .accessibility_actions(vec![action("expand"), action("collapse")])
+            .on_accessibility_action(move |name: &str| match name {
+                "expand" => ctx_a11y.set_branch_expanded(idx, true),
+                "collapse" => ctx_a11y.set_branch_expanded(idx, false),
+                _ => {}
+            });
     }
 
-    let children_indices = node.children.clone();
+    let Some(exp_sig) = expanded_sig else {
+        return row.into_element();
+    };
+
     let ctx_children = Rc::clone(&ctx);
     let children_slot = when(
-        move || expanded_sig.get(),
+        move || exp_sig.get(),
         move || {
             let mut col = view().w_full().flex_col();
-            for &child_idx in &children_indices {
+            for &child_idx in &ctx_children.flat[idx].children {
                 col = col.child(render_subtree(Rc::clone(&ctx_children), child_idx));
             }
             col
@@ -881,8 +1156,10 @@ fn tree_view_inner<T: Clone + PartialEq + 'static>(
     on_activate: Rc<dyn Fn(T)>,
 ) -> impl IntoElement {
     let (flat, roots) = flatten_tree(nodes);
-    let expanded_flags: Vec<Signal<bool>> =
-        flat.iter().map(|n| signal(n.initially_expanded)).collect();
+    let expanded_flags: Vec<Option<Signal<bool>>> = flat
+        .iter()
+        .map(|n| n.is_branch().then(|| signal(n.initially_expanded)))
+        .collect();
     let item_refs: Vec<ElementRef> = (0..flat.len()).map(|_| element_ref()).collect();
     let focused_node: Signal<Option<usize>> = signal(None);
     let last_focused_node: Signal<Option<usize>> = signal(None);
@@ -890,7 +1167,6 @@ fn tree_view_inner<T: Clone + PartialEq + 'static>(
     let flat_rc = Rc::new(flat);
     let roots_rc = Rc::new(roots);
     let expanded_rc = Rc::new(expanded_flags);
-    let refs_rc = Rc::new(item_refs);
 
     let tab_stop_node = {
         let flat = Rc::clone(&flat_rc);
@@ -898,36 +1174,43 @@ fn tree_view_inner<T: Clone + PartialEq + 'static>(
         let expanded = Rc::clone(&expanded_rc);
         let is_selected_fn = Rc::clone(&is_selected_fn);
         computed(move || {
-            let snap: Vec<bool> = expanded.iter().map(|s| s.get()).collect();
-            let visible = visible_node_indices(&flat, &roots, &snap);
-            let selected_idx = visible
-                .iter()
-                .copied()
-                .find(|&idx| !flat[idx].disabled && is_selected_fn(&flat[idx].id));
-            roving_stop_node(
+            let is_exp = |idx: usize| expanded[idx].is_some_and(|s| s.get());
+            resolve_roving_stop_with(
                 &flat,
-                &visible,
+                &roots,
                 mode,
                 focused_node.get(),
-                selected_idx,
                 last_focused_node.get(),
+                &is_exp,
+                &*is_selected_fn,
             )
         })
     };
 
-    // Keyboard navigation while any tree item holds focus:
-    // - Up / Down / Home / End: move across visible flattened enabled rows.
+    let ctx = Rc::new(TreeContext {
+        flat: flat_rc,
+        roots: roots_rc,
+        expanded_flags: expanded_rc,
+        item_refs,
+        focused_node,
+        last_focused_node,
+        tab_stop_node,
+        is_selected_fn,
+        on_activate,
+        mode,
+    });
+
+    // Register keyboard navigation bindings once when focus enters the tree and clean them up
+    // when focus leaves (avoiding teardown/re-registration on every row-to-row arrow press):
+    // - Up / Down / Home / End: move across visible flattened enabled rows in `O(depth)`.
     // - Right: expand collapsed branch, or move to first enabled child if expanded.
     // - Left: collapse expanded branch, or move to nearest enabled ancestor.
     // - Enter / Space: select (Single) or toggle (Multi) the focused row.
+    let has_focus = computed(move || focused_node.get().is_some());
     {
-        let flat = Rc::clone(&flat_rc);
-        let roots = Rc::clone(&roots_rc);
-        let expanded = Rc::clone(&expanded_rc);
-        let refs = Rc::clone(&refs_rc);
-        let on_activate = Rc::clone(&on_activate);
+        let ctx_keys = Rc::clone(&ctx);
         effect(move || {
-            if focused_node.get().is_none() {
+            if !has_focus.get() {
                 return;
             }
             let nav_opts = KeyOptions {
@@ -943,130 +1226,97 @@ fn tree_view_inner<T: Clone + PartialEq + 'static>(
                 ..Default::default()
             };
 
-            let focus_idx: Rc<dyn Fn(usize)> = {
-                let refs = Rc::clone(&refs);
-                Rc::new(move |next: usize| {
-                    focused_node.set(Some(next));
-                    last_focused_node.set(Some(next));
-                    refs[next].focus();
-                })
-            };
-
             {
-                let flat = Rc::clone(&flat);
-                let roots = Rc::clone(&roots);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("up", nav_opts, move |_| {
-                    if let Some(cur) = focused_node.get_untracked() {
-                        let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                        let visible = visible_node_indices(&flat, &roots, &snap);
-                        if let Some(prev) = prev_visible_enabled(&flat, &visible, cur) {
-                            focus_idx(prev);
+                    if let Some(cur) = ctx.focused_node.get_untracked() {
+                        let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                        if let Some(prev) =
+                            prev_visible_enabled_with(&ctx.flat, &ctx.roots, cur, &is_exp)
+                        {
+                            ctx.focus_node(prev);
                         }
                     }
                 });
             }
             {
-                let flat = Rc::clone(&flat);
-                let roots = Rc::clone(&roots);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("down", nav_opts, move |_| {
-                    if let Some(cur) = focused_node.get_untracked() {
-                        let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                        let visible = visible_node_indices(&flat, &roots, &snap);
-                        if let Some(next) = next_visible_enabled(&flat, &visible, cur) {
-                            focus_idx(next);
+                    if let Some(cur) = ctx.focused_node.get_untracked() {
+                        let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                        if let Some(next) =
+                            next_visible_enabled_with(&ctx.flat, &ctx.roots, cur, &is_exp)
+                        {
+                            ctx.focus_node(next);
                         }
                     }
                 });
             }
             {
-                let flat = Rc::clone(&flat);
-                let roots = Rc::clone(&roots);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("home", single_opts, move |_| {
-                    let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                    let visible = visible_node_indices(&flat, &roots, &snap);
-                    if let Some(first) = first_visible_enabled(&flat, &visible) {
-                        focus_idx(first);
+                    let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                    if let Some(first) = first_visible_enabled_with(&ctx.flat, &ctx.roots, &is_exp)
+                    {
+                        ctx.focus_node(first);
                     }
                 });
             }
             {
-                let flat = Rc::clone(&flat);
-                let roots = Rc::clone(&roots);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("end", single_opts, move |_| {
-                    let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                    let visible = visible_node_indices(&flat, &roots, &snap);
-                    if let Some(last) = last_visible_enabled(&flat, &visible) {
-                        focus_idx(last);
+                    let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                    if let Some(last) = last_visible_enabled_with(&ctx.flat, &ctx.roots, &is_exp) {
+                        ctx.focus_node(last);
                     }
                 });
             }
             {
-                let flat = Rc::clone(&flat);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("right", single_opts, move |_| {
-                    if let Some(cur) = focused_node.get_untracked() {
-                        let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                        match resolve_right_key(&flat, &snap, cur) {
-                            Some(TreeRightAction::Expand(idx)) => expanded[idx].set(true),
-                            Some(TreeRightAction::Focus(child)) => focus_idx(child),
+                    if let Some(cur) = ctx.focused_node.get_untracked() {
+                        let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                        match resolve_right_key_with(&ctx.flat, cur, &is_exp) {
+                            Some(TreeRightAction::Expand(idx)) => {
+                                ctx.set_branch_expanded(idx, true)
+                            }
+                            Some(TreeRightAction::Focus(child)) => ctx.focus_node(child),
                             None => {}
                         }
                     }
                 });
             }
             {
-                let flat = Rc::clone(&flat);
-                let expanded = Rc::clone(&expanded);
-                let focus_idx = Rc::clone(&focus_idx);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with("left", single_opts, move |_| {
-                    if let Some(cur) = focused_node.get_untracked() {
-                        let snap: Vec<bool> = expanded.iter().map(|s| s.get_untracked()).collect();
-                        match resolve_left_key(&flat, &snap, cur) {
-                            Some(TreeLeftAction::Collapse(idx)) => expanded[idx].set(false),
-                            Some(TreeLeftAction::Focus(parent)) => focus_idx(parent),
+                    if let Some(cur) = ctx.focused_node.get_untracked() {
+                        let is_exp = |idx: usize| ctx.is_expanded_untracked(idx);
+                        match resolve_left_key_with(&ctx.flat, cur, &is_exp) {
+                            Some(TreeLeftAction::Collapse(idx)) => {
+                                ctx.set_branch_expanded(idx, false);
+                            }
+                            Some(TreeLeftAction::Focus(parent)) => ctx.focus_node(parent),
                             None => {}
                         }
                     }
                 });
             }
             for key in ["enter", "space"] {
-                let flat = Rc::clone(&flat);
-                let activate = Rc::clone(&on_activate);
+                let ctx = Rc::clone(&ctx_keys);
                 on_key_with(key, single_opts, move |_| {
-                    if let Some(cur) = focused_node.get_untracked()
-                        && let Some(node) = flat.get(cur)
+                    if let Some(cur) = ctx.focused_node.get_untracked()
+                        && let Some(node) = ctx.flat.get(cur)
                         && !node.disabled
                     {
-                        activate(node.id.clone());
+                        (ctx.on_activate)(node.id.clone());
                     }
                 });
             }
         });
     }
 
-    let ctx = Rc::new(TreeContext {
-        flat: flat_rc,
-        expanded_flags: expanded_rc,
-        item_refs: refs_rc,
-        focused_node,
-        last_focused_node,
-        tab_stop_node,
-        is_selected_fn,
-        on_activate,
-        mode,
-    });
-
     let mut tree = view().w_full().flex_col().role(AccessibilityRole::Tree);
-    for &root_idx in roots_rc.iter() {
+    for &root_idx in ctx.roots.iter() {
         tree = tree.child(render_subtree(Rc::clone(&ctx), root_idx));
     }
     tree
@@ -1134,6 +1384,32 @@ mod tests {
         ]
     }
 
+    fn visible_node_indices<T: Clone + PartialEq + 'static>(
+        flat: &[FlatTreeNode<T>],
+        roots: &[usize],
+        expanded: &[bool],
+    ) -> Vec<usize> {
+        fn walk<T: Clone + PartialEq + 'static>(
+            flat: &[FlatTreeNode<T>],
+            idx: usize,
+            expanded: &[bool],
+            vis: &mut Vec<usize>,
+        ) {
+            vis.push(idx);
+            if expanded.get(idx).copied().unwrap_or(false) {
+                for &child in &flat[idx].children {
+                    walk(flat, child, expanded, vis);
+                }
+            }
+        }
+
+        let mut vis = Vec::with_capacity(flat.len());
+        for &root in roots {
+            walk(flat, root, expanded, &mut vis);
+        }
+        vis
+    }
+
     #[test]
     fn tree_geometry_and_indentation_match_winui3_spec() {
         assert_eq!(TREE_ITEM_HEIGHT, 32.0);
@@ -1149,8 +1425,11 @@ mod tests {
         assert_eq!(TREE_ICON_SIZE, 16.0);
         assert_eq!(TREE_CONTENT_GAP, 8.0);
         assert_eq!(CHECKBOX_SIZE, 20.0);
+        assert_eq!(LINE_HEIGHT_BODY, 20.0);
         assert_eq!(NAV_INDICATOR_WIDTH, 3.0);
         assert_eq!(NAV_INDICATOR_HEIGHT, 16.0);
+        assert_eq!(TREE_INDICATOR_RADIUS, 2.0);
+        assert_eq!(TREE_INDICATOR_PRESS_SCALE_Y, 0.625);
         assert_eq!(SegoeGlyph::ChevronRightMed.codepoint(), '\u{E974}');
         assert_eq!(SegoeGlyph::CheckMark.codepoint(), '\u{E73E}');
 
@@ -1168,35 +1447,58 @@ mod tests {
         assert_eq!(flat[0].id, "workspace");
         assert_eq!(flat[0].depth, 0);
         assert_eq!(flat[0].parent, None);
+        assert_eq!(flat[0].sibling_index, 0);
         assert_eq!(flat[0].children, vec![1, 3]);
         assert!(flat[0].initially_expanded);
 
         assert_eq!(flat[1].id, "crates");
         assert_eq!(flat[1].depth, 1);
         assert_eq!(flat[1].parent, Some(0));
+        assert_eq!(flat[1].sibling_index, 0);
         assert_eq!(flat[1].children, vec![2]);
         assert!(!flat[1].initially_expanded);
 
         assert_eq!(flat[2].id, "fluent-ui");
         assert_eq!(flat[2].depth, 2);
         assert_eq!(flat[2].parent, Some(1));
+        assert_eq!(flat[2].sibling_index, 0);
         assert!(!flat[2].is_branch());
+        assert_eq!(flat[3].sibling_index, 1);
+        assert_eq!(flat[4].sibling_index, 1);
+
+        assert!(is_descendant_of(&flat, 1, 0));
+        assert!(is_descendant_of(&flat, 2, 0));
+        assert!(is_descendant_of(&flat, 2, 1));
+        assert!(!is_descendant_of(&flat, 0, 0));
+        assert!(!is_descendant_of(&flat, 4, 0));
 
         let mut expanded: Vec<bool> = flat.iter().map(|n| n.initially_expanded).collect();
         // Initially: workspace (0) expanded -> crates (1) & cargo (3) visible; crates & docs collapsed.
         let vis = visible_node_indices(&flat, &roots, &expanded);
         assert_eq!(vis, vec![0, 1, 3, 4]);
+        for idx in 0..flat.len() {
+            assert_eq!(
+                is_node_visible_with(&flat, idx, &|i| expanded[i]),
+                vis.contains(&idx)
+            );
+        }
 
         // Expanding `crates` (1) reveals `fluent-ui` (2).
         expanded[1] = true;
-        assert_eq!(
-            visible_node_indices(&flat, &roots, &expanded),
-            vec![0, 1, 2, 3, 4]
-        );
+        let vis = visible_node_indices(&flat, &roots, &expanded);
+        assert_eq!(vis, vec![0, 1, 2, 3, 4]);
+        for idx in 0..flat.len() {
+            assert_eq!(
+                is_node_visible_with(&flat, idx, &|i| expanded[i]),
+                vis.contains(&idx)
+            );
+        }
 
         // Collapsing `workspace` (0) hides both `crates` and its expanded descendant `fluent-ui`.
         expanded[0] = false;
-        assert_eq!(visible_node_indices(&flat, &roots, &expanded), vec![0, 4]);
+        let vis = visible_node_indices(&flat, &roots, &expanded);
+        assert_eq!(vis, vec![0, 4]);
+        assert!(!is_node_visible_with(&flat, 2, &|i| expanded[i]));
 
         // Expanding `docs` (4) reveals `design` (5) and `readme` (6).
         expanded[4] = true;
@@ -1213,63 +1515,239 @@ mod tests {
 
         // Right on collapsed branch `crates` (1) -> Expand(1).
         assert_eq!(
-            resolve_right_key(&flat, &expanded, 1),
+            resolve_right_key_with(&flat, 1, &|i| expanded[i]),
             Some(TreeRightAction::Expand(1))
         );
         expanded[1] = true;
         // Right on expanded branch `crates` (1) -> Focus first child `fluent-ui` (2).
         assert_eq!(
-            resolve_right_key(&flat, &expanded, 1),
+            resolve_right_key_with(&flat, 1, &|i| expanded[i]),
             Some(TreeRightAction::Focus(2))
         );
         // Right on leaf `fluent-ui` (2) -> None.
-        assert_eq!(resolve_right_key(&flat, &expanded, 2), None);
+        assert_eq!(resolve_right_key_with(&flat, 2, &|i| expanded[i]), None);
 
         // Left on leaf `fluent-ui` (2) -> Focus parent `crates` (1).
         assert_eq!(
-            resolve_left_key(&flat, &expanded, 2),
+            resolve_left_key_with(&flat, 2, &|i| expanded[i]),
             Some(TreeLeftAction::Focus(1))
         );
         // Left on expanded branch `crates` (1) -> Collapse(1).
         assert_eq!(
-            resolve_left_key(&flat, &expanded, 1),
+            resolve_left_key_with(&flat, 1, &|i| expanded[i]),
             Some(TreeLeftAction::Collapse(1))
         );
         expanded[1] = false;
         // Left on collapsed branch `crates` (1) -> Focus parent `workspace` (0).
         assert_eq!(
-            resolve_left_key(&flat, &expanded, 1),
+            resolve_left_key_with(&flat, 1, &|i| expanded[i]),
             Some(TreeLeftAction::Focus(0))
         );
 
+        let is_exp = |i: usize| expanded[i];
         let vis = visible_node_indices(&flat, &roots, &expanded);
         assert_eq!(vis, vec![0, 1, 3, 4]);
-        assert_eq!(next_visible_enabled(&flat, &vis, 1), Some(3));
-        assert_eq!(prev_visible_enabled(&flat, &vis, 3), Some(1));
-        assert_eq!(first_visible_enabled(&flat, &vis), Some(0));
-        assert_eq!(last_visible_enabled(&flat, &vis), Some(4));
         assert_eq!(
-            roving_stop_node(
+            next_visible_enabled_with(&flat, &roots, 1, &is_exp),
+            Some(3)
+        );
+        assert_eq!(
+            next_visible_enabled_with(&flat, &roots, 3, &is_exp),
+            Some(4)
+        );
+        assert_eq!(
+            next_visible_enabled_with(&flat, &roots, 4, &is_exp),
+            Some(4)
+        );
+        assert_eq!(
+            prev_visible_enabled_with(&flat, &roots, 4, &is_exp),
+            Some(3)
+        );
+        assert_eq!(
+            prev_visible_enabled_with(&flat, &roots, 3, &is_exp),
+            Some(1)
+        );
+        assert_eq!(
+            prev_visible_enabled_with(&flat, &roots, 0, &is_exp),
+            Some(0)
+        );
+        assert_eq!(first_visible_enabled_with(&flat, &roots, &is_exp), Some(0));
+        assert_eq!(last_visible_enabled_with(&flat, &roots, &is_exp), Some(4));
+
+        // Single mode prefers visible selected over last_focused.
+        assert_eq!(
+            resolve_roving_stop_with(
                 &flat,
-                &vis,
+                &roots,
                 TreeSelectionMode::Single,
                 None,
-                Some(3),
-                Some(1)
+                Some(1),
+                &is_exp,
+                &|id| *id == "cargo",
             ),
             Some(3)
         );
-        // Hidden selected node falls back to last focused visible node.
+        // Multi mode prefers visible last_focused over selected.
         assert_eq!(
-            roving_stop_node(
+            resolve_roving_stop_with(
                 &flat,
-                &vis,
-                TreeSelectionMode::Single,
+                &roots,
+                TreeSelectionMode::Multi,
                 None,
-                Some(2),
-                Some(1)
+                Some(1),
+                &is_exp,
+                &|id| *id == "cargo",
             ),
             Some(1)
+        );
+        // Hidden selected node (`fluent-ui` under collapsed `crates`) falls back to last_focused.
+        assert_eq!(
+            resolve_roving_stop_with(
+                &flat,
+                &roots,
+                TreeSelectionMode::Single,
+                None,
+                Some(1),
+                &is_exp,
+                &|id| *id == "fluent-ui",
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn tree_disabled_skipping_and_hidden_ancestor_recovery() {
+        let nodes = vec![
+            TreeNode::leaf("disabled-root", "Disabled Root").with_disabled(true),
+            TreeNode::branch(
+                "parent",
+                "Parent",
+                vec![
+                    TreeNode::leaf("disabled-child", "Disabled Child").with_disabled(true),
+                    TreeNode::branch(
+                        "disabled-mid",
+                        "Disabled Branch",
+                        vec![TreeNode::leaf("grandchild", "Grandchild")],
+                    )
+                    .with_expanded(true)
+                    .with_disabled(true),
+                    TreeNode::leaf("enabled-child", "Enabled Child"),
+                ],
+            )
+            .with_expanded(true),
+            TreeNode::leaf("disabled-tail", "Disabled Tail").with_disabled(true),
+        ];
+        let (flat, roots) = flatten_tree(nodes);
+        // Indices: 0=disabled-root, 1=parent, 2=disabled-child, 3=disabled-mid,
+        //          4=grandchild, 5=enabled-child, 6=disabled-tail.
+        let mut expanded: Vec<bool> = flat.iter().map(|n| n.initially_expanded).collect();
+
+        assert_eq!(
+            first_visible_enabled_with(&flat, &roots, &|i| expanded[i]),
+            Some(1)
+        );
+        assert_eq!(
+            last_visible_enabled_with(&flat, &roots, &|i| expanded[i]),
+            Some(5)
+        );
+        // Down from `parent` (1) skips `disabled-child` (2) and `disabled-mid` (3) -> `grandchild` (4).
+        assert_eq!(
+            next_visible_enabled_with(&flat, &roots, 1, &|i| expanded[i]),
+            Some(4)
+        );
+        // Up from `grandchild` (4) skips `disabled-mid` (3) and `disabled-child` (2) -> `parent` (1).
+        assert_eq!(
+            prev_visible_enabled_with(&flat, &roots, 4, &|i| expanded[i]),
+            Some(1)
+        );
+        // Right on expanded `parent` (1) skips `disabled-child` (2) & `disabled-mid` (3) -> `enabled-child` (5).
+        assert_eq!(
+            resolve_right_key_with(&flat, 1, &|i| expanded[i]),
+            Some(TreeRightAction::Focus(5))
+        );
+        // Left on `grandchild` (4) skips disabled parent `disabled-mid` (3) -> `parent` (1).
+        assert_eq!(
+            resolve_left_key_with(&flat, 4, &|i| expanded[i]),
+            Some(TreeLeftAction::Focus(1))
+        );
+        // Right/Left on disabled node are no-ops.
+        assert_eq!(resolve_right_key_with(&flat, 3, &|i| expanded[i]), None);
+        assert_eq!(resolve_left_key_with(&flat, 3, &|i| expanded[i]), None);
+
+        // Collapsing `parent` (1) while cursor was on `grandchild` (4) recovers cleanly to `parent` (1).
+        expanded[1] = false;
+        assert_eq!(
+            prev_visible_enabled_with(&flat, &roots, 4, &|i| expanded[i]),
+            Some(1)
+        );
+        assert_eq!(
+            next_visible_enabled_with(&flat, &roots, 4, &|i| expanded[i]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn tree_empty_and_all_disabled_safety() {
+        let (empty_flat, empty_roots) = flatten_tree(Vec::<TreeNode<&'static str>>::new());
+        assert!(empty_flat.is_empty());
+        assert!(empty_roots.is_empty());
+        assert_eq!(
+            first_visible_enabled_with(&empty_flat, &empty_roots, &|_| false),
+            None
+        );
+        assert_eq!(
+            last_visible_enabled_with(&empty_flat, &empty_roots, &|_| false),
+            None
+        );
+        assert_eq!(
+            next_visible_enabled_with(&empty_flat, &empty_roots, 0, &|_| false),
+            None
+        );
+        assert_eq!(
+            prev_visible_enabled_with(&empty_flat, &empty_roots, 0, &|_| false),
+            None
+        );
+        assert_eq!(resolve_right_key_with(&empty_flat, 0, &|_| false), None);
+        assert_eq!(resolve_left_key_with(&empty_flat, 0, &|_| false), None);
+        assert_eq!(
+            resolve_roving_stop_with(
+                &empty_flat,
+                &empty_roots,
+                TreeSelectionMode::Single,
+                Some(0),
+                Some(0),
+                &|_| false,
+                &|_| true,
+            ),
+            None
+        );
+        assert!(!is_descendant_of(&empty_flat, 0, 0));
+
+        let (dis_flat, dis_roots) = flatten_tree(vec![
+            TreeNode::branch("a", "A", vec![TreeNode::leaf("b", "B").with_disabled(true)])
+                .with_expanded(true)
+                .with_disabled(true),
+        ]);
+        let exp = [true, false];
+        assert_eq!(
+            first_visible_enabled_with(&dis_flat, &dis_roots, &|i| exp[i]),
+            None
+        );
+        assert_eq!(
+            last_visible_enabled_with(&dis_flat, &dis_roots, &|i| exp[i]),
+            None
+        );
+        assert_eq!(
+            resolve_roving_stop_with(
+                &dis_flat,
+                &dis_roots,
+                TreeSelectionMode::Multi,
+                Some(0),
+                Some(1),
+                &|i| exp[i],
+                &|_| true,
+            ),
+            None
         );
     }
 

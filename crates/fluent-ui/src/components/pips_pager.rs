@@ -1,22 +1,25 @@
 //! Official Microsoft WinUI 3 `PipsPager` (`PipsPager.xaml` & `PipsPager_themeresources.xaml`).
 //!
 //! Fidelity guarantees:
-//! - Horizontal row (`items_center`, `4px` gap) with optional `20×20px` subtle previous (`◀`
+//! - Horizontal row (`items_center`, `4px` gap) with optional `20×20px` transparent previous (`◀`
 //!   [`SegoeGlyph::CaretLeftSolid8`]) and next (`▶` [`SegoeGlyph::CaretRightSolid8`]) navigation
-//!   buttons (`8px` glyph, `0.875` press scale per `PipsPagerNavigationButtonScalePressed`,
-//!   completely collapsed/hidden at the first/last page while preserving column alignment).
-//! - Sliding viewport of at most `max_visible_pips` (`5` default when `0`) circular pip buttons
-//!   (`12×12px` hit target, `0px` gap -> `12px` pitch):
+//!   buttons (`8px` glyph mirrored in RTL per `MirroredWhenRightToLeft="True"`,
+//!   `ControlStrongFillColorDefault` resting / `TextFillColorSecondary` hover & press, `0.875`
+//!   press scale per `PipsPagerNavigationButtonScalePressed`, hidden with `PointerEvents::None`
+//!   at the first/last page while preserving centered horizontal alignment).
+//! - Sliding viewport of at most `max_visible_pips` (`5` default when `0`) fixed-slot circular
+//!   pip buttons (`12×12px` hit target, `0px` gap -> `12px` pitch, zero DOM teardown on page
+//!   change):
 //!   - Exact WinUI 3 `PipsPager_themeresources.xaml` (lines 15–18 & 45–48) brushes:
 //!     - Resting normal & selected pip: `ControlStrongFillColorDefault`
 //!       (`PipsPagerSelectionIndicatorForeground` / `PipsPagerSelectionIndicatorForegroundSelected`).
 //!     - Hover & pressed pip: `TextFillColorSecondary`
 //!       (`PipsPagerSelectionIndicatorForegroundPointerOver` / `Pressed`).
-//!   - Smooth GPU pip diameter scaling (`4px` uniform unselected <-> `6px` selected/hovered) over
-//!     `167ms` (`DURATION_FAST_MS`, `ControlFastOutSlowIn` `(0, 0, 0, 1)`), snapping instantly
-//!     (`0ms`) when `reduce_motion()` is active.
+//!   - Smooth GPU pip diameter scaling (`4px` unselected / pressed <-> `6px` selected / hovered)
+//!     over `167ms` (`DURATION_FAST_MS`, `ControlFastOutSlowIn` `(0, 0, 0, 1)`), snapping
+//!     instantly (`0ms`) when `reduce_motion()` is active.
 //! - Keyboard navigation (`Left`/`Right`/`Home`/`End`), WinUI 3 [`focus_ring`], and UIA
-//!   `Navigation` role with live `Page X of Y` value reporting.
+//!   `Navigation` role with live `Page X of Y` container value and per-pip accessible labels.
 
 use crate::{
     primitives::{
@@ -29,7 +32,8 @@ use crate::{
     },
 };
 use nsh_core::{
-    AccessibilityActionDef, AccessibilityRole, AccessibilityState, AccessibilityValue, MouseEvent,
+    AccessibilityActionDef, AccessibilityCurrent, AccessibilityRole, AccessibilityState,
+    AccessibilityValue, MouseEvent, PressEvent,
     element::{AdaptiveColor, canvas, color as resolve_color, layout_rtl},
     geometry::{Axis, px},
     keymap::When,
@@ -97,6 +101,32 @@ pub(crate) fn pip_dot_diameter(is_selected: bool, is_hovered: bool) -> f32 {
     }
 }
 
+/// Computes the rendered dot diameter across resting, hover, and pressed states matching
+/// WinUI 3 `PipsPager_themeresources.xaml` (`Pressed` shrinks back to `4px`).
+#[inline]
+pub(crate) fn pip_dot_diameter_for_state(
+    is_selected: bool,
+    is_hovered: bool,
+    is_pressed: bool,
+) -> f32 {
+    if is_pressed {
+        PIP_NORMAL_SIZE
+    } else {
+        pip_dot_diameter(is_selected, is_hovered)
+    }
+}
+
+/// Formats the accessible label for 0-based `page_idx` out of `page_count` pages.
+#[inline]
+pub(crate) fn format_page_label(page_idx: usize, page_count: usize) -> SharedString {
+    if page_count == 0 {
+        SharedString::new_static("Pages")
+    } else {
+        let page = clamp_page(page_count, page_idx) + 1;
+        SharedString::from(format!("Page {page} of {page_count}"))
+    }
+}
+
 /// Returns `true` when the previous-page navigation button should be collapsed/hidden.
 #[inline]
 pub(crate) fn prev_nav_hidden(page_count: usize, selected_page: usize) -> bool {
@@ -111,30 +141,43 @@ pub(crate) fn next_nav_hidden(page_count: usize, selected_page: usize) -> bool {
 
 /// Resolves WinUI 3 `PipsPagerSelectionIndicatorForeground*` (`PipsPager_themeresources.xaml`).
 #[inline]
-fn pip_foreground(hovered: bool) -> AdaptiveColor {
-    if hovered {
+pub(crate) fn pip_foreground(hovered: bool, pressed: bool) -> AdaptiveColor {
+    if hovered || pressed {
         FluentColors::text_secondary()
     } else {
         FluentColors::control_strong()
     }
 }
 
-/// Renders a subtle `20×20` WinUI 3 `PipsPager` previous/next caret button inside its reserved
-/// `20×20` column slot, collapsing/hiding completely when `hidden_memo` is `true`.
+/// Renders a transparent `20×20` WinUI 3 `PipsPager` previous/next caret button inside its
+/// reserved `20×20` column slot, collapsing/hiding completely with `PointerEvents::None` when
+/// `hidden_memo` is `true`.
 fn nav_button(
     glyph: SegoeGlyph,
+    mirrored_glyph: SegoeGlyph,
     a11y_label: &'static str,
     hidden_memo: Memo<bool>,
+    mirrored: Memo<bool>,
     on_press: Rc<dyn Fn()>,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let hovered = signal(false);
+    let pressed = signal(false);
+
+    // Clear pointer states if the button hides underneath the cursor at a boundary page.
+    effect(move || {
+        if hidden_memo.get() {
+            hovered.set(false);
+            pressed.set(false);
+        }
+    });
 
     let glyph_view = view()
         .size(px(NAV_GLYPH_SIZE))
         .origin_center()
+        .scale(1.0_f32)
         .pointer_events(PointerEvents::None)
-        .transition()
+        .transition_transform()
         .duration(move || {
             if reduce_motion() {
                 0.0
@@ -154,12 +197,17 @@ fn nav_button(
         })
         .child(
             canvas(move || {
-                let ink = if !hidden_memo.get() && hovered.get() {
+                let active_glyph = if mirrored.get() {
+                    mirrored_glyph
+                } else {
+                    glyph
+                };
+                let ink = if !hidden_memo.get() && (hovered.get() || pressed.get()) {
                     FluentColors::text_secondary()
                 } else {
                     FluentColors::control_strong()
                 };
-                paint_segoe_glyph(glyph, NAV_GLYPH_SIZE, resolve_color(ink))
+                paint_segoe_glyph(active_glyph, NAV_GLYPH_SIZE, resolve_color(ink))
             })
             .size(px(NAV_GLYPH_SIZE))
             .pointer_events(PointerEvents::None),
@@ -172,51 +220,43 @@ fn nav_button(
         .rounded(px(CONTROL_CORNER_RADIUS))
         .items_center()
         .justify_center()
-        .bg(FluentColors::subtle_transparent())
-        .hover(move |s| {
-            s.bg(move || {
-                if hidden_memo.get() {
-                    FluentColors::subtle_transparent()
-                } else {
-                    FluentColors::subtle_secondary()
-                }
-            })
-        })
-        .active(move |s| {
-            s.bg(move || {
-                if hidden_memo.get() {
-                    FluentColors::subtle_transparent()
-                } else {
-                    FluentColors::subtle_tertiary()
-                }
-            })
-        })
-        .transition_colors()
-        .duration(move || {
-            if reduce_motion() {
-                0.0
+        .bg(AdaptiveColor::TRANSPARENT)
+        .pointer_events(move || {
+            if hidden_memo.get() {
+                PointerEvents::None
             } else {
-                DURATION_FASTER_MS
+                PointerEvents::Auto
             }
         })
-        .ease_bezier(x1, y1, x2, y2)
-        .cursor_pointer()
+        .cursor(move || {
+            if hidden_memo.get() {
+                Cursor::Default
+            } else {
+                Cursor::Pointer
+            }
+        })
+        .disabled(move || hidden_memo.get())
         .focusable(move || !hidden_memo.get())
         .focus_visible(focus_ring)
         .accessible(move || !hidden_memo.get())
         .role(AccessibilityRole::Button)
         .label(a11y_label)
-        .accessibility_state(move || AccessibilityState {
-            disabled: hidden_memo.get(),
-            ..Default::default()
-        })
         .style_when(move || hidden_memo.get(), |s| s.hidden())
         .on_mouse_enter(move |_: &MouseEvent| {
             if !hidden_memo.get_untracked() {
                 hovered.set(true);
             }
         })
-        .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+        .on_mouse_leave(move |_: &MouseEvent| {
+            hovered.set(false);
+            pressed.set(false);
+        })
+        .on_press_down(move |_: &PressEvent| {
+            if !hidden_memo.get_untracked() {
+                pressed.set(true);
+            }
+        })
+        .on_press_up(move |_: &PressEvent| pressed.set(false))
         .on_press(move || {
             if !hidden_memo.get_untracked() {
                 on_press();
@@ -224,15 +264,26 @@ fn nav_button(
         })
         .child(glyph_view);
 
-    view().size(px(NAV_BUTTON_SIZE)).flex_shrink(0.0).child(btn)
+    view()
+        .size(px(NAV_BUTTON_SIZE))
+        .flex_shrink(0.0)
+        .pointer_events(move || {
+            if hidden_memo.get() {
+                PointerEvents::None
+            } else {
+                PointerEvents::Auto
+            }
+        })
+        .child(btn)
 }
 
 /// Official WinUI 3 horizontal `PipsPager`.
 ///
 /// Renders a sliding window of up to `max_visible_pips` (`5` default when `0`) circular pip
 /// buttons (`12px` pitch) with smooth `4px <-> 6px` GPU scaling, optional `20×20` `◀`/`▶`
-/// navigation buttons (hidden at boundary pages), `Left`/`Right`/`Home`/`End` keyboard
-/// navigation, WinUI 3 [`focus_ring`], and UIA `Navigation` accessibility.
+/// navigation buttons (hidden with `PointerEvents::None` at boundary pages),
+/// `Left`/`Right`/`Home`/`End` keyboard navigation, WinUI 3 [`focus_ring`], and UIA `Navigation`
+/// accessibility.
 pub fn pips_pager(
     page_count: usize,
     selected_page: impl Fn() -> usize + 'static,
@@ -286,12 +337,12 @@ pub fn pips_pager(
     };
 
     // Keyboard navigation while the pip strip holds focus.
-    {
+    if page_count > 1 {
         let prev = Rc::clone(&go_prev);
         let next = Rc::clone(&go_next);
         let go_to = Rc::clone(&go_to_page);
         effect(move || {
-            if !strip_focused.get() || page_count == 0 {
+            if !strip_focused.get() {
                 return;
             }
             let repeat_opts = KeyOptions {
@@ -354,13 +405,7 @@ pub fn pips_pager(
         .accessible(true)
         .role(AccessibilityRole::Navigation)
         .accessibility_orientation(Some(Axis::Horizontal))
-        .label(move || {
-            if page_count == 0 {
-                SharedString::new_static("Pages")
-            } else {
-                SharedString::from(format!("Page {} of {}", current.get() + 1, page_count))
-            }
-        })
+        .label(move || format_page_label(current.get(), page_count))
         .accessibility_value(move || {
             if page_count == 0 {
                 return None;
@@ -374,7 +419,11 @@ pub fn pips_pager(
                 ..Default::default()
             })
         })
-        .accessibility_actions(vec![action("increment"), action("decrement")])
+        .accessibility_actions(if page_count > 1 {
+            vec![action("increment"), action("decrement")]
+        } else {
+            Vec::new()
+        })
         .on_accessibility_action(move |name: &str| match name {
             "increment" => a11y_next(),
             "decrement" => a11y_prev(),
@@ -383,9 +432,11 @@ pub fn pips_pager(
         .on_focus(move || strip_focused.set(true))
         .on_blur(move || strip_focused.set(false));
 
-    // Fixed `slot_count` slots stay mounted across window slides so GPU dot scaling animates cleanly.
+    // Fixed `slot_count` slots stay mounted across window slides so GPU dot scaling animates
+    // cleanly with zero DOM teardown on page change.
     for slot_idx in 0..slot_count {
         let hovered = signal(false);
+        let pressed = signal(false);
         let go_to = Rc::clone(&go_to_page);
 
         let pip_dot = view()
@@ -394,22 +445,22 @@ pub fn pips_pager(
             .origin_center()
             .pointer_events(PointerEvents::None)
             .transition()
+            .duration(move || {
+                if reduce_motion() {
+                    0.0
+                } else {
+                    DURATION_FAST_MS
+                }
+            })
             .ease_bezier(x1, y1, x2, y2)
-            .style_with(move |s| {
-                let win = window.get();
-                let page_idx = win.start + slot_idx;
+            .scale(move || {
+                let page_idx = window.get().start + slot_idx;
                 let is_selected = current.get() == page_idx;
-                let is_hovered = hovered.get();
-                let diameter = pip_dot_diameter(is_selected, is_hovered);
-                let scale = diameter / PIP_SELECTED_SIZE;
-                s.scale(scale)
-                    .bg(pip_foreground(is_hovered))
-                    .duration(if reduce_motion() {
-                        0.0
-                    } else {
-                        DURATION_FAST_MS
-                    })
-            });
+                let diameter =
+                    pip_dot_diameter_for_state(is_selected, hovered.get(), pressed.get());
+                diameter / PIP_SELECTED_SIZE
+            })
+            .bg(move || pip_foreground(hovered.get(), pressed.get()));
 
         let pip_button = view()
             .size(px(PIP_HIT_SIZE))
@@ -417,8 +468,24 @@ pub fn pips_pager(
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .focusable(false)
+            .role(AccessibilityRole::Button)
+            .label(move || format_page_label(window.get().start + slot_idx, page_count))
+            .accessibility_state(move || {
+                let is_selected = current.get() == window.get().start + slot_idx;
+                AccessibilityState {
+                    selected: is_selected,
+                    current: is_selected.then_some(AccessibilityCurrent::Page),
+                    ..Default::default()
+                }
+            })
             .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| hovered.set(false))
+            .on_mouse_leave(move |_: &MouseEvent| {
+                hovered.set(false);
+                pressed.set(false);
+            })
+            .on_press_down(move |_: &PressEvent| pressed.set(true))
+            .on_press_up(move |_: &PressEvent| pressed.set(false))
             .on_press(move || {
                 let page_idx = window.get_untracked().start + slot_idx;
                 go_to(page_idx);
@@ -438,8 +505,10 @@ pub fn pips_pager(
         let prev_hidden = computed(move || prev_nav_hidden(page_count, current.get()));
         root = root.child(nav_button(
             SegoeGlyph::CaretLeftSolid8,
+            SegoeGlyph::CaretRightSolid8,
             "Previous page",
             prev_hidden,
+            mirrored,
             go_prev,
         ));
     }
@@ -450,8 +519,10 @@ pub fn pips_pager(
         let next_hidden = computed(move || next_nav_hidden(page_count, current.get()));
         root = root.child(nav_button(
             SegoeGlyph::CaretRightSolid8,
+            SegoeGlyph::CaretLeftSolid8,
             "Next page",
             next_hidden,
+            mirrored,
             go_next,
         ));
     }
@@ -468,7 +539,12 @@ mod tests {
         // Fewer pages than max_visible: show all.
         assert_eq!(visible_pip_window(3, 0, 5), 0..3);
         assert_eq!(visible_pip_window(3, 2, 5), 0..3);
+        assert_eq!(visible_pip_window(3, 1, 99), 0..3);
+        assert_eq!(visible_pip_window(3, 1, usize::MAX), 0..3);
+        assert_eq!(visible_pip_window(1, 0, 5), 0..1);
+        assert_eq!(visible_pip_window(1, 5, 5), 0..1);
         assert_eq!(visible_pip_window(0, 0, 5), 0..0);
+        assert_eq!(visible_pip_window(0, 99, 0), 0..0);
 
         // Default max_visible when 0 is passed.
         assert_eq!(resolve_max_visible_pips(0), 5);
@@ -479,28 +555,59 @@ mod tests {
         assert_eq!(visible_pip_window(10, 5, 0), 3..8);
         assert_eq!(visible_pip_window(10, 8, 0), 5..10);
         assert_eq!(visible_pip_window(10, 9, 0), 5..10);
-        // Out-of-bounds selected_page clamps to last page.
+        // Out-of-bounds selected_page clamps to last page without overflow.
         assert_eq!(visible_pip_window(10, 99, 5), 5..10);
+        assert_eq!(visible_pip_window(10, usize::MAX, 5), 5..10);
     }
 
     #[test]
     fn pips_keep_uniform_size_and_compact_pitch_and_hide_boundary_nav() {
         assert_eq!(PIP_HIT_SIZE + PIP_STRIP_GAP, 12.0);
+        assert_eq!(NAV_BUTTON_SIZE, 20.0);
+        assert_eq!(NAV_GLYPH_SIZE, 8.0);
+        assert_eq!(NAV_PRESS_SCALE, 0.875);
+
         assert_eq!(pip_dot_diameter(true, false), 6.0);
         assert_eq!(pip_dot_diameter(false, true), 6.0);
         assert_eq!(pip_dot_diameter(false, false), 4.0);
+        assert_eq!(pip_dot_diameter_for_state(true, false, false), 6.0);
+        assert_eq!(pip_dot_diameter_for_state(false, true, false), 6.0);
+        assert_eq!(pip_dot_diameter_for_state(true, true, true), 4.0);
+        assert_eq!(pip_dot_diameter_for_state(false, false, true), 4.0);
 
-        // Previous button hides at page 0; Next button hides on the last page.
+        // Light & Dark WinUI 3 foreground parity: ControlStrong resting, TextSecondary hover/press.
+        assert_eq!(pip_foreground(false, false), FluentColors::control_strong());
+        assert_eq!(pip_foreground(true, false), FluentColors::text_secondary());
+        assert_eq!(pip_foreground(false, true), FluentColors::text_secondary());
+        assert_eq!(pip_foreground(true, true), FluentColors::text_secondary());
+
+        // Previous button hides at page 0; Next button hides on the last page (or out of bounds).
         assert!(prev_nav_hidden(8, 0));
         assert!(!next_nav_hidden(8, 0));
         assert!(!prev_nav_hidden(8, 1));
         assert!(!next_nav_hidden(8, 1));
         assert!(!prev_nav_hidden(8, 7));
         assert!(next_nav_hidden(8, 7));
+        assert!(!prev_nav_hidden(8, 99));
+        assert!(next_nav_hidden(8, 99));
+        assert!(!prev_nav_hidden(8, usize::MAX));
+        assert!(next_nav_hidden(8, usize::MAX));
+
         // Single-page or empty pager hides both navigation buttons.
         assert!(prev_nav_hidden(1, 0));
         assert!(next_nav_hidden(1, 0));
+        assert!(prev_nav_hidden(1, 5));
+        assert!(next_nav_hidden(1, 5));
         assert!(prev_nav_hidden(0, 0));
         assert!(next_nav_hidden(0, 0));
+    }
+
+    #[test]
+    fn accessible_page_labels_clamp_and_handle_empty() {
+        assert_eq!(format_page_label(0, 0).as_ref(), "Pages");
+        assert_eq!(format_page_label(3, 0).as_ref(), "Pages");
+        assert_eq!(format_page_label(0, 1).as_ref(), "Page 1 of 1");
+        assert_eq!(format_page_label(2, 8).as_ref(), "Page 3 of 8");
+        assert_eq!(format_page_label(99, 8).as_ref(), "Page 8 of 8");
     }
 }

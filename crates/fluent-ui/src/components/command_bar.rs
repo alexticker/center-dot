@@ -16,17 +16,21 @@
 //!   to `BackgroundSizing="OuterBorderEdge"` with `AccentFillColorDefault` / `Secondary` /
 //!   `Tertiary` (`AccentFillColorDisabled` when disabled), `TextOnAccentFillColorPrimary` /
 //!   `Secondary` / `Disabled` foreground ink, and `1px` `AccentControlElevationBorderBrush`.
-//! - `AppBarSeparator`: `1×24px` `DividerStrokeColorDefault` rule centered vertically (`mx(4)`).
+//! - `AppBarSeparator`: `1×24px` `DividerStrokeColorDefault` rule centered vertically (`mx(4)`),
+//!   hidden from keyboard focus and assistive technology.
 //! - Trailing `⋯` ([`SegoeGlyph::More`]) overflow button when `!secondary.is_empty()`, hosting
-//!   [`menu_flyout_panel`] (In-App Acrylic + `THEME_SHADOW_32` + `MenuPopupThemeTransition`) in
-//!   an anchored overlay with `83ms` exit fade and focus restoration on `Esc`.
-//! - Keyboard [`focus_ring`], UIA `AccessibilityRole::Toolbar` container and
-//!   `AccessibilityRole::Button` items (`pressed` state on toggle buttons).
+//!   [`menu_flyout_panel`] (real cross-HWND Windows 11 Compositor Acrylic + `THEME_SHADOW_32` +
+//!   single `MenuPopupThemeTransition` reveal with zero `SetWindowPos` jitter) in an anchored
+//!   overlay (`160px..=480px` width) with `83ms` exit fade, outside-click re-open suppression,
+//!   `ArrowDown` keyboard trigger, and `Esc` focus restoration back to `⋯`.
+//! - Single-Tab-stop horizontal roving keyboard navigation (`Left`/`Right`/`Home`/`End`, skipping
+//!   disabled items and separators), [`focus_ring`], UIA `AccessibilityRole::Toolbar` container
+//!   and `AccessibilityRole::Button` items (`pressed` state on toggle buttons).
 
 use crate::{
     components::{
         button::fluent_tooltip,
-        menu_flyout::{MenuFlyoutEntry, menu_flyout_panel, with_open_animation_probe},
+        menu_flyout::{MenuFlyoutEntry, menu_flyout_panel},
     },
     icons::{IconSource, paint_icon},
     primitives::{
@@ -34,8 +38,8 @@ use crate::{
         surface::{accent_elevation_gradient, focus_ring, paint_outer_border_edge_ring},
     },
     tokens::{
-        CONTROL_CORNER_RADIUS, DURATION_FASTER_MS, DURATION_NORMAL_MS, FAST_OUT_SLOW_IN,
-        FluentColors, LINE_HEIGHT_CAPTION, SPACE_S, SPACE_XS, TYPE_CAPTION, bezier_easing,
+        CONTROL_CORNER_RADIUS, DURATION_FASTER_MS, FAST_OUT_SLOW_IN, FluentColors,
+        LINE_HEIGHT_CAPTION, SPACE_S, SPACE_XS, TYPE_CAPTION,
     },
 };
 use nsh_base::button;
@@ -46,6 +50,7 @@ use nsh_core::{
         AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, dark, overlay, spawn,
     },
     geometry::{Axis, Bounds, Point, Points, px},
+    keymap::When,
     prelude::*,
 };
 use std::{fmt, rc::Rc};
@@ -61,11 +66,14 @@ const BAR_COMPACT_HEIGHT: f32 = 40.0;
 const BAR_COLLAPSED_WIDTH: f32 = 40.0;
 /// Trailing overflow `⋯` button width (`40px`).
 const BAR_MORE_BUTTON_WIDTH: f32 = 40.0;
+/// Inner horizontal padding for `LabelPosition::Bottom` buttons (`4px`).
+const BAR_BOTTOM_PAD_X: f32 = 4.0;
 /// Inner padding for `LabelPosition::Right` buttons (`12px` horizontal, `4px` vertical).
 const BAR_RIGHT_PAD_X: f32 = 12.0;
 const BAR_RIGHT_PAD_Y: f32 = 4.0;
-/// WinUI 3 `CommandBar` secondary overflow flyout minimum width (`160px`).
+/// WinUI 3 `CommandBarOverflowMinWidth` (`160px`) & `CommandBarOverflowMaxWidth` (`480px`).
 const OVERFLOW_MENU_MIN_WIDTH: f32 = 160.0;
+const OVERFLOW_MENU_MAX_WIDTH: f32 = 480.0;
 /// Standard `AppBarButton` icon size (`16px`).
 const BAR_ICON_SIZE: f32 = 16.0;
 /// `AppBarSeparator` dimensions (`1×24px`, `0.5px` radius, `4px` horizontal margin).
@@ -75,8 +83,6 @@ const BAR_SEPARATOR_RADIUS: f32 = 0.5;
 const BAR_SEPARATOR_MARGIN_X: f32 = SPACE_XS;
 /// Spacing between items inside the primary command strip (`2px`).
 const BAR_ITEM_GAP: f32 = 2.0;
-/// Initial slide offset if a custom overflow panel doesn't self-animate (`-6px`).
-const OVERFLOW_ENTER_OFFSET_Y: f32 = -6.0;
 
 /// WinUI 3 `CommandBar.DefaultLabelPosition` layout modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,6 +307,91 @@ fn toggle_button_fg(checked: bool, disabled: bool, pressed: bool) -> AdaptiveCol
     }
 }
 
+/// WinUI 3 `MoreButton` (`⋯`) fill matching `AppBarButton_themeresources.xaml`:
+/// `SubtleFillColorTertiary` while pressed, `SubtleFillColorSecondary` on hover or while the
+/// overflow menu is open (`AppBarButtonBackgroundSubMenuOpened`), and transparent at rest.
+#[inline]
+fn more_button_bg(open: bool, hovered: bool, pressed: bool) -> AdaptiveColor {
+    if pressed {
+        FluentColors::subtle_tertiary()
+    } else if hovered || open {
+        FluentColors::subtle_secondary()
+    } else {
+        FluentColors::subtle_transparent()
+    }
+}
+
+/// Initial `(width, height)` for a checked `AppBarToggleButton`'s `AccentControlElevationBorderBrush`
+/// canvas: exact fixed dimensions for `Bottom`/`Collapsed`, and `(0.0, 0.0)` for content-sized
+/// `Right` so Frame 0 waits for `on_layout` instead of flashing a mis-sized square ring.
+#[inline]
+const fn initial_toggle_box_size(label_position: CommandBarLabelPosition) -> (f32, f32) {
+    match label_position.button_width() {
+        Some(w) => (w, label_position.bar_height()),
+        None => (0.0, 0.0),
+    }
+}
+
+/// Resolves which enabled slot index acts as the single keyboard Tab stop for the `CommandBar`.
+#[inline]
+fn command_bar_roving_stop(
+    enabled_count: usize,
+    focused: Option<usize>,
+    last_focused: Option<usize>,
+) -> Option<usize> {
+    if enabled_count == 0 {
+        return None;
+    }
+    if let Some(idx) = focused
+        && idx < enabled_count
+    {
+        return Some(idx);
+    }
+    if let Some(idx) = last_focused
+        && idx < enabled_count
+    {
+        return Some(idx);
+    }
+    Some(0)
+}
+
+/// Computes the next enabled slot index for horizontal toolbar navigation (`Left`/`Right` wrap
+/// around ends; `Home`/`End` jump to first/last enabled item).
+#[inline]
+fn command_bar_step_index(
+    current: Option<usize>,
+    enabled_count: usize,
+    delta: isize,
+) -> Option<usize> {
+    if enabled_count == 0 {
+        return None;
+    }
+    if delta == isize::MIN {
+        return Some(0);
+    }
+    if delta == isize::MAX {
+        return Some(enabled_count - 1);
+    }
+    let cur = current.unwrap_or(0).min(enabled_count - 1);
+    let next = if delta < 0 {
+        let step = delta.unsigned_abs() % enabled_count;
+        (cur + enabled_count - step) % enabled_count
+    } else {
+        (cur + (delta as usize)) % enabled_count
+    };
+    Some(next)
+}
+
+/// Keystrokes (`ArrowDown` / `Alt+ArrowDown`) that open the overflow flyout when `⋯` is focused.
+const OVERFLOW_OPEN_KEYSTROKES: [&str; 2] = ["down", "alt+down"];
+
+#[derive(Clone, Copy)]
+struct ToolbarRoving {
+    focused: Signal<Option<usize>>,
+    last_focused: Signal<Option<usize>>,
+    stop: Memo<Option<usize>>,
+}
+
 fn render_icon(icon: IconSource, fg_fn: impl Fn() -> AdaptiveColor + 'static) -> impl IntoElement {
     let width = icon.width_for_size(BAR_ICON_SIZE);
     canvas(move || paint_icon(icon, BAR_ICON_SIZE, resolve_color(fg_fn())))
@@ -331,6 +422,7 @@ fn render_item_content(
                 .child(icon_el)
                 .child(
                     text(label)
+                        .max_w(px(BAR_BOTTOM_WIDTH - BAR_BOTTOM_PAD_X * 2.0))
                         .text_size(px(TYPE_CAPTION))
                         .line_height(px(LINE_HEIGHT_CAPTION))
                         .font_weight(FontWeight::NORMAL)
@@ -350,6 +442,7 @@ fn render_item_content(
                 .child(icon_el)
                 .child(
                     text(label)
+                        .whitespace_nowrap()
                         .text_size(px(TYPE_CAPTION))
                         .line_height(px(LINE_HEIGHT_CAPTION))
                         .font_weight(FontWeight::NORMAL)
@@ -373,60 +466,101 @@ fn render_app_bar_button(
     disabled: bool,
     on_click: Rc<dyn Fn()>,
     label_position: CommandBarLabelPosition,
+    roving_slot: Option<(usize, ElementRef, ToolbarRoving)>,
 ) -> AnyElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
-    let hovered = signal(false);
-    let pressed = signal(false);
     let tip = effective_tooltip(&label, tooltip.as_ref(), label_position);
     let a11y_label = label.clone();
 
-    let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
-        Rc::new(move || subtle_button_fg(disabled, pressed.get()));
-    let content = render_item_content(label, icon, label_position, fg_fn);
+    let mut btn = if disabled {
+        let fg_fn: Rc<dyn Fn() -> AdaptiveColor> = Rc::new(FluentColors::text_disabled);
+        let content = render_item_content(label, icon, label_position, fg_fn);
+        button()
+            .relative()
+            .disabled(true)
+            .focusable(false)
+            .flex_shrink(0.0)
+            .h(px(label_position.bar_height()))
+            .rounded(px(CONTROL_CORNER_RADIUS))
+            .items_center()
+            .justify_center()
+            .bg(FluentColors::subtle_disabled())
+            .accessibility_label(Some(a11y_label))
+            .child(content)
+    } else {
+        let hovered = signal(false);
+        let pressed = signal(false);
+        let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
+            Rc::new(move || subtle_button_fg(false, pressed.get()));
+        let content = render_item_content(label, icon, label_position, fg_fn);
 
-    let mut btn = button()
-        .relative()
-        .disabled(disabled)
-        .h(px(label_position.bar_height()))
-        .rounded(px(CONTROL_CORNER_RADIUS))
-        .items_center()
-        .justify_center()
-        .bg(move || subtle_button_bg(disabled, hovered.get(), pressed.get()))
-        .transition_colors()
-        .duration(move || {
-            if reduce_motion() {
-                0.0
-            } else {
-                DURATION_FASTER_MS
-            }
-        })
-        .ease_bezier(x1, y1, x2, y2)
-        .focus_visible(focus_ring)
-        .accessibility_label(Some(a11y_label))
-        .on_mouse_enter(move |_: &MouseEvent| {
-            if !disabled {
-                hovered.set(true);
-            }
-        })
-        .on_mouse_leave(move |_: &MouseEvent| {
-            hovered.set(false);
-            pressed.set(false);
-        })
-        .on_press_down(move |_: &()| {
-            if !disabled {
+        let mut b = button()
+            .relative()
+            .disabled(false)
+            .flex_shrink(0.0)
+            .h(px(label_position.bar_height()))
+            .rounded(px(CONTROL_CORNER_RADIUS))
+            .items_center()
+            .justify_center()
+            .bg(move || subtle_button_bg(false, hovered.get(), pressed.get()))
+            .transition_colors()
+            .duration(move || {
+                if reduce_motion() {
+                    0.0
+                } else {
+                    DURATION_FASTER_MS
+                }
+            })
+            .ease_bezier(x1, y1, x2, y2)
+            .focus_visible(focus_ring)
+            .accessibility_label(Some(a11y_label))
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if hovered.get_untracked() {
+                    hovered.set(false);
+                }
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+            })
+            .on_press_down(move |_: &()| {
                 pressed.set(true);
-            }
-        })
-        .on_press_up(move |_: &()| pressed.set(false))
-        .on_press(move |_: &()| {
-            if !disabled {
-                on_click();
-            }
-        })
-        .child(content);
+                if let Some((slot, _, roving)) = roving_slot {
+                    roving.last_focused.set(Some(slot));
+                }
+            })
+            .on_press_up(move |_: &()| {
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+            })
+            .on_press(move |_: &()| on_click())
+            .child(content);
+
+        if let Some((slot, node_ref, roving)) = roving_slot {
+            node_ref.on_focus_in(move || {
+                batch(|| {
+                    roving.focused.set(Some(slot));
+                    roving.last_focused.set(Some(slot));
+                });
+            });
+            node_ref.on_focus_out(move || {
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+                if roving.focused.get_untracked() == Some(slot) {
+                    roving.focused.set(None);
+                }
+            });
+            b = b
+                .element_ref(&node_ref)
+                .focusable(move || roving.stop.get() == Some(slot));
+        }
+        b
+    };
 
     btn = match label_position {
-        CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(4.0)),
+        CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(BAR_BOTTOM_PAD_X)),
         CommandBarLabelPosition::Right => btn.px(px(BAR_RIGHT_PAD_X)).py(px(BAR_RIGHT_PAD_Y)),
         CommandBarLabelPosition::Collapsed => btn.w(px(BAR_COLLAPSED_WIDTH)).p(px(0.0)),
     };
@@ -438,6 +572,7 @@ fn render_app_bar_button(
     btn.into_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_app_bar_toggle_button(
     label: SharedString,
     icon: IconSource,
@@ -446,105 +581,158 @@ fn render_app_bar_toggle_button(
     disabled: bool,
     on_toggle: Rc<dyn Fn(bool)>,
     label_position: CommandBarLabelPosition,
+    roving_slot: Option<(usize, ElementRef, ToolbarRoving)>,
 ) -> AnyElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let is_checked = computed(move || checked());
-    let hovered = signal(false);
-    let pressed = signal(false);
-    let box_size = signal((
-        label_position
-            .button_width()
-            .unwrap_or(label_position.bar_height()),
-        label_position.bar_height(),
-    ));
     let tip = effective_tooltip(&label, tooltip.as_ref(), label_position);
     let a11y_label = label.clone();
 
-    let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
-        Rc::new(move || toggle_button_fg(is_checked.get(), disabled, pressed.get()));
-    let content = render_item_content(label, icon, label_position, fg_fn);
+    let mut btn = if disabled {
+        let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
+            Rc::new(move || toggle_button_fg(is_checked.get(), true, false));
+        let content = render_item_content(label, icon, label_position, fg_fn);
+        button()
+            .relative()
+            .disabled(true)
+            .focusable(false)
+            .flex_shrink(0.0)
+            .h(px(label_position.bar_height()))
+            .rounded(px(CONTROL_CORNER_RADIUS))
+            .items_center()
+            .justify_center()
+            .bg(move || toggle_button_bg(is_checked.get(), true, false, false))
+            .accessibility_label(Some(a11y_label))
+            .accessibility_state(move || AccessibilityState {
+                disabled: true,
+                pressed: Some(if is_checked.get() {
+                    Checked::True
+                } else {
+                    Checked::False
+                }),
+                ..Default::default()
+            })
+            .child(content)
+    } else {
+        let hovered = signal(false);
+        let pressed = signal(false);
+        let box_size = signal(initial_toggle_box_size(label_position));
 
-    // Checked `AppBarToggleButton` uses `BackgroundSizing="OuterBorderEdge"` with `1px`
-    // `AccentControlElevationBorderBrush` (cleared on press and when disabled).
-    let border_overlay = canvas(move || {
-        let (w, h) = box_size.get();
-        if w <= 2.0 || h <= 2.0 || !is_checked.get() || disabled || pressed.get() {
-            return Painter::new();
-        }
-        paint_outer_border_edge_ring(
-            Painter::new(),
-            w,
-            h,
-            CONTROL_CORNER_RADIUS,
-            accent_elevation_gradient(h, dark()),
-        )
-    })
-    .absolute()
-    .inset(px(0.0))
-    .pointer_events(PointerEvents::None);
+        let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
+            Rc::new(move || toggle_button_fg(is_checked.get(), false, pressed.get()));
+        let content = render_item_content(label, icon, label_position, fg_fn);
 
-    let mut btn = button()
-        .relative()
-        .disabled(disabled)
-        .h(px(label_position.bar_height()))
-        .rounded(px(CONTROL_CORNER_RADIUS))
-        .items_center()
-        .justify_center()
-        .bg(move || toggle_button_bg(is_checked.get(), disabled, hovered.get(), pressed.get()))
-        .transition_colors()
-        .duration(move || {
-            if reduce_motion() {
-                0.0
-            } else {
-                DURATION_FASTER_MS
+        // Checked `AppBarToggleButton` uses `BackgroundSizing="OuterBorderEdge"` with `1px`
+        // `AccentControlElevationBorderBrush` (cleared on press and when disabled).
+        // Short-circuit `!is_checked` first so unchecked hover/press triggers zero canvas repaints.
+        let border_overlay = canvas(move || {
+            if !is_checked.get() || pressed.get() {
+                return Painter::new();
             }
-        })
-        .ease_bezier(x1, y1, x2, y2)
-        .focus_visible(focus_ring)
-        .accessibility_label(Some(a11y_label))
-        .accessibility_state(move || AccessibilityState {
-            disabled,
-            pressed: Some(if is_checked.get() {
-                Checked::True
-            } else {
-                Checked::False
-            }),
-            ..Default::default()
-        })
-        .on_mouse_enter(move |_: &MouseEvent| {
-            if !disabled {
-                hovered.set(true);
+            let (w, h) = box_size.get();
+            if w <= 2.0 || h <= 2.0 {
+                return Painter::new();
             }
+            paint_outer_border_edge_ring(
+                Painter::new(),
+                w,
+                h,
+                CONTROL_CORNER_RADIUS,
+                accent_elevation_gradient(h, dark()),
+            )
         })
-        .on_mouse_leave(move |_: &MouseEvent| {
-            hovered.set(false);
-            pressed.set(false);
-        })
-        .on_press_down(move |_: &()| {
-            if !disabled {
+        .absolute()
+        .inset(px(0.0))
+        .pointer_events(PointerEvents::None);
+
+        let mut b = button()
+            .relative()
+            .disabled(false)
+            .flex_shrink(0.0)
+            .h(px(label_position.bar_height()))
+            .rounded(px(CONTROL_CORNER_RADIUS))
+            .items_center()
+            .justify_center()
+            .bg(move || toggle_button_bg(is_checked.get(), false, hovered.get(), pressed.get()))
+            .transition_colors()
+            .duration(move || {
+                if reduce_motion() {
+                    0.0
+                } else {
+                    DURATION_FASTER_MS
+                }
+            })
+            .ease_bezier(x1, y1, x2, y2)
+            .focus_visible(focus_ring)
+            .accessibility_label(Some(a11y_label))
+            .accessibility_state(move || AccessibilityState {
+                disabled: false,
+                pressed: Some(if is_checked.get() {
+                    Checked::True
+                } else {
+                    Checked::False
+                }),
+                ..Default::default()
+            })
+            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if hovered.get_untracked() {
+                    hovered.set(false);
+                }
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+            })
+            .on_press_down(move |_: &()| {
                 pressed.set(true);
-            }
-        })
-        .on_press_up(move |_: &()| pressed.set(false))
-        .on_layout(move |b: &Bounds<Points>| {
-            let w = b.size.width.0;
-            let h = b.size.height.0;
-            let (pw, ph) = box_size.get_untracked();
-            if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
-                box_size.set((w, h));
-            }
-        })
-        .on_press(move |_: &()| {
-            if !disabled {
+                if let Some((slot, _, roving)) = roving_slot {
+                    roving.last_focused.set(Some(slot));
+                }
+            })
+            .on_press_up(move |_: &()| {
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+            })
+            .on_layout(move |b: &Bounds<Points>| {
+                let w = b.size.width.0;
+                let h = b.size.height.0;
+                let (pw, ph) = box_size.get_untracked();
+                if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
+                    box_size.set((w, h));
+                }
+            })
+            .on_press(move |_: &()| {
                 let next = !is_checked.get_untracked();
                 on_toggle(next);
-            }
-        })
-        .child(content)
-        .child(border_overlay);
+            })
+            .child(content)
+            .child(border_overlay);
+
+        if let Some((slot, node_ref, roving)) = roving_slot {
+            node_ref.on_focus_in(move || {
+                batch(|| {
+                    roving.focused.set(Some(slot));
+                    roving.last_focused.set(Some(slot));
+                });
+            });
+            node_ref.on_focus_out(move || {
+                if pressed.get_untracked() {
+                    pressed.set(false);
+                }
+                if roving.focused.get_untracked() == Some(slot) {
+                    roving.focused.set(None);
+                }
+            });
+            b = b
+                .element_ref(&node_ref)
+                .focusable(move || roving.stop.get() == Some(slot));
+        }
+        b
+    };
 
     btn = match label_position {
-        CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(4.0)),
+        CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(BAR_BOTTOM_PAD_X)),
         CommandBarLabelPosition::Right => btn.px(px(BAR_RIGHT_PAD_X)).py(px(BAR_RIGHT_PAD_Y)),
         CommandBarLabelPosition::Collapsed => btn.w(px(BAR_COLLAPSED_WIDTH)).p(px(0.0)),
     };
@@ -558,6 +746,9 @@ fn render_app_bar_toggle_button(
 
 fn render_app_bar_separator(bar_height: f32) -> AnyElement {
     view()
+        .focusable(false)
+        .role(AccessibilityRole::None)
+        .accessibility_elements_hidden(true)
         .h(px(bar_height))
         .mx(px(BAR_SEPARATOR_MARGIN_X))
         .items_center()
@@ -574,23 +765,40 @@ fn render_app_bar_separator(bar_height: f32) -> AnyElement {
         .into_element()
 }
 
-fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> impl IntoElement {
+fn render_overflow_button(
+    secondary: Vec<MenuFlyoutEntry>,
+    bar_height: f32,
+    open: Signal<bool>,
+    more_slot: usize,
+    trigger_ref: ElementRef,
+    roving: ToolbarRoving,
+) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let secondary_rc = Rc::new(secondary);
-    let open = signal(false);
     let mounted = signal(false);
     let closing = signal(false);
     let hovered = signal(false);
     let pressed = signal(false);
     let suppress_next_open = stored(false);
     let generation = stored(0_u64);
+    let close_task: Stored<Option<Spawned<()>>> = stored(None);
     let flyout_opacity = animated_value(1.0_f32);
-    let flyout_ty = animated_value(0.0_f32);
     let anchor_ref = element_ref();
-    let trigger_ref = element_ref();
+
+    let cancel_close_task = move || {
+        if let Some(task) = close_task.try_with(Option::take).flatten() {
+            task.cancel();
+        }
+    };
+
+    cleanup(move || {
+        cancel_close_task();
+        flyout_opacity.stop();
+    });
 
     effect(move || {
         if open.get() {
+            cancel_close_task();
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             let was_mounted = mounted.get_untracked();
@@ -599,33 +807,33 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
             closing.set(false);
             if was_mounted && was_closing {
                 flyout_opacity.stop();
-                flyout_ty.stop();
                 if reduce_motion() {
                     flyout_opacity.set(1.0);
-                    flyout_ty.set(0.0);
                 } else {
                     let _ = flyout_opacity.timing(1.0, DURATION_FASTER_MS, Easing::Linear);
-                    let _ =
-                        flyout_ty.timing(0.0, DURATION_NORMAL_MS, bezier_easing(FAST_OUT_SLOW_IN));
                 }
             }
         } else if mounted.get_untracked() && !closing.get_untracked() {
+            cancel_close_task();
             let g = generation.get().wrapping_add(1);
             generation.replace(g);
             if reduce_motion() {
+                flyout_opacity.stop();
+                flyout_opacity.set(1.0);
                 mounted.set(false);
                 closing.set(false);
             } else {
                 closing.set(true);
                 flyout_opacity.stop();
                 let fade_end = flyout_opacity.timing(0.0, DURATION_FASTER_MS, Easing::Linear);
-                spawn(async move {
+                let task = spawn(async move {
                     let _ = fade_end.await;
-                    if generation.get() == g {
-                        mounted.set(false);
-                        closing.set(false);
+                    if generation.try_with(|cur| *cur) == Some(g) {
+                        mounted.try_set(false);
+                        closing.try_set(false);
                     }
                 });
+                close_task.replace(Some(task));
             }
         }
     });
@@ -641,9 +849,46 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
     .size(px(BAR_ICON_SIZE))
     .pointer_events(PointerEvents::None);
 
+    trigger_ref.on_focus_in(move || {
+        batch(|| {
+            roving.focused.set(Some(more_slot));
+            roving.last_focused.set(Some(more_slot));
+        });
+    });
+    trigger_ref.on_focus_out(move || {
+        if pressed.get_untracked() {
+            pressed.set(false);
+        }
+        if roving.focused.get_untracked() == Some(more_slot) {
+            roving.focused.set(None);
+        }
+    });
+
+    effect(move || {
+        if roving.focused.get() != Some(more_slot) || open.get() {
+            return;
+        }
+        let opts = KeyOptions {
+            when: When::Always,
+            repeat: false,
+            for_focus: true,
+            ..Default::default()
+        };
+        for key_name in OVERFLOW_OPEN_KEYSTROKES {
+            on_key_with(key_name, opts, move |_| {
+                if !open.get_untracked() {
+                    suppress_next_open.replace(false);
+                    open.set(true);
+                }
+            });
+        }
+    });
+
     let more_btn = button()
         .element_ref(&trigger_ref)
         .relative()
+        .flex_shrink(0.0)
+        .focusable(move || roving.stop.get() == Some(more_slot))
         .has_popup(true)
         .expanded(move || Some(open.get()))
         .w(px(BAR_MORE_BUTTON_WIDTH))
@@ -652,15 +897,7 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
         .rounded(px(CONTROL_CORNER_RADIUS))
         .items_center()
         .justify_center()
-        .bg(move || {
-            if pressed.get() || open.get() {
-                FluentColors::subtle_tertiary()
-            } else if hovered.get() {
-                FluentColors::subtle_secondary()
-            } else {
-                FluentColors::subtle_transparent()
-            }
-        })
+        .bg(move || more_button_bg(open.get(), hovered.get(), pressed.get()))
         .transition_colors()
         .duration(move || {
             if reduce_motion() {
@@ -677,12 +914,23 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
         }))
         .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
         .on_mouse_leave(move |_: &MouseEvent| {
-            hovered.set(false);
-            pressed.set(false);
+            if hovered.get_untracked() {
+                hovered.set(false);
+            }
+            if pressed.get_untracked() {
+                pressed.set(false);
+            }
             suppress_next_open.replace(false);
         })
-        .on_press_down(move |_: &()| pressed.set(true))
-        .on_press_up(move |_: &()| pressed.set(false))
+        .on_press_down(move |_: &()| {
+            pressed.set(true);
+            roving.last_focused.set(Some(more_slot));
+        })
+        .on_press_up(move |_: &()| {
+            if pressed.get_untracked() {
+                pressed.set(false);
+            }
+        })
         .on_press(move |_: &()| {
             if suppress_next_open.replace(false) {
                 return;
@@ -691,25 +939,19 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
         })
         .child(more_glyph);
 
+    // Secondary `menu_flyout_panel` is built lazily only while `mounted` is true (zero rebuilds
+    // while closed), owns its single `250ms` `MenuPopupThemeTransition` reveal + cross-HWND
+    // Acrylic surface + `shadow_bounds_reserve`, while this outer overlay drives only the `83ms`
+    // exit fade and dismiss/focus restoration.
     let overflow_overlay = when(
         move || mounted.get(),
         move || {
             let entries = (*secondary_rc).clone();
             let close_fn: Rc<dyn Fn()> = Rc::new(move || open.set(false));
-            let (content, self_animated) =
-                with_open_animation_probe(|| menu_flyout_panel(entries, close_fn));
+            let content = menu_flyout_panel(entries, close_fn);
 
             flyout_opacity.stop();
-            flyout_ty.stop();
-            if self_animated || reduce_motion() {
-                flyout_opacity.set(1.0);
-                flyout_ty.set(0.0);
-            } else {
-                flyout_opacity.set(0.0);
-                flyout_ty.set(OVERFLOW_ENTER_OFFSET_Y);
-                let _ = flyout_opacity.timing(1.0, DURATION_FASTER_MS, Easing::Linear);
-                let _ = flyout_ty.timing(0.0, DURATION_NORMAL_MS, bezier_easing(FAST_OUT_SLOW_IN));
-            }
+            flyout_opacity.set(1.0);
 
             overlay()
                 .anchor(&anchor_ref)
@@ -719,12 +961,11 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
                 .margin(px(8.0))
                 .closing(move || closing.get())
                 .bind_opacity(&flyout_opacity)
-                .bind_translate_y(&flyout_ty)
-                .style_with(move |s| {
+                .pointer_events(move || {
                     if closing.get() {
-                        s.pointer_events(PointerEvents::None)
+                        PointerEvents::None
                     } else {
-                        s.pointer_events(PointerEvents::Auto)
+                        PointerEvents::Auto
                     }
                 })
                 .on_press_outside(move |_: &Point<Points>| {
@@ -736,11 +977,16 @@ fn render_overflow_button(secondary: Vec<MenuFlyoutEntry>, bar_height: f32) -> i
                 .on_cancel(move || {
                     suppress_next_open.replace(false);
                     open.set(false);
+                    batch(|| {
+                        roving.focused.set(Some(more_slot));
+                        roving.last_focused.set(Some(more_slot));
+                    });
                     trigger_ref.focus();
                 })
                 .child(
                     view()
                         .min_w(px(OVERFLOW_MENU_MIN_WIDTH))
+                        .max_w(px(OVERFLOW_MENU_MAX_WIDTH))
                         .flex_col()
                         .items_stretch()
                         .child(content),
@@ -764,6 +1010,89 @@ pub fn command_bar(
     label_position: CommandBarLabelPosition,
 ) -> impl IntoElement {
     let bar_height = label_position.bar_height();
+    let has_overflow = !secondary.is_empty();
+
+    // Assign dense roving-focus slots to every enabled interactive item (primary buttons, primary
+    // toggles, and the trailing `⋯` overflow button), skipping disabled items and separators.
+    let mut slot_refs: Vec<ElementRef> =
+        Vec::with_capacity(primary.len() + usize::from(has_overflow));
+    let primary_slots: Vec<Option<(usize, ElementRef)>> = primary
+        .iter()
+        .map(|item| match item {
+            CommandBarItem::Button {
+                disabled: false, ..
+            }
+            | CommandBarItem::Toggle {
+                disabled: false, ..
+            } => {
+                let slot = slot_refs.len();
+                let node_ref = element_ref();
+                slot_refs.push(node_ref);
+                Some((slot, node_ref))
+            }
+            _ => None,
+        })
+        .collect();
+    let overflow_slot = if has_overflow {
+        let slot = slot_refs.len();
+        let node_ref = element_ref();
+        slot_refs.push(node_ref);
+        Some((slot, node_ref))
+    } else {
+        None
+    };
+
+    let enabled_count = slot_refs.len();
+    let focused = signal(Option::<usize>::None);
+    let last_focused = signal(Option::<usize>::None);
+    let stop =
+        computed(move || command_bar_roving_stop(enabled_count, focused.get(), last_focused.get()));
+    let roving = ToolbarRoving {
+        focused,
+        last_focused,
+        stop,
+    };
+    let overflow_open = signal(false);
+
+    // Horizontal toolbar roving focus (`Left`/`Right` wrapping, `Home`/`End`), active only while
+    // a toolbar item holds focus and the overflow menu is closed.
+    if enabled_count > 1 {
+        let refs_rc = Rc::new(slot_refs);
+        effect(move || {
+            if focused.get().is_none() || overflow_open.get() {
+                return;
+            }
+            let opts = KeyOptions {
+                when: When::Always,
+                repeat: true,
+                for_focus: true,
+                ..Default::default()
+            };
+            for (key_name, delta) in [
+                ("left", -1_isize),
+                ("right", 1_isize),
+                ("home", isize::MIN),
+                ("end", isize::MAX),
+            ] {
+                let refs = Rc::clone(&refs_rc);
+                on_key_with(key_name, opts, move |_| {
+                    let cur = focused.get_untracked();
+                    let Some(next) = command_bar_step_index(cur, refs.len(), delta) else {
+                        return;
+                    };
+                    if cur == Some(next) {
+                        return;
+                    }
+                    batch(|| {
+                        focused.set(Some(next));
+                        last_focused.set(Some(next));
+                    });
+                    refs[next].focus();
+                });
+            }
+        });
+    }
+
     let mut bar = view()
         .flex_row()
         .items_center()
@@ -772,7 +1101,8 @@ pub fn command_bar(
         .role(AccessibilityRole::Toolbar)
         .accessibility_orientation(Some(Axis::Horizontal));
 
-    for item in primary {
+    for (item, slot_entry) in primary.into_iter().zip(primary_slots) {
+        let roving_slot = slot_entry.map(|(slot, node_ref)| (slot, node_ref, roving));
         let child = match item {
             CommandBarItem::Button {
                 label,
@@ -780,7 +1110,15 @@ pub fn command_bar(
                 tooltip,
                 disabled,
                 on_click,
-            } => render_app_bar_button(label, icon, tooltip, disabled, on_click, label_position),
+            } => render_app_bar_button(
+                label,
+                icon,
+                tooltip,
+                disabled,
+                on_click,
+                label_position,
+                roving_slot,
+            ),
             CommandBarItem::Toggle {
                 label,
                 icon,
@@ -796,14 +1134,22 @@ pub fn command_bar(
                 disabled,
                 on_toggle,
                 label_position,
+                roving_slot,
             ),
             CommandBarItem::Separator => render_app_bar_separator(bar_height),
         };
         bar = bar.child(child);
     }
 
-    if !secondary.is_empty() {
-        bar = bar.child(render_overflow_button(secondary, bar_height));
+    if let Some((more_slot, trigger_ref)) = overflow_slot {
+        bar = bar.child(render_overflow_button(
+            secondary,
+            bar_height,
+            overflow_open,
+            more_slot,
+            trigger_ref,
+            roving,
+        ));
     }
 
     bar
@@ -824,8 +1170,22 @@ mod tests {
             CommandBarLabelPosition::Collapsed.button_width(),
             Some(40.0)
         );
+        assert_eq!(
+            initial_toggle_box_size(CommandBarLabelPosition::Bottom),
+            (68.0, 60.0)
+        );
+        assert_eq!(
+            initial_toggle_box_size(CommandBarLabelPosition::Right),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            initial_toggle_box_size(CommandBarLabelPosition::Collapsed),
+            (40.0, 40.0)
+        );
+        assert_eq!(BAR_BOTTOM_PAD_X, 4.0);
         assert_eq!(BAR_RIGHT_PAD_Y, 4.0);
         assert_eq!(OVERFLOW_MENU_MIN_WIDTH, 160.0);
+        assert_eq!(OVERFLOW_MENU_MAX_WIDTH, 480.0);
         assert_eq!(BAR_SEPARATOR_WIDTH, 1.0);
         assert_eq!(BAR_SEPARATOR_HEIGHT, 24.0);
         assert_eq!(BAR_SEPARATOR_MARGIN_X, 4.0);
@@ -886,7 +1246,7 @@ mod tests {
     }
 
     #[test]
-    fn toggle_and_subtle_color_states_match_winui3_tokens() {
+    fn toggle_subtle_and_more_color_states_match_winui3_tokens() {
         assert_eq!(
             subtle_button_bg(false, false, false),
             FluentColors::subtle_transparent()
@@ -898,6 +1258,10 @@ mod tests {
         assert_eq!(
             subtle_button_bg(false, true, true),
             FluentColors::subtle_tertiary()
+        );
+        assert_eq!(
+            subtle_button_bg(true, true, true),
+            FluentColors::subtle_disabled()
         );
         assert_eq!(
             toggle_button_bg(true, false, false, false),
@@ -912,6 +1276,10 @@ mod tests {
             FluentColors::accent_tertiary()
         );
         assert_eq!(
+            toggle_button_bg(true, true, true, true),
+            FluentColors::accent_disabled()
+        );
+        assert_eq!(
             toggle_button_fg(true, false, false),
             FluentColors::text_on_accent_primary()
         );
@@ -923,5 +1291,53 @@ mod tests {
             toggle_button_fg(true, true, false),
             FluentColors::text_on_accent_disabled()
         );
+        // `MoreButton` uses `SubtleFillColorSecondary` while open (so pressing it still dims to
+        // `SubtleFillColorTertiary`).
+        assert_eq!(
+            more_button_bg(false, false, false),
+            FluentColors::subtle_transparent()
+        );
+        assert_eq!(
+            more_button_bg(false, true, false),
+            FluentColors::subtle_secondary()
+        );
+        assert_eq!(
+            more_button_bg(true, false, false),
+            FluentColors::subtle_secondary()
+        );
+        assert_eq!(
+            more_button_bg(true, true, true),
+            FluentColors::subtle_tertiary()
+        );
+    }
+
+    #[test]
+    fn toolbar_roving_stop_and_arrow_navigation_wrap_cleanly() {
+        assert_eq!(command_bar_roving_stop(0, None, None), None);
+        assert_eq!(command_bar_roving_stop(3, None, None), Some(0));
+        assert_eq!(command_bar_roving_stop(3, None, Some(2)), Some(2));
+        assert_eq!(command_bar_roving_stop(3, Some(1), Some(2)), Some(1));
+        assert_eq!(command_bar_roving_stop(2, Some(5), Some(4)), Some(0));
+
+        assert_eq!(command_bar_step_index(None, 0, 1), None);
+        assert_eq!(command_bar_step_index(Some(0), 3, 1), Some(1));
+        assert_eq!(command_bar_step_index(Some(2), 3, 1), Some(0));
+        assert_eq!(command_bar_step_index(Some(0), 3, -1), Some(2));
+        assert_eq!(command_bar_step_index(Some(1), 3, -1), Some(0));
+        assert_eq!(command_bar_step_index(Some(1), 3, isize::MIN), Some(0));
+        assert_eq!(command_bar_step_index(Some(1), 3, isize::MAX), Some(2));
+        assert_eq!(command_bar_step_index(Some(0), 1, 1), Some(0));
+        assert_eq!(command_bar_step_index(Some(0), 1, -1), Some(0));
+    }
+
+    #[test]
+    fn overflow_open_keystrokes_parse_cleanly() {
+        assert_eq!(OVERFLOW_OPEN_KEYSTROKES, ["down", "alt+down"]);
+        for stroke in OVERFLOW_OPEN_KEYSTROKES {
+            assert!(
+                nsh_core::keymap::Keystroke::parse_with(stroke, false).is_ok(),
+                "expected valid keystroke: {stroke}"
+            );
+        }
     }
 }
