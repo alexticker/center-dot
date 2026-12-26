@@ -4,9 +4,15 @@
 //! - `32px` outer row height (`TreeViewItemMinHeight = 28px` backplate + `(4, 2, 4, 2)`
 //!   `TreeViewItemPresenterMargin`), `4px` `ControlCornerRadius`, and `16px` left indent per
 //!   nesting depth (`TreeViewItemIndent = 16`).
-//! - Branch chevron (`24×24` hit target, `12px` [`SegoeGlyph::ChevronRightMed`]) rotating
-//!   smoothly `0°` (collapsed) `↔` `90°` (expanded) over `167ms` (`FAST_OUT_SLOW_IN`, `0ms`
-//!   under `reduce_motion()`); leaf nodes reserve an equal `24px` indent so labels align cleanly.
+//! - Branch chevron (`40×24` column — `14px` horizontal padding around a `12×12` box per
+//!   `TreeViewItem.xaml:141-143`, `8px` [`SegoeGlyph::ChevronRightMed`] per `TreeView.idl:205`)
+//!   rotating smoothly `0°` (collapsed) `↔` `90°` (expanded) over `167ms` (`FAST_OUT_SLOW_IN`,
+//!   `0ms` under `reduce_motion()`); leaf nodes reserve an equal `40px` column so labels align
+//!   at exact `40px` from the row backplate left edge.
+//! - Smooth `167ms` (`FAST_OUT_SLOW_IN`, `0ms` under `reduce_motion()`) subtree expand/collapse
+//!   GPU opacity + slide-Y + clipped height reveal with cancelled close tasks on rapid re-toggle
+//!   and clean post-collapse unmounting (preserving keyboard focus rescue when collapsing a branch
+//!   containing the focused descendant).
 //! - Exact WinUI 3 `TreeViewItem` fill states: resting transparent -> `SubtleFillColorSecondary`
 //!   hover -> `SubtleFillColorTertiary` press; selected rows use `SubtleFillColorSecondary` at
 //!   rest (`SubtleFillColorTertiary` hover / `SubtleFillColorSecondary` press); disabled rows
@@ -37,9 +43,10 @@ use crate::{
     },
 };
 use nsh_core::{
-    AccessibilityActionDef, AccessibilityRole, AccessibilityState, Checked, MouseEvent, PressEvent,
-    TransformKind,
-    element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color},
+    AccessibilityActionDef, AccessibilityRole, AccessibilityState, Checked, LayoutCurve,
+    LayoutTransition, MouseEvent, PressEvent, TransformKind,
+    animation::Easing,
+    element::{AdaptiveColor, FontWeight, Painter, canvas, color as resolve_color, spawn},
     geometry::px,
     keymap::When,
     prelude::*,
@@ -55,17 +62,33 @@ const TREE_ITEM_BACKPLATE_MARGIN_Y: f32 = 2.0;
 const TREE_ITEM_BACKPLATE_MIN_HEIGHT: f32 = TREE_ITEM_HEIGHT - 2.0 * TREE_ITEM_BACKPLATE_MARGIN_Y;
 /// Official `TreeViewItemIndent` (`16px` per depth level).
 const TREE_ITEM_INDENT: f32 = 16.0;
-/// Base horizontal padding inside the backplate pill.
-const TREE_ITEM_PAD_LEFT: f32 = 4.0;
+/// Base horizontal padding inside the backplate pill (`0px` left so the `40px` chevron column
+/// aligns text at exact `40px` from the backplate left edge per `TreeViewItem.xaml:141-143`).
+const TREE_ITEM_PAD_LEFT: f32 = 0.0;
 const TREE_ITEM_PAD_RIGHT: f32 = 8.0;
 const TREE_ITEM_PAD_Y: f32 = 2.0;
-/// Branch expand/collapse chevron `24×24` hit target and `12px` glyph.
-const TREE_CHEVRON_BOX_SIZE: f32 = 24.0;
-const TREE_CHEVRON_GLYPH_SIZE: f32 = 12.0;
-/// Additional margin between the chevron box and label content (~12–14px total visual gap).
-const TREE_CHEVRON_LABEL_GAP: f32 = 6.0;
+/// Branch expand/collapse chevron `40×24` column (`ExpandCollapseChevron Padding="14,0"` around
+/// `12×12` `CollapsedGlyph` -> `40px` width, `24px` height fitting inside the `28px` backplate)
+/// and `8px` glyph (`TreeView.idl:205` `GlyphSize = 8.0`).
+const TREE_CHEVRON_BOX_SIZE: f32 = 40.0;
+const TREE_CHEVRON_BOX_HEIGHT: f32 = 24.0;
+const TREE_CHEVRON_GLYPH_SIZE: f32 = 8.0;
+/// Gap between the `40px` chevron column and label content (`0px`; trailing `14px` chevron padding
+/// provides the exact WinUI 3 separation).
+const TREE_CHEVRON_LABEL_GAP: f32 = 0.0;
 const TREE_CHEVRON_COLLAPSED_DEG: f32 = 0.0;
 const TREE_CHEVRON_EXPANDED_DEG: f32 = 90.0;
+/// Smooth subtree expand/collapse animation (`167ms` `FAST_OUT_SLOW_IN` opacity + slide-Y +
+/// clipped height reveal, `0ms` under `reduce_motion()`).
+const TREE_SUBTREE_ANIM_DURATION_MS: f32 = DURATION_FAST_MS;
+const TREE_SUBTREE_SLIDE_Y: f32 = 8.0;
+const TREE_SUBTREE_ANIM_EASE: Easing = bezier_easing(FAST_OUT_SLOW_IN);
+const TREE_SUBTREE_LAYOUT_CURVE: LayoutCurve = LayoutCurve::Bezier([
+    FAST_OUT_SLOW_IN.0,
+    FAST_OUT_SLOW_IN.1,
+    FAST_OUT_SLOW_IN.2,
+    FAST_OUT_SLOW_IN.3,
+]);
 /// Optional leading `16px` icon and `8px` icon-to-label spacing.
 const TREE_ICON_SIZE: f32 = 16.0;
 const TREE_CONTENT_GAP: f32 = SPACE_S;
@@ -753,8 +776,8 @@ fn selection_indicator_pill(
         )
 }
 
-/// Branch `24×24` expand/collapse chevron button with smooth `0° ↔ 90°` `167ms` `FAST_OUT_SLOW_IN`
-/// rotation (`0ms` under `reduce_motion()`).
+/// Branch `40×24` expand/collapse chevron button (`8px` glyph) with smooth `0° ↔ 90°` `167ms`
+/// `FAST_OUT_SLOW_IN` rotation (`0ms` under `reduce_motion()`).
 fn branch_chevron_button(
     expanded: Signal<bool>,
     disabled: bool,
@@ -813,7 +836,7 @@ fn branch_chevron_button(
 
     view()
         .w(px(TREE_CHEVRON_BOX_SIZE))
-        .h(px(TREE_CHEVRON_BOX_SIZE))
+        .h(px(TREE_CHEVRON_BOX_HEIGHT))
         .flex_shrink(0.0)
         .rounded(px(CONTROL_CORNER_RADIUS))
         .items_center()
@@ -996,11 +1019,11 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
             move || ctx_toggle.set_branch_expanded(idx, !exp_sig.get_untracked()),
         ));
     } else {
-        // Reserve the exact `24px` chevron column width so leaf labels align cleanly with siblings.
+        // Reserve the exact `40px` chevron column width so leaf labels align cleanly with siblings.
         backplate = backplate.child(
             view()
                 .w(px(TREE_CHEVRON_BOX_SIZE))
-                .h(px(TREE_CHEVRON_BOX_SIZE))
+                .h(px(TREE_CHEVRON_BOX_HEIGHT))
                 .flex_shrink(0.0)
                 .pointer_events(PointerEvents::None),
         );
@@ -1129,17 +1152,129 @@ fn render_subtree<T: Clone + PartialEq + 'static>(
         return row.into_element();
     };
 
-    let ctx_children = Rc::clone(&ctx);
-    let children_slot = when(
-        move || exp_sig.get(),
-        move || {
-            let mut col = view().w_full().flex_col();
-            for &child_idx in &ctx_children.flat[idx].children {
-                col = col.child(render_subtree(Rc::clone(&ctx_children), child_idx));
+    // Smooth GPU-only opacity + slide-Y + clipped height reveal (`167ms` `FAST_OUT_SLOW_IN`,
+    // `0ms` under `reduce_motion()`), unmounting children cleanly after collapse fade-out and
+    // cancelling pending close tasks on rapid re-toggle or ancestor teardown.
+    let initial_expanded = exp_sig.get_untracked();
+    let last_expanded = stored(initial_expanded);
+    let subtree_mounted = signal(initial_expanded);
+    let subtree_opacity = animated_value(if initial_expanded { 1.0_f32 } else { 0.0_f32 });
+    let subtree_translate_y = animated_value(0.0_f32);
+    let clip_ref = element_ref();
+    let generation = stored(0_u64);
+    let close_task: Stored<Option<Spawned<()>>> = stored(None);
+
+    let cancel_close_task = move || {
+        if let Some(task) = close_task.try_with(Option::take).flatten() {
+            task.cancel();
+        }
+    };
+
+    cleanup(move || {
+        cancel_close_task();
+        subtree_opacity.stop();
+        subtree_translate_y.stop();
+    });
+
+    effect(move || {
+        let next = exp_sig.get();
+        if next == last_expanded.get() {
+            return;
+        }
+        last_expanded.replace(next);
+        cancel_close_task();
+        let cur_gen = generation.get().wrapping_add(1);
+        generation.replace(cur_gen);
+
+        if reduce_motion() {
+            subtree_opacity.stop();
+            subtree_translate_y.stop();
+            subtree_opacity.set(if next { 1.0 } else { 0.0 });
+            subtree_translate_y.set(0.0);
+            subtree_mounted.set(next);
+            return;
+        }
+
+        if next {
+            let already_mounted = subtree_mounted.get_untracked();
+            clip_ref.animate_layout(LayoutTransition::new(
+                TREE_SUBTREE_LAYOUT_CURVE,
+                TREE_SUBTREE_ANIM_DURATION_MS,
+            ));
+            subtree_opacity.stop();
+            subtree_translate_y.stop();
+            if !already_mounted {
+                subtree_opacity.set(0.0);
+                subtree_translate_y.set(-TREE_SUBTREE_SLIDE_Y);
             }
-            col
-        },
-    );
+            let _ =
+                subtree_opacity.timing(1.0, TREE_SUBTREE_ANIM_DURATION_MS, TREE_SUBTREE_ANIM_EASE);
+            let _ = subtree_translate_y.timing(
+                0.0,
+                TREE_SUBTREE_ANIM_DURATION_MS,
+                TREE_SUBTREE_ANIM_EASE,
+            );
+            subtree_mounted.set(true);
+        } else {
+            if !subtree_mounted.get_untracked() {
+                subtree_opacity.stop();
+                subtree_translate_y.stop();
+                subtree_opacity.set(0.0);
+                subtree_translate_y.set(0.0);
+                return;
+            }
+            clip_ref.animate_layout(LayoutTransition::new(
+                TREE_SUBTREE_LAYOUT_CURVE,
+                TREE_SUBTREE_ANIM_DURATION_MS,
+            ));
+            subtree_opacity.stop();
+            subtree_translate_y.stop();
+            let fade_end =
+                subtree_opacity.timing(0.0, TREE_SUBTREE_ANIM_DURATION_MS, TREE_SUBTREE_ANIM_EASE);
+            let _ = subtree_translate_y.timing(
+                -TREE_SUBTREE_SLIDE_Y,
+                TREE_SUBTREE_ANIM_DURATION_MS,
+                TREE_SUBTREE_ANIM_EASE,
+            );
+            let task = spawn(async move {
+                let _ = fade_end.await;
+                if generation.try_with(|cur| *cur) == Some(cur_gen) {
+                    subtree_mounted.try_set(false);
+                }
+            });
+            close_task.replace(Some(task));
+        }
+    });
+
+    let ctx_children = Rc::clone(&ctx);
+    let children_slot = view()
+        .element_ref(&clip_ref)
+        .w_full()
+        .flex_col()
+        .overflow_hidden()
+        .accessibility_elements_hidden(move || !exp_sig.get())
+        .style_with(move |s| {
+            if exp_sig.get() {
+                s
+            } else {
+                s.h(px(0.0)).pointer_events(PointerEvents::None)
+            }
+        })
+        .child(when(
+            move || subtree_mounted.get(),
+            move || {
+                let mut col = view()
+                    .w_full()
+                    .flex_col()
+                    .flex_shrink(0.0)
+                    .bind_opacity(&subtree_opacity)
+                    .bind_translate_y(&subtree_translate_y);
+                for &child_idx in &ctx_children.flat[idx].children {
+                    col = col.child(render_subtree(Rc::clone(&ctx_children), child_idx));
+                }
+                col
+            },
+        ));
 
     view()
         .w_full()
@@ -1417,11 +1552,28 @@ mod tests {
         assert_eq!(TREE_ITEM_BACKPLATE_MARGIN_Y, 2.0);
         assert_eq!(TREE_ITEM_BACKPLATE_MIN_HEIGHT, 28.0);
         assert_eq!(TREE_ITEM_INDENT, 16.0);
-        assert_eq!(TREE_CHEVRON_BOX_SIZE, 24.0);
-        assert_eq!(TREE_CHEVRON_GLYPH_SIZE, 12.0);
-        assert_eq!(TREE_CHEVRON_LABEL_GAP, 6.0);
+        assert_eq!(TREE_ITEM_PAD_LEFT, 0.0);
+        assert_eq!(TREE_CHEVRON_BOX_SIZE, 40.0);
+        assert_eq!(TREE_CHEVRON_BOX_HEIGHT, 24.0);
+        assert_eq!(TREE_CHEVRON_GLYPH_SIZE, 8.0);
+        assert_eq!(TREE_CHEVRON_LABEL_GAP, 0.0);
+        assert_eq!(
+            TREE_ITEM_PAD_LEFT + TREE_CHEVRON_BOX_SIZE + TREE_CHEVRON_LABEL_GAP,
+            40.0
+        );
+        const {
+            assert!(
+                TREE_CHEVRON_BOX_HEIGHT + 2.0 * TREE_ITEM_PAD_Y <= TREE_ITEM_BACKPLATE_MIN_HEIGHT
+            );
+        }
         assert_eq!(TREE_CHEVRON_COLLAPSED_DEG, 0.0);
         assert_eq!(TREE_CHEVRON_EXPANDED_DEG, 90.0);
+        assert_eq!(TREE_SUBTREE_ANIM_DURATION_MS, 167.0);
+        assert_eq!(TREE_SUBTREE_SLIDE_Y, 8.0);
+        assert_eq!(
+            TREE_SUBTREE_LAYOUT_CURVE,
+            LayoutCurve::Bezier([0.0, 0.0, 0.0, 1.0])
+        );
         assert_eq!(TREE_ICON_SIZE, 16.0);
         assert_eq!(TREE_CONTENT_GAP, 8.0);
         assert_eq!(CHECKBOX_SIZE, 20.0);

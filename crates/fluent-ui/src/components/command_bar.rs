@@ -5,8 +5,9 @@
 //! Fidelity guarantees:
 //! - Three official `DefaultLabelPosition` layouts ([`CommandBarLabelPosition`]):
 //!   - [`CommandBarLabelPosition::Bottom`]: `68×60px` stacked `16px` icon + `12px` caption label.
-//!   - [`CommandBarLabelPosition::Right`]: `34px`-tall compact horizontal `16px` icon + `8px` gap +
-//!     `12px` label.
+//!   - [`CommandBarLabelPosition::Right`]: `48px`-tall compact outer height (`AppBarThemeCompactHeight`)
+//!     with `(2, 6, 2, 6)` inner margin (`36px` hover/checked pill, `10px` inner horizontal padding /
+//!     `12px` from outer edge, `0px` outer item gap), horizontal `16px` icon + `8px` gap + `12px` label.
 //!   - [`CommandBarLabelPosition::Collapsed`]: `40×40px` icon-only button with native WinUI 3
 //!     hover [`fluent_tooltip`] (falling back to the item's label when no explicit tooltip is set).
 //! - `AppBarButton`: subtle transparent rest -> `SubtleFillColorSecondary` hover ->
@@ -15,14 +16,19 @@
 //! - `AppBarToggleButton`: unchecked uses the same subtle rest/hover/press states; checked switches
 //!   to `BackgroundSizing="OuterBorderEdge"` with `AccentFillColorDefault` / `Secondary` /
 //!   `Tertiary` (`AccentFillColorDisabled` when disabled), `TextOnAccentFillColorPrimary` /
-//!   `Secondary` / `Disabled` foreground ink, and `1px` `AccentControlElevationBorderBrush`.
-//! - `AppBarSeparator`: `1×24px` `DividerStrokeColorDefault` rule centered vertically (`mx(4)`),
-//!   hidden from keyboard focus and assistive technology.
-//! - Trailing `⋯` ([`SegoeGlyph::More`]) overflow button when `!secondary.is_empty()`, hosting
-//!   [`menu_flyout_panel`] (real cross-HWND Windows 11 Compositor Acrylic + `THEME_SHADOW_32` +
-//!   single `MenuPopupThemeTransition` reveal with zero `SetWindowPos` jitter) in an anchored
-//!   overlay (`160px..=480px` width) with `83ms` exit fade, outside-click re-open suppression,
-//!   `ArrowDown` keyboard trigger, and `Esc` focus restoration back to `⋯`.
+//!   `Secondary` / `Disabled` foreground ink, and `1px` `AccentControlElevationBorderBrush`
+//!   wrapping the `36px` inner pill cleanly in `Right` mode.
+//! - `AppBarSeparator`: `1px` `DividerStrokeColorDefault` rule centered vertically with
+//!   `AppBarSeparatorMargin = (2, 8, 2, 8)` (`bar_height - 16px` height: `32px` in `Right`,
+//!   `44px` in `Bottom`, `24px` in `Collapsed`), hidden from keyboard focus and assistive technology.
+//! - Trailing `48px`-wide `⋯` ([`SegoeGlyph::More`], `20px` glyph, `(2, 6, 6, 6)` inner hover pill
+//!   margin) overflow button when `!secondary.is_empty()`, painting the open primary bar with
+//!   `CommandBarBackgroundOpen` (`AcrylicInAppFillColorDefault`) + `1px` `CardStrokeColorDefault`
+//!   (`4px` radius) and hosting [`menu_flyout_panel`] flush (`offset(0)`) below the bar (real
+//!   cross-HWND Windows 11 Compositor Acrylic + `THEME_SHADOW_32` + single `MenuPopupThemeTransition`
+//!   reveal with zero `SetWindowPos` jitter) in an anchored overlay (`160px..=480px` width) with
+//!   `83ms` exit fade, outside-click re-open suppression, `ArrowDown` keyboard trigger, and `Esc`
+//!   focus restoration back to `⋯`.
 //! - Single-Tab-stop horizontal roving keyboard navigation (`Left`/`Right`/`Home`/`End`, skipping
 //!   disabled items and separators), [`focus_ring`], UIA `AccessibilityRole::Toolbar` container
 //!   and `AccessibilityRole::Button` items (`pressed` state on toggle buttons).
@@ -39,7 +45,7 @@ use crate::{
     },
     tokens::{
         CONTROL_CORNER_RADIUS, DURATION_FASTER_MS, FAST_OUT_SLOW_IN, FluentColors,
-        LINE_HEIGHT_CAPTION, SPACE_S, SPACE_XS, TYPE_CAPTION,
+        LINE_HEIGHT_CAPTION, SPACE_S, SPACE_XS, STROKE_THIN, TYPE_CAPTION,
     },
 };
 use nsh_base::button;
@@ -58,38 +64,52 @@ use std::{fmt, rc::Rc};
 /// `CommandBarLabelPosition::Bottom` button dimensions (`68×60px`).
 const BAR_BOTTOM_WIDTH: f32 = 68.0;
 const BAR_BOTTOM_HEIGHT: f32 = 60.0;
-/// `CommandBarLabelPosition::Right` compact height (`34px`).
-const BAR_RIGHT_HEIGHT: f32 = 34.0;
+/// `CommandBarLabelPosition::Right` outer compact height (`AppBarThemeCompactHeight = 48px`).
+const BAR_RIGHT_HEIGHT: f32 = 48.0;
+/// WinUI 3 `AppBarButtonInnerBorderMargin = (2, 6, 2, 6)` -> `36px` inner hover/checked pill.
+const BAR_RIGHT_INNER_MARGIN_X: f32 = 2.0;
+const BAR_RIGHT_INNER_MARGIN_Y: f32 = 6.0;
+const BAR_RIGHT_PILL_HEIGHT: f32 = BAR_RIGHT_HEIGHT - 2.0 * BAR_RIGHT_INNER_MARGIN_Y;
 /// `CommandBarLabelPosition::Collapsed` compact height (`40px`).
 const BAR_COMPACT_HEIGHT: f32 = 40.0;
 /// `CommandBarLabelPosition::Collapsed` square width (`40px`).
 const BAR_COLLAPSED_WIDTH: f32 = 40.0;
-/// Trailing overflow `⋯` button width (`40px`).
-const BAR_MORE_BUTTON_WIDTH: f32 = 40.0;
+/// Trailing overflow `⋯` button dimensions (`CommandBar_themeresources.xaml:72,839`):
+/// `48px` outer width, `20px` `EllipsisIcon` glyph, `(2, 6, 6, 6)` inner hover pill inset.
+const BAR_MORE_BUTTON_WIDTH: f32 = 48.0;
+const BAR_MORE_GLYPH_SIZE: f32 = 20.0;
+const BAR_MORE_INNER_MARGIN_LEFT: f32 = 2.0;
+const BAR_MORE_INNER_MARGIN_TOP: f32 = 6.0;
+const BAR_MORE_INNER_MARGIN_RIGHT: f32 = 6.0;
+const BAR_MORE_INNER_MARGIN_BOTTOM: f32 = 6.0;
 /// Inner horizontal padding for `LabelPosition::Bottom` buttons (`4px`).
 const BAR_BOTTOM_PAD_X: f32 = 4.0;
-/// Inner padding for `LabelPosition::Right` buttons (`12px` horizontal, `4px` vertical).
-const BAR_RIGHT_PAD_X: f32 = 12.0;
-const BAR_RIGHT_PAD_Y: f32 = 4.0;
-/// WinUI 3 `CommandBarOverflowMinWidth` (`160px`) & `CommandBarOverflowMaxWidth` (`480px`).
+/// Inner horizontal padding for `LabelPosition::Right` pill (`10px`, totaling `12px` from outer edge).
+const BAR_RIGHT_PAD_X: f32 = 10.0;
+/// WinUI 3 `CommandBarOverflowMinWidth` (`160px`) & `CommandBarOverflowMaxWidth` (`480px`),
+/// attached flush (`0px` gap) directly below the open primary bar.
 const OVERFLOW_MENU_MIN_WIDTH: f32 = 160.0;
 const OVERFLOW_MENU_MAX_WIDTH: f32 = 480.0;
+const OVERFLOW_POPUP_OFFSET: f32 = 0.0;
 /// Standard `AppBarButton` icon size (`16px`).
 const BAR_ICON_SIZE: f32 = 16.0;
-/// `AppBarSeparator` dimensions (`1×24px`, `0.5px` radius, `4px` horizontal margin).
+/// `AppBarSeparator` dimensions (`AppBarSeparator_themeresources.xaml:14`: `Margin="2,8,2,8"` ->
+/// `bar_height - 16px` rule height, `1px` width, `0.5px` radius, `2px` horizontal margin).
 const BAR_SEPARATOR_WIDTH: f32 = 1.0;
-const BAR_SEPARATOR_HEIGHT: f32 = 24.0;
 const BAR_SEPARATOR_RADIUS: f32 = 0.5;
-const BAR_SEPARATOR_MARGIN_X: f32 = SPACE_XS;
-/// Spacing between items inside the primary command strip (`2px`).
-const BAR_ITEM_GAP: f32 = 2.0;
+const BAR_SEPARATOR_MARGIN_X: f32 = 2.0;
+const BAR_SEPARATOR_MARGIN_Y: f32 = 8.0;
+/// Outer spacing between items inside the primary command strip (`0px` in `Right` where buttons
+/// carry `(2, 6, 2, 6)` inner margins; `2px` in `Bottom`/`Collapsed`).
+const BAR_ITEM_GAP_RIGHT: f32 = 0.0;
+const BAR_ITEM_GAP_COMPACT: f32 = 2.0;
 
 /// WinUI 3 `CommandBar.DefaultLabelPosition` layout modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandBarLabelPosition {
     /// Stacked `68×60px` vertical icon + caption label below.
     Bottom,
-    /// Compact `34px`-tall horizontal icon + label to the right.
+    /// Compact `48px`-tall outer height with `36px` inner hover/checked pill and horizontal icon + label.
     Right,
     /// Compact `40×40px` icon-only button with hover `ToolTip`.
     Collapsed,
@@ -115,6 +135,32 @@ impl CommandBarLabelPosition {
             Self::Collapsed => Some(BAR_COLLAPSED_WIDTH),
         }
     }
+
+    /// Returns the inner hover/checked pill height in DIPs (`36px` in `Right`, full height otherwise).
+    #[inline]
+    const fn pill_height(self) -> f32 {
+        match self {
+            Self::Right => BAR_RIGHT_PILL_HEIGHT,
+            Self::Bottom => BAR_BOTTOM_HEIGHT,
+            Self::Collapsed => BAR_COMPACT_HEIGHT,
+        }
+    }
+
+    /// Returns the outer flex gap between primary strip items (`0px` in `Right`, `2px` otherwise).
+    #[inline]
+    const fn item_gap(self) -> f32 {
+        match self {
+            Self::Right => BAR_ITEM_GAP_RIGHT,
+            Self::Bottom | Self::Collapsed => BAR_ITEM_GAP_COMPACT,
+        }
+    }
+}
+
+/// Computes the vertical `AppBarSeparator` rule height (`bar_height - 16px` per
+/// `AppBarSeparatorMargin = "2,8,2,8"`).
+#[inline]
+const fn separator_height(bar_height: f32) -> f32 {
+    bar_height - 2.0 * BAR_SEPARATOR_MARGIN_Y
 }
 
 /// Primary command strip item matching WinUI 3 `AppBarButton`, `AppBarToggleButton`, and
@@ -321,13 +367,37 @@ fn more_button_bg(open: bool, hovered: bool, pressed: bool) -> AdaptiveColor {
     }
 }
 
+/// Primary `CommandBar` container background when closed vs overflow open
+/// (`CommandBar_themeresources.xaml:206-214`: `CommandBarBackgroundOpen` =
+/// `AcrylicInAppFillColorDefault`).
+#[inline]
+fn command_bar_bg(open: bool) -> AdaptiveColor {
+    if open {
+        FluentColors::acrylic_in_app_default()
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
+/// Primary `CommandBar` container `1px` border when closed vs overflow open
+/// (`CardStrokeColorDefault` when open, transparent when closed).
+#[inline]
+fn command_bar_border(open: bool) -> AdaptiveColor {
+    if open {
+        FluentColors::card_stroke()
+    } else {
+        AdaptiveColor::TRANSPARENT
+    }
+}
+
 /// Initial `(width, height)` for a checked `AppBarToggleButton`'s `AccentControlElevationBorderBrush`
 /// canvas: exact fixed dimensions for `Bottom`/`Collapsed`, and `(0.0, 0.0)` for content-sized
-/// `Right` so Frame 0 waits for `on_layout` instead of flashing a mis-sized square ring.
+/// `Right` so Frame 0 waits for `on_layout` on the `36px`-tall inner pill instead of flashing a
+/// mis-sized square ring.
 #[inline]
 const fn initial_toggle_box_size(label_position: CommandBarLabelPosition) -> (f32, f32) {
     match label_position.button_width() {
-        Some(w) => (w, label_position.bar_height()),
+        Some(w) => (w, label_position.pill_height()),
         None => (0.0, 0.0),
     }
 }
@@ -471,11 +541,12 @@ fn render_app_bar_button(
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let tip = effective_tooltip(&label, tooltip.as_ref(), label_position);
     let a11y_label = label.clone();
+    let is_right = label_position == CommandBarLabelPosition::Right;
 
     let mut btn = if disabled {
         let fg_fn: Rc<dyn Fn() -> AdaptiveColor> = Rc::new(FluentColors::text_disabled);
         let content = render_item_content(label, icon, label_position, fg_fn);
-        button()
+        let base = button()
             .relative()
             .disabled(true)
             .focusable(false)
@@ -484,9 +555,26 @@ fn render_app_bar_button(
             .rounded(px(CONTROL_CORNER_RADIUS))
             .items_center()
             .justify_center()
-            .bg(FluentColors::subtle_disabled())
-            .accessibility_label(Some(a11y_label))
-            .child(content)
+            .accessibility_label(Some(a11y_label));
+
+        if is_right {
+            let inner_pill = view()
+                .relative()
+                .h(px(BAR_RIGHT_PILL_HEIGHT))
+                .px(px(BAR_RIGHT_PAD_X))
+                .rounded(px(CONTROL_CORNER_RADIUS))
+                .items_center()
+                .justify_center()
+                .bg(FluentColors::subtle_disabled())
+                .pointer_events(PointerEvents::None)
+                .child(content);
+            base.px(px(BAR_RIGHT_INNER_MARGIN_X))
+                .py(px(BAR_RIGHT_INNER_MARGIN_Y))
+                .bg(AdaptiveColor::TRANSPARENT)
+                .child(inner_pill)
+        } else {
+            base.bg(FluentColors::subtle_disabled()).child(content)
+        }
     } else {
         let hovered = signal(false);
         let pressed = signal(false);
@@ -502,16 +590,6 @@ fn render_app_bar_button(
             .rounded(px(CONTROL_CORNER_RADIUS))
             .items_center()
             .justify_center()
-            .bg(move || subtle_button_bg(false, hovered.get(), pressed.get()))
-            .transition_colors()
-            .duration(move || {
-                if reduce_motion() {
-                    0.0
-                } else {
-                    DURATION_FASTER_MS
-                }
-            })
-            .ease_bezier(x1, y1, x2, y2)
             .focus_visible(focus_ring)
             .accessibility_label(Some(a11y_label))
             .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
@@ -534,8 +612,45 @@ fn render_app_bar_button(
                     pressed.set(false);
                 }
             })
-            .on_press(move |_: &()| on_click())
-            .child(content);
+            .on_press(move |_: &()| on_click());
+
+        b = if is_right {
+            let inner_pill = view()
+                .relative()
+                .h(px(BAR_RIGHT_PILL_HEIGHT))
+                .px(px(BAR_RIGHT_PAD_X))
+                .rounded(px(CONTROL_CORNER_RADIUS))
+                .items_center()
+                .justify_center()
+                .bg(move || subtle_button_bg(false, hovered.get(), pressed.get()))
+                .transition_colors()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FASTER_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .pointer_events(PointerEvents::None)
+                .child(content);
+            b.px(px(BAR_RIGHT_INNER_MARGIN_X))
+                .py(px(BAR_RIGHT_INNER_MARGIN_Y))
+                .bg(AdaptiveColor::TRANSPARENT)
+                .child(inner_pill)
+        } else {
+            b.bg(move || subtle_button_bg(false, hovered.get(), pressed.get()))
+                .transition_colors()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FASTER_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .child(content)
+        };
 
         if let Some((slot, node_ref, roving)) = roving_slot {
             node_ref.on_focus_in(move || {
@@ -561,7 +676,7 @@ fn render_app_bar_button(
 
     btn = match label_position {
         CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(BAR_BOTTOM_PAD_X)),
-        CommandBarLabelPosition::Right => btn.px(px(BAR_RIGHT_PAD_X)).py(px(BAR_RIGHT_PAD_Y)),
+        CommandBarLabelPosition::Right => btn,
         CommandBarLabelPosition::Collapsed => btn.w(px(BAR_COLLAPSED_WIDTH)).p(px(0.0)),
     };
 
@@ -587,12 +702,13 @@ fn render_app_bar_toggle_button(
     let is_checked = computed(move || checked());
     let tip = effective_tooltip(&label, tooltip.as_ref(), label_position);
     let a11y_label = label.clone();
+    let is_right = label_position == CommandBarLabelPosition::Right;
 
     let mut btn = if disabled {
         let fg_fn: Rc<dyn Fn() -> AdaptiveColor> =
             Rc::new(move || toggle_button_fg(is_checked.get(), true, false));
         let content = render_item_content(label, icon, label_position, fg_fn);
-        button()
+        let base = button()
             .relative()
             .disabled(true)
             .focusable(false)
@@ -601,7 +717,6 @@ fn render_app_bar_toggle_button(
             .rounded(px(CONTROL_CORNER_RADIUS))
             .items_center()
             .justify_center()
-            .bg(move || toggle_button_bg(is_checked.get(), true, false, false))
             .accessibility_label(Some(a11y_label))
             .accessibility_state(move || AccessibilityState {
                 disabled: true,
@@ -611,8 +726,27 @@ fn render_app_bar_toggle_button(
                     Checked::False
                 }),
                 ..Default::default()
-            })
-            .child(content)
+            });
+
+        if is_right {
+            let inner_pill = view()
+                .relative()
+                .h(px(BAR_RIGHT_PILL_HEIGHT))
+                .px(px(BAR_RIGHT_PAD_X))
+                .rounded(px(CONTROL_CORNER_RADIUS))
+                .items_center()
+                .justify_center()
+                .bg(move || toggle_button_bg(is_checked.get(), true, false, false))
+                .pointer_events(PointerEvents::None)
+                .child(content);
+            base.px(px(BAR_RIGHT_INNER_MARGIN_X))
+                .py(px(BAR_RIGHT_INNER_MARGIN_Y))
+                .bg(AdaptiveColor::TRANSPARENT)
+                .child(inner_pill)
+        } else {
+            base.bg(move || toggle_button_bg(is_checked.get(), true, false, false))
+                .child(content)
+        }
     } else {
         let hovered = signal(false);
         let pressed = signal(false);
@@ -623,7 +757,8 @@ fn render_app_bar_toggle_button(
         let content = render_item_content(label, icon, label_position, fg_fn);
 
         // Checked `AppBarToggleButton` uses `BackgroundSizing="OuterBorderEdge"` with `1px`
-        // `AccentControlElevationBorderBrush` (cleared on press and when disabled).
+        // `AccentControlElevationBorderBrush` (cleared on press and when disabled), mounted inside
+        // the `36px` inner pill in `Right` mode so the bevel hugs the pill cleanly.
         // Short-circuit `!is_checked` first so unchecked hover/press triggers zero canvas repaints.
         let border_overlay = canvas(move || {
             if !is_checked.get() || pressed.get() {
@@ -645,6 +780,15 @@ fn render_app_bar_toggle_button(
         .inset(px(0.0))
         .pointer_events(PointerEvents::None);
 
+        let update_box_size = move |b: &Bounds<Points>| {
+            let w = b.size.width.0;
+            let h = b.size.height.0;
+            let (pw, ph) = box_size.get_untracked();
+            if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
+                box_size.set((w, h));
+            }
+        };
+
         let mut b = button()
             .relative()
             .disabled(false)
@@ -653,16 +797,6 @@ fn render_app_bar_toggle_button(
             .rounded(px(CONTROL_CORNER_RADIUS))
             .items_center()
             .justify_center()
-            .bg(move || toggle_button_bg(is_checked.get(), false, hovered.get(), pressed.get()))
-            .transition_colors()
-            .duration(move || {
-                if reduce_motion() {
-                    0.0
-                } else {
-                    DURATION_FASTER_MS
-                }
-            })
-            .ease_bezier(x1, y1, x2, y2)
             .focus_visible(focus_ring)
             .accessibility_label(Some(a11y_label))
             .accessibility_state(move || AccessibilityState {
@@ -694,20 +828,52 @@ fn render_app_bar_toggle_button(
                     pressed.set(false);
                 }
             })
-            .on_layout(move |b: &Bounds<Points>| {
-                let w = b.size.width.0;
-                let h = b.size.height.0;
-                let (pw, ph) = box_size.get_untracked();
-                if (pw - w).abs() > 0.01 || (ph - h).abs() > 0.01 {
-                    box_size.set((w, h));
-                }
-            })
             .on_press(move |_: &()| {
                 let next = !is_checked.get_untracked();
                 on_toggle(next);
-            })
-            .child(content)
-            .child(border_overlay);
+            });
+
+        b = if is_right {
+            let inner_pill = view()
+                .relative()
+                .h(px(BAR_RIGHT_PILL_HEIGHT))
+                .px(px(BAR_RIGHT_PAD_X))
+                .rounded(px(CONTROL_CORNER_RADIUS))
+                .items_center()
+                .justify_center()
+                .bg(move || toggle_button_bg(is_checked.get(), false, hovered.get(), pressed.get()))
+                .transition_colors()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FASTER_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .pointer_events(PointerEvents::None)
+                .on_layout(update_box_size)
+                .child(content)
+                .child(border_overlay);
+            b.px(px(BAR_RIGHT_INNER_MARGIN_X))
+                .py(px(BAR_RIGHT_INNER_MARGIN_Y))
+                .bg(AdaptiveColor::TRANSPARENT)
+                .child(inner_pill)
+        } else {
+            b.bg(move || toggle_button_bg(is_checked.get(), false, hovered.get(), pressed.get()))
+                .transition_colors()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FASTER_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .on_layout(update_box_size)
+                .child(content)
+                .child(border_overlay)
+        };
 
         if let Some((slot, node_ref, roving)) = roving_slot {
             node_ref.on_focus_in(move || {
@@ -733,7 +899,7 @@ fn render_app_bar_toggle_button(
 
     btn = match label_position {
         CommandBarLabelPosition::Bottom => btn.w(px(BAR_BOTTOM_WIDTH)).px(px(BAR_BOTTOM_PAD_X)),
-        CommandBarLabelPosition::Right => btn.px(px(BAR_RIGHT_PAD_X)).py(px(BAR_RIGHT_PAD_Y)),
+        CommandBarLabelPosition::Right => btn,
         CommandBarLabelPosition::Collapsed => btn.w(px(BAR_COLLAPSED_WIDTH)).p(px(0.0)),
     };
 
@@ -758,7 +924,7 @@ fn render_app_bar_separator(bar_height: f32) -> AnyElement {
         .child(
             view()
                 .w(px(BAR_SEPARATOR_WIDTH))
-                .h(px(BAR_SEPARATOR_HEIGHT))
+                .h(px(separator_height(bar_height)))
                 .rounded(px(BAR_SEPARATOR_RADIUS))
                 .bg(FluentColors::divider_stroke()),
         )
@@ -844,10 +1010,33 @@ fn render_overflow_button(
         } else {
             FluentColors::text_primary()
         });
-        paint_segoe_glyph(SegoeGlyph::More, BAR_ICON_SIZE, ink)
+        paint_segoe_glyph(SegoeGlyph::More, BAR_MORE_GLYPH_SIZE, ink)
     })
-    .size(px(BAR_ICON_SIZE))
+    .size(px(BAR_MORE_GLYPH_SIZE))
     .pointer_events(PointerEvents::None);
+
+    let more_pill_width =
+        BAR_MORE_BUTTON_WIDTH - BAR_MORE_INNER_MARGIN_LEFT - BAR_MORE_INNER_MARGIN_RIGHT;
+    let more_pill_height =
+        (bar_height - BAR_MORE_INNER_MARGIN_TOP - BAR_MORE_INNER_MARGIN_BOTTOM).max(0.0);
+    let more_pill = view()
+        .w(px(more_pill_width))
+        .h(px(more_pill_height))
+        .rounded(px(CONTROL_CORNER_RADIUS))
+        .items_center()
+        .justify_center()
+        .bg(move || more_button_bg(open.get(), hovered.get(), pressed.get()))
+        .transition_colors()
+        .duration(move || {
+            if reduce_motion() {
+                0.0
+            } else {
+                DURATION_FASTER_MS
+            }
+        })
+        .ease_bezier(x1, y1, x2, y2)
+        .pointer_events(PointerEvents::None)
+        .child(more_glyph);
 
     trigger_ref.on_focus_in(move || {
         batch(|| {
@@ -893,20 +1082,14 @@ fn render_overflow_button(
         .expanded(move || Some(open.get()))
         .w(px(BAR_MORE_BUTTON_WIDTH))
         .h(px(bar_height))
-        .p(px(0.0))
+        .pl(px(BAR_MORE_INNER_MARGIN_LEFT))
+        .pt(px(BAR_MORE_INNER_MARGIN_TOP))
+        .pr(px(BAR_MORE_INNER_MARGIN_RIGHT))
+        .pb(px(BAR_MORE_INNER_MARGIN_BOTTOM))
         .rounded(px(CONTROL_CORNER_RADIUS))
         .items_center()
         .justify_center()
-        .bg(move || more_button_bg(open.get(), hovered.get(), pressed.get()))
-        .transition_colors()
-        .duration(move || {
-            if reduce_motion() {
-                0.0
-            } else {
-                DURATION_FASTER_MS
-            }
-        })
-        .ease_bezier(x1, y1, x2, y2)
+        .bg(AdaptiveColor::TRANSPARENT)
         .focus_visible(focus_ring)
         .accessibility_label(Some(SharedString::from("See more")))
         .tooltip(fluent_tooltip(Placement::Bottom, || {
@@ -937,12 +1120,12 @@ fn render_overflow_button(
             }
             open.set(!open.get_untracked());
         })
-        .child(more_glyph);
+        .child(more_pill);
 
     // Secondary `menu_flyout_panel` is built lazily only while `mounted` is true (zero rebuilds
     // while closed), owns its single `250ms` `MenuPopupThemeTransition` reveal + cross-HWND
     // Acrylic surface + `shadow_bounds_reserve`, while this outer overlay drives only the `83ms`
-    // exit fade and dismiss/focus restoration.
+    // exit fade and dismiss/focus restoration, attached flush (`offset(0)`) below the bar.
     let overflow_overlay = when(
         move || mounted.get(),
         move || {
@@ -957,7 +1140,7 @@ fn render_overflow_button(
                 .anchor(&anchor_ref)
                 .placement(Placement::Bottom)
                 .align(Align::End)
-                .offset(px(4.0))
+                .offset(px(OVERFLOW_POPUP_OFFSET))
                 .margin(px(8.0))
                 .closing(move || closing.get())
                 .bind_opacity(&flyout_opacity)
@@ -1093,11 +1276,30 @@ pub fn command_bar(
         });
     }
 
+    let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let mut bar = view()
         .flex_row()
         .items_center()
+        .self_start()
         .min_h(px(bar_height))
-        .gap(px(BAR_ITEM_GAP))
+        .gap(px(label_position.item_gap()))
+        .rounded(px(CONTROL_CORNER_RADIUS))
+        .bg(move || command_bar_bg(overflow_open.get()))
+        .style_with(move |s| {
+            let open = overflow_open.get();
+            s.outline(px(if open { STROKE_THIN } else { 0.0 }))
+                .outline_color(command_bar_border(open))
+                .outline_offset(px(0.0))
+        })
+        .transition_colors()
+        .duration(move || {
+            if reduce_motion() {
+                0.0
+            } else {
+                DURATION_FASTER_MS
+            }
+        })
+        .ease_bezier(x1, y1, x2, y2)
         .role(AccessibilityRole::Toolbar)
         .accessibility_orientation(Some(Axis::Horizontal));
 
@@ -1163,13 +1365,17 @@ mod tests {
     fn command_bar_layout_dimensions_match_winui3_spec() {
         assert_eq!(CommandBarLabelPosition::Bottom.bar_height(), 60.0);
         assert_eq!(CommandBarLabelPosition::Bottom.button_width(), Some(68.0));
-        assert_eq!(CommandBarLabelPosition::Right.bar_height(), 34.0);
+        assert_eq!(CommandBarLabelPosition::Bottom.pill_height(), 60.0);
+        assert_eq!(CommandBarLabelPosition::Right.bar_height(), 48.0);
         assert_eq!(CommandBarLabelPosition::Right.button_width(), None);
+        assert_eq!(CommandBarLabelPosition::Right.pill_height(), 36.0);
+        assert_eq!(CommandBarLabelPosition::Right.item_gap(), 0.0);
         assert_eq!(CommandBarLabelPosition::Collapsed.bar_height(), 40.0);
         assert_eq!(
             CommandBarLabelPosition::Collapsed.button_width(),
             Some(40.0)
         );
+        assert_eq!(CommandBarLabelPosition::Collapsed.pill_height(), 40.0);
         assert_eq!(
             initial_toggle_box_size(CommandBarLabelPosition::Bottom),
             (68.0, 60.0)
@@ -1183,12 +1389,35 @@ mod tests {
             (40.0, 40.0)
         );
         assert_eq!(BAR_BOTTOM_PAD_X, 4.0);
-        assert_eq!(BAR_RIGHT_PAD_Y, 4.0);
+        assert_eq!(BAR_RIGHT_INNER_MARGIN_X, 2.0);
+        assert_eq!(BAR_RIGHT_INNER_MARGIN_Y, 6.0);
+        assert_eq!(BAR_RIGHT_PILL_HEIGHT, 36.0);
+        assert_eq!(BAR_RIGHT_PAD_X, 10.0);
+        assert_eq!(BAR_RIGHT_INNER_MARGIN_X + BAR_RIGHT_PAD_X, 12.0);
+        assert_eq!(BAR_MORE_BUTTON_WIDTH, 48.0);
+        assert_eq!(BAR_MORE_GLYPH_SIZE, 20.0);
+        assert_eq!(BAR_MORE_INNER_MARGIN_LEFT, 2.0);
+        assert_eq!(BAR_MORE_INNER_MARGIN_TOP, 6.0);
+        assert_eq!(BAR_MORE_INNER_MARGIN_RIGHT, 6.0);
+        assert_eq!(BAR_MORE_INNER_MARGIN_BOTTOM, 6.0);
         assert_eq!(OVERFLOW_MENU_MIN_WIDTH, 160.0);
         assert_eq!(OVERFLOW_MENU_MAX_WIDTH, 480.0);
+        assert_eq!(OVERFLOW_POPUP_OFFSET, 0.0);
         assert_eq!(BAR_SEPARATOR_WIDTH, 1.0);
-        assert_eq!(BAR_SEPARATOR_HEIGHT, 24.0);
-        assert_eq!(BAR_SEPARATOR_MARGIN_X, 4.0);
+        assert_eq!(
+            separator_height(CommandBarLabelPosition::Right.bar_height()),
+            32.0
+        );
+        assert_eq!(
+            separator_height(CommandBarLabelPosition::Bottom.bar_height()),
+            44.0
+        );
+        assert_eq!(
+            separator_height(CommandBarLabelPosition::Collapsed.bar_height()),
+            24.0
+        );
+        assert_eq!(BAR_SEPARATOR_MARGIN_X, 2.0);
+        assert_eq!(BAR_SEPARATOR_MARGIN_Y, 8.0);
         assert_eq!(CONTROL_CORNER_RADIUS, 4.0);
         assert_eq!(BAR_ICON_SIZE, 16.0);
         assert_eq!(SegoeGlyph::More.codepoint(), '\u{E712}');
@@ -1309,6 +1538,11 @@ mod tests {
             more_button_bg(true, true, true),
             FluentColors::subtle_tertiary()
         );
+        // Primary `CommandBar` open chrome (`CommandBarBackgroundOpen` + `CardStrokeColorDefault`).
+        assert_eq!(command_bar_bg(false), AdaptiveColor::TRANSPARENT);
+        assert_eq!(command_bar_bg(true), FluentColors::acrylic_in_app_default());
+        assert_eq!(command_bar_border(false), AdaptiveColor::TRANSPARENT);
+        assert_eq!(command_bar_border(true), FluentColors::card_stroke());
     }
 
     #[test]
