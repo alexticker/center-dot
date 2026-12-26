@@ -5,25 +5,29 @@
 //! - Pure-Rust [`ClockTime`] (`hour: 0..=23`, `minute: 0..=59`) with 12h/24h conversion
 //!   (`00:00` = `12:00 AM`, `12:00` = `12:00 PM`), display formatting, and `minute_increment`
 //!   rounding & looping stepping.
-//! - Trigger (`TimePicker`): `MinHeight = 32px`, `MinWidth = 242px` (`TimePickerThemeMinWidth`),
-//!   `ControlCornerRadius = 4px`, `BackgroundSizing="InnerBorderEdge"` with `83ms`
-//!   `ControlFastOutSlowIn` fill transitions (`ControlFillColorDefault`/`Secondary`/`Tertiary`) +
-//!   `ControlElevationBorderBrush` directional bevel, segmented horizontal cells separated by
-//!   full-height `1px` `ControlStrokeColorDefault` vertical dividers:
+//! - Trigger (`TimePicker`): `Height = 30px`, `MinWidth = 242px` (`TimePickerThemeMinWidth`),
+//!   `TimePickerHostPadding = (0, 3, 0, 6)` optical vertical alignment, `ControlCornerRadius = 4px`,
+//!   `BackgroundSizing="InnerBorderEdge"` with `83ms` `ControlFastOutSlowIn` fill transitions
+//!   (`ControlFillColorDefault`/`Secondary`/`Tertiary`) + `ControlElevationBorderBrush`
+//!   directional bevel, segmented horizontal cells separated by `28px` `1px`
+//!   `ControlStrokeColorDefault` vertical dividers:
 //!   - [`ClockFormat::Hour24`]: `[ h | MM ]` (2 equal cells, no leading zero on hours).
 //!   - [`ClockFormat::Hour12`]: `[ 上午/下午 | h | MM ]` (3 equal cells, zh-CN period-first order).
-//! - Popup (`TimePickerFlyout`): `OverlayCornerRadius = 8px`, `242px` width, cross-HWND
+//! - Popup (`TimePickerFlyout`): `OverlayCornerRadius = 8px`, `242×398px`, cross-HWND
 //!   `WindowsBackdrop` In-App Acrylic (`acrylic_in_app_surface`) + `1px`
 //!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]),
+//!   opened centered directly over the trigger (`HighlightRect` aligned over trigger),
 //!   `on_press_outside` & `Esc` cancel:
-//!   - `280px` column picker body (7 visible `40px` rows) with centered `40px`
-//!     `AccentFillColorDefault` selection highlight band spanning across the columns, hover-only
-//!     `CaretUpSolid8`/`CaretDownSolid8` step buttons, continuous looping hour/minute columns,
-//!     click-to-center rows, and mouse-wheel stepping per column.
+//!   - `356px` clipped column picker body (9 visible `40px` rows centered inside `356px`) with
+//!     centered `40px` `AccentFillColorDefault` selection highlight band (`y = 158..198`) spanning
+//!     across the columns, `FontWeight::NORMAL` center text (`MonochromaticOverlayPresenter`),
+//!     smooth `120ms` vertical slide transition on step/wheel, hover-only `34px`
+//!     `CaretUpSolid8`/`CaretDownSolid8` step buttons occluding rows 0 & 8, continuous looping
+//!     hour/minute columns, click-to-center rows, and mouse-wheel stepping per column.
 //!   - `1px` `DividerStrokeColorDefault` separator.
-//!   - `40px` 50/50 bottom action bar: left `16px` `✓` ([`SegoeGlyph::CheckMark`]) commits
-//!     `on_change(draft)` and right `16px` `×` ([`SegoeGlyph::ChromeClose`]) cancels and discards
-//!     draft.
+//!   - `39px` 50/50 bottom action bar (`1px` divider + `39px` bar + `2px` border = `398px` total):
+//!     left `16px` `✓` ([`SegoeGlyph::CheckMark`]) commits `on_change(draft)` and right `16px` `×`
+//!     ([`SegoeGlyph::ChromeClose`]) cancels and discards draft.
 
 use crate::{
     primitives::{
@@ -34,9 +38,9 @@ use crate::{
         },
     },
     tokens::{
-        CONTROL_CORNER_RADIUS, CONTROL_HEIGHT, DURATION_FAST_MS, DURATION_FASTER_MS,
-        FAST_OUT_SLOW_IN, FluentColors, FluentElevation, LINE_HEIGHT_BODY, OVERLAY_CORNER_RADIUS,
-        STROKE_THIN, TYPE_BODY, bezier_easing, elevation::THEME_SHADOW_32,
+        CONTROL_CORNER_RADIUS, DURATION_FAST_MS, DURATION_FASTER_MS, FAST_OUT_SLOW_IN,
+        FluentColors, FluentElevation, LINE_HEIGHT_BODY, OVERLAY_CORNER_RADIUS, STROKE_THIN,
+        TYPE_BODY, bezier_easing, elevation::THEME_SHADOW_32,
     },
 };
 use nsh_core::{
@@ -55,21 +59,47 @@ use std::{
 };
 
 const TIME_PICKER_MIN_WIDTH: f32 = 242.0;
-const VISIBLE_ROWS: usize = 7;
-const CENTER_ROW_SLOT: usize = VISIBLE_ROWS / 2; // 3
+/// Official WinUI 3 `TimePicker` trigger height (`TimePicker_themeresources.xaml:120,235`:
+/// no `MinHeight="32"`; `TimePickerHostPadding="0,3,0,6"` + 14px body text + 1px border = 30 DIP).
+const TIME_PICKER_TRIGGER_HEIGHT: f32 = 30.0;
+const TIME_PICKER_CELL_PAD_TOP: f32 = 3.0;
+const TIME_PICKER_CELL_PAD_BOTTOM: f32 = 6.0;
+/// Official WinUI 3 `TimePickerFlyout` (`TimePicker_themeresources.xaml:115,118,264`):
+/// `MaxHeight = 398`, `ItemHeight = 40`, `356px` clipped body showing 9 rows (`-4..=+4`) with
+/// `HighlightRect` centered at `y = 158..198`.
+const VISIBLE_ROWS: usize = 9;
+const CENTER_ROW_SLOT: usize = VISIBLE_ROWS / 2; // 4
+/// Two extra clipped buffer rows (`-5` and `+5`) keep the top/bottom edges seamlessly filled
+/// during the `±ROW_HEIGHT` vertical slide animation.
+const RENDER_ROWS: usize = VISIBLE_ROWS + 2; // 11
+const RENDER_CENTER_SLOT: usize = CENTER_ROW_SLOT + 1; // 5
 const ROW_HEIGHT: f32 = 40.0;
-const FLYOUT_BODY_HEIGHT: f32 = ROW_HEIGHT * VISIBLE_ROWS as f32; // 280px
+const FLYOUT_BODY_HEIGHT: f32 = 356.0;
 const HIGHLIGHT_BAND_HEIGHT: f32 = ROW_HEIGHT; // 40px
-const HIGHLIGHT_BAND_TOP: f32 = ROW_HEIGHT * CENTER_ROW_SLOT as f32; // 120px
+const HIGHLIGHT_BAND_TOP: f32 = (FLYOUT_BODY_HEIGHT - HIGHLIGHT_BAND_HEIGHT) * 0.5; // 158px
+const ROW_STACK_HEIGHT: f32 = ROW_HEIGHT * RENDER_ROWS as f32; // 440px
+const ROW_STACK_TOP: f32 = HIGHLIGHT_BAND_TOP - (RENDER_CENTER_SLOT as f32) * ROW_HEIGHT; // -42px
 /// Official WinUI 3 `LoopingSelectorUpDownButtonHeight = 34` (`DateTimePickerFlyout_themeresources.xaml`),
-/// tall enough to completely occlude row 0 / row 6 text while leaving rows 1 / 5 unobstructed.
+/// tall enough to completely occlude row 0 / row 8 text while leaving 7 inner rows unobstructed.
 const STEP_BTN_HEIGHT: f32 = 34.0;
 const STEP_BTN_PRESSED_SCALE: f32 = 0.875;
 const STEP_CARET_SIZE: f32 = 8.0;
-const ACTION_BAR_HEIGHT: f32 = 40.0;
+/// Bottom action bar height (`2px` outer border + `356px` body + `1px` divider + `39px` bar = `398px`).
+const ACTION_BAR_HEIGHT: f32 = 39.0;
+const FLYOUT_TOTAL_HEIGHT: f32 =
+    2.0 * STROKE_THIN + FLYOUT_BODY_HEIGHT + STROKE_THIN + ACTION_BAR_HEIGHT; // 398px
+/// Frame-0 vertical offset from the trigger bottom edge (`Placement::Bottom`) placing the
+/// `HighlightRect` center (`STROKE_THIN + HIGHLIGHT_BAND_TOP + HIGHLIGHT_BAND_HEIGHT/2 = 179px`)
+/// directly over the `30px` trigger center (`15px`): `30 + (-194) = -164`, `-164 + 179 = 15`.
+const FLYOUT_CENTER_OFFSET_Y: f32 = -(TIME_PICKER_TRIGGER_HEIGHT * 0.5
+    + STROKE_THIN
+    + HIGHLIGHT_BAND_TOP
+    + HIGHLIGHT_BAND_HEIGHT * 0.5);
 const ACCEPT_GLYPH_SIZE: f32 = 16.0;
 const CANCEL_GLYPH_SIZE: f32 = 16.0;
 const POPUP_ENTER_OFFSET_Y: f32 = -6.0;
+/// GPU-only vertical slide transition duration when stepping a picker column by wheel/click/keys.
+const COLUMN_SLIDE_DURATION_MS: f32 = 120.0;
 /// Precision wheel / touchpad vertical distance in DIPs per discrete row step (`1:1` with `ROW_HEIGHT`).
 const WHEEL_POINT_STEP_THRESHOLD: f32 = ROW_HEIGHT;
 /// Idle timeout after which residual fractional touchpad scroll delta is discarded.
@@ -345,21 +375,20 @@ fn format_hour_display(hour: u8) -> SharedString {
     SharedString::from(hour.to_string())
 }
 
-/// Computes the 7-slot `(offset -3..=+3)` item indices around `current_idx` for a column of
-/// `len` items (`looping == true` wraps seamlessly modulo `len` whenever `len > 1`;
-/// `looping == false` leaves out-of-range slots empty so non-looping columns like AM/PM never
-/// duplicate items).
-fn visible_column_slots(
+/// Computes `N` slots centered at `N / 2` around `current_idx` for a column of `len` items
+/// (`looping == true` wraps seamlessly modulo `len` whenever `len > 1`; `looping == false`
+/// leaves out-of-range slots empty so non-looping columns like AM/PM never duplicate items).
+fn column_slots<const N: usize>(
     len: usize,
     current_idx: usize,
     looping: bool,
-) -> [Option<usize>; VISIBLE_ROWS] {
+) -> [Option<usize>; N] {
     if len == 0 {
-        return [None; VISIBLE_ROWS];
+        return [None; N];
     }
     let cur = current_idx.min(len - 1) as i32;
-    let half = CENTER_ROW_SLOT as i32;
-    let mut out = [None; VISIBLE_ROWS];
+    let half = (N / 2) as i32;
+    let mut out = [None; N];
     for (slot, slot_out) in out.iter_mut().enumerate() {
         let delta = slot as i32 - half;
         if looping && len > 1 {
@@ -374,8 +403,55 @@ fn visible_column_slots(
     out
 }
 
-/// Renders a single looping/steppable picker column (`h(280px)`) with 7 fixed `40px` slot rows
-/// reading memoized reactive text (zero DOM allocation on step/wheel), hover-only `34px`
+/// Computes the 9-slot `(offset -4..=+4)` visible item indices around `current_idx`.
+#[cfg(test)]
+fn visible_column_slots(
+    len: usize,
+    current_idx: usize,
+    looping: bool,
+) -> [Option<usize>; VISIBLE_ROWS] {
+    column_slots::<VISIBLE_ROWS>(len, current_idx, looping)
+}
+
+/// Computes the 11-slot `(offset -5..=+5)` rendered item indices around `current_idx`
+/// (9 visible slots + 1 top and 1 bottom offscreen buffer row for seamless vertical slides).
+fn render_column_slots(
+    len: usize,
+    current_idx: usize,
+    looping: bool,
+) -> [Option<usize>; RENDER_ROWS] {
+    column_slots::<RENDER_ROWS>(len, current_idx, looping)
+}
+
+/// Computes the signed vertical slide direction (`+1` = rows glide up as selection advances
+/// downward, `-1` = rows glide down as selection moves upward, `0` = no change) when a
+/// column's index changes from `old` to `new`.
+fn column_slide_direction(len: usize, old: usize, new: usize, looping: bool, hint: i8) -> i8 {
+    if len <= 1 || old == new {
+        return 0;
+    }
+    if looping {
+        let fwd = (new + len - old) % len;
+        let bwd = (old + len - new) % len;
+        if fwd < bwd {
+            1
+        } else if bwd < fwd {
+            -1
+        } else if hint != 0 {
+            hint.signum()
+        } else {
+            1
+        }
+    } else if new > old {
+        1
+    } else {
+        -1
+    }
+}
+
+/// Renders a single looping/steppable picker column (`h(356px)`, clipped) with 9 visible `40px`
+/// rows (+ 2 offscreen slide-buffer rows) reading memoized reactive text (zero DOM allocation
+/// on step/wheel), GPU-only `120ms` vertical `translate_y` slide transitions, hover-only `34px`
 /// top/bottom `CaretUpSolid8`/`CaretDownSolid8` step button overlays, click-to-center row
 /// selection, precision-aware mouse-wheel stepping, and keyboard (`Up`/`Down`/`Left`/`Right`/
 /// `Home`/`End`/`Enter`) support.
@@ -394,6 +470,7 @@ fn picker_column(
     down_label: &'static str,
 ) -> impl IntoElement {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
+    let fast_out_slow_in = bezier_easing(FAST_OUT_SLOW_IN);
     let len = items.len();
     let always_populated = looping && len > 1;
     let cur_idx = computed(move || {
@@ -403,15 +480,41 @@ fn picker_column(
             current_index().min(len - 1)
         }
     });
-    let slots = computed(move || visible_column_slots(len, cur_idx.get(), looping));
+    let slots = computed(move || render_column_slots(len, cur_idx.get(), looping));
     let on_select_index: Rc<dyn Fn(usize)> = Rc::new(on_select_index);
     let on_focus_col: Rc<dyn Fn()> = Rc::new(on_focus_col);
     let on_move_col: Rc<dyn Fn(i32)> = Rc::new(on_move_col);
     let on_commit: Rc<dyn Fn()> = Rc::new(on_commit);
     let col_hovered = signal(false);
 
+    let slide_ty = animated_value(0.0_f32);
+    cleanup(move || slide_ty.stop());
+
+    let prev_idx: Cell<Option<usize>> = Cell::new(None);
+    let pending_dir: Rc<Cell<i8>> = Rc::new(Cell::new(0));
+    let pending_dir_eff = Rc::clone(&pending_dir);
+    effect(move || {
+        let next = cur_idx.get();
+        let Some(old) = prev_idx.replace(Some(next)) else {
+            return;
+        };
+        let hint = pending_dir_eff.replace(0);
+        let dir = column_slide_direction(len, old, next, looping, hint);
+        if dir == 0 {
+            return;
+        }
+        slide_ty.stop();
+        if reduce_motion() {
+            slide_ty.set(0.0);
+        } else {
+            slide_ty.set((dir as f32) * ROW_HEIGHT);
+            let _ = slide_ty.timing(0.0, COLUMN_SLIDE_DURATION_MS, fast_out_slow_in);
+        }
+    });
+
     let step: Rc<dyn Fn(i32)> = {
         let on_select_index = Rc::clone(&on_select_index);
+        let pending_dir = Rc::clone(&pending_dir);
         Rc::new(move |delta: i32| {
             if len == 0 || delta == 0 {
                 return;
@@ -422,7 +525,10 @@ fn picker_column(
             } else {
                 (cur + delta as i64).clamp(0, (len - 1) as i64) as usize
             };
-            on_select_index(next);
+            if next != cur as usize {
+                pending_dir.set(delta.signum() as i8);
+                on_select_index(next);
+            }
         })
     };
 
@@ -579,12 +685,13 @@ fn picker_column(
     let move_col_key = Rc::clone(&on_move_col);
     let commit_key = Rc::clone(&on_commit);
 
-    let mut col = view()
+    let col = view()
         .element_ref(&col_ref)
         .group()
         .relative()
         .flex_1()
         .h(px(FLYOUT_BODY_HEIGHT))
+        .overflow_hidden()
         .role(AccessibilityRole::Adjustable)
         .label(col_label)
         .focusable(true)
@@ -616,13 +723,24 @@ fn picker_column(
             }
         });
 
-    for slot in 0..VISIBLE_ROWS {
-        let is_center = slot == CENTER_ROW_SLOT;
+    let mut rows_stack = view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(ROW_STACK_TOP))
+        .h(px(ROW_STACK_HEIGHT))
+        .flex_col()
+        .items_stretch()
+        .bind_translate_y(&slide_ty);
+
+    for slot in 0..RENDER_ROWS {
+        let is_center = slot == RENDER_CENTER_SLOT;
         let row_hovered = signal(false);
         let row_pressed = signal(false);
         let items_label = Rc::clone(&items);
         let select_for_press = Rc::clone(&on_select_index);
         let on_focus_row = Rc::clone(&on_focus_col);
+        let pending_dir_press = Rc::clone(&pending_dir);
 
         let row_text = text(
             move || match slots.get()[slot].and_then(|idx| items_label.get(idx)) {
@@ -632,11 +750,7 @@ fn picker_column(
         )
         .text_size(px(TYPE_BODY))
         .line_height(px(LINE_HEIGHT_BODY))
-        .font_weight(if is_center {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
+        .font_weight(FontWeight::NORMAL)
         .text_color(move || {
             if is_center {
                 FluentColors::text_on_accent_primary()
@@ -671,6 +785,8 @@ fn picker_column(
                 col_ref.focus();
                 on_focus_row();
                 if !is_center && let Some(target_idx) = slots.get_untracked()[slot] {
+                    let delta = slot as i32 - RENDER_CENTER_SLOT as i32;
+                    pending_dir_press.set(delta.signum() as i8);
                     select_for_press(target_idx);
                 }
             })
@@ -709,7 +825,7 @@ fn picker_column(
                     .child(row_text),
             );
 
-        col = col.child(row_inner);
+        rows_stack = rows_stack.child(row_inner);
     }
 
     let focus_overlay = view()
@@ -719,7 +835,8 @@ fn picker_column(
         .pointer_events(PointerEvents::None)
         .group_focus_visible(focus_ring);
 
-    col.child(focus_overlay)
+    col.child(rows_stack)
+        .child(focus_overlay)
         .child(make_step_btn(SegoeGlyph::CaretUpSolid8, -1, true, up_label))
         .child(make_step_btn(
             SegoeGlyph::CaretDownSolid8,
@@ -729,7 +846,7 @@ fn picker_column(
         ))
 }
 
-/// Action button (`✓` accept or `×` cancel) in the `40px` 50/50 bottom bar of `TimePickerFlyout`.
+/// Action button (`✓` accept or `×` cancel) in the `39px` 50/50 bottom bar of `TimePickerFlyout`.
 fn flyout_action_button(
     glyph: SegoeGlyph,
     glyph_size: f32,
@@ -841,7 +958,7 @@ pub fn time_picker(
     let hovered = signal(false);
     let pressed = signal(false);
     let closed_by_outside = stored(false);
-    let box_size = signal((TIME_PICKER_MIN_WIDTH, CONTROL_HEIGHT));
+    let box_size = signal((TIME_PICKER_MIN_WIDTH, TIME_PICKER_TRIGGER_HEIGHT));
     let draft = signal(untracked(|| value_fn()).snapped(inc));
     let active_col = signal(initial_col);
 
@@ -1002,6 +1119,8 @@ pub fn time_picker(
     let hour_cell = view()
         .flex_1()
         .h_full()
+        .pt(px(TIME_PICKER_CELL_PAD_TOP))
+        .pb(px(TIME_PICKER_CELL_PAD_BOTTOM))
         .items_center()
         .justify_center()
         .pointer_events(PointerEvents::None)
@@ -1024,6 +1143,8 @@ pub fn time_picker(
     let minute_cell = view()
         .flex_1()
         .h_full()
+        .pt(px(TIME_PICKER_CELL_PAD_TOP))
+        .pb(px(TIME_PICKER_CELL_PAD_BOTTOM))
         .items_center()
         .justify_center()
         .pointer_events(PointerEvents::None)
@@ -1041,8 +1162,8 @@ pub fn time_picker(
     let trigger_divider = || {
         view()
             .w(px(STROKE_THIN))
-            .h(px(CONTROL_HEIGHT - 2.0))
-            .my(px(1.0))
+            .h(px(TIME_PICKER_TRIGGER_HEIGHT - 2.0 * STROKE_THIN))
+            .my(px(STROKE_THIN))
             .flex_shrink(0.0)
             .bg(FluentColors::control_stroke_default())
             .pointer_events(PointerEvents::None)
@@ -1062,8 +1183,8 @@ pub fn time_picker(
         .focusable(true)
         .w(px(TIME_PICKER_MIN_WIDTH))
         .min_w(px(TIME_PICKER_MIN_WIDTH))
-        .min_h(px(CONTROL_HEIGHT))
-        .h(px(CONTROL_HEIGHT))
+        .min_h(px(TIME_PICKER_TRIGGER_HEIGHT))
+        .h(px(TIME_PICKER_TRIGGER_HEIGHT))
         .rounded(px(CONTROL_CORNER_RADIUS))
         .flex_row()
         .items_center()
@@ -1105,6 +1226,8 @@ pub fn time_picker(
         let period_cell = view()
             .flex_1()
             .h_full()
+            .pt(px(TIME_PICKER_CELL_PAD_TOP))
+            .pb(px(TIME_PICKER_CELL_PAD_BOTTOM))
             .items_center()
             .justify_center()
             .pointer_events(PointerEvents::None)
@@ -1278,8 +1401,12 @@ pub fn time_picker(
                 .child(col_divider())
                 .child(minute_col);
 
+            let highlight_ref = element_ref();
+            let highlight_ready = signal(false);
+
             // Centered 40px accent selection highlight band behind the center row of all columns.
             let highlight_band = view()
+                .element_ref(&highlight_ref)
                 .absolute()
                 .left(px(4.0))
                 .right(px(4.0))
@@ -1287,12 +1414,18 @@ pub fn time_picker(
                 .h(px(HIGHLIGHT_BAND_HEIGHT))
                 .rounded(px(CONTROL_CORNER_RADIUS))
                 .bg(FluentColors::accent_default)
-                .pointer_events(PointerEvents::None);
+                .pointer_events(PointerEvents::None)
+                .on_layout(move |_: &Bounds<Points>| {
+                    if !highlight_ready.get_untracked() {
+                        highlight_ready.set(true);
+                    }
+                });
 
             let picker_body = view()
                 .relative()
                 .w_full()
                 .h(px(FLYOUT_BODY_HEIGHT))
+                .overflow_hidden()
                 .child(highlight_band)
                 .child(columns_row);
 
@@ -1338,6 +1471,7 @@ pub fn time_picker(
             let surface = view()
                 .element_ref(&popup_ref)
                 .relative()
+                .max_h(px(FLYOUT_TOTAL_HEIGHT))
                 .focusable(true)
                 .capture_keys(surface_key_capture())
                 .p(px(STROKE_THIN))
@@ -1375,7 +1509,8 @@ pub fn time_picker(
                 .anchor(&trigger_ref)
                 .placement(Placement::Bottom)
                 .align(Align::Start)
-                .offset(px(4.0))
+                .offset(px(FLYOUT_CENTER_OFFSET_Y))
+                .cover(&highlight_ref, move || highlight_ready.get())
                 .margin(px(8.0))
                 .closing(move || closing.get())
                 .bind_opacity(&popup_opacity)
@@ -1506,21 +1641,9 @@ mod tests {
 
     #[test]
     fn visible_column_slots_loop_and_clamp_properly() {
-        // 24h wrapping across 0 and 23 over 7 visible rows (-3..=+3).
+        // 24h wrapping across 0 and 23 over 9 visible rows (-4..=+4).
         assert_eq!(
             visible_column_slots(24, 0, true),
-            [
-                Some(21),
-                Some(22),
-                Some(23),
-                Some(0),
-                Some(1),
-                Some(2),
-                Some(3)
-            ]
-        );
-        assert_eq!(
-            visible_column_slots(24, 23, true),
             [
                 Some(20),
                 Some(21),
@@ -1528,45 +1651,85 @@ mod tests {
                 Some(23),
                 Some(0),
                 Some(1),
-                Some(2)
+                Some(2),
+                Some(3),
+                Some(4),
+            ]
+        );
+        assert_eq!(
+            visible_column_slots(24, 23, true),
+            [
+                Some(19),
+                Some(20),
+                Some(21),
+                Some(22),
+                Some(23),
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(3),
             ]
         );
         // 12h wrapping (indices 0..12 representing hours 1..=12).
         assert_eq!(
             visible_column_slots(12, 1, true),
             [
+                Some(9),
                 Some(10),
                 Some(11),
                 Some(0),
                 Some(1),
                 Some(2),
                 Some(3),
-                Some(4)
+                Some(4),
+                Some(5),
             ]
         );
         // Continuous looping for MinuteIncrement = 15 (4 stops: [00, 15, 30, 45]) with 30 (idx 2)
-        // selected: displays 45, 00, 15, [30], 45, 00, 15 with zero blank slots.
+        // selected: displays 30, 45, 00, 15, [30], 45, 00, 15, 30 with zero blank slots.
         assert_eq!(
             visible_column_slots(4, 2, true),
             [
+                Some(2),
                 Some(3),
                 Some(0),
                 Some(1),
                 Some(2),
                 Some(3),
                 Some(0),
-                Some(1)
+                Some(1),
+                Some(2),
             ]
         );
         // Non-looping 2-item AM/PM column never duplicates items.
         assert_eq!(
             visible_column_slots(2, 0, false),
-            [None, None, None, Some(0), Some(1), None, None]
+            [None, None, None, None, Some(0), Some(1), None, None, None]
         );
         assert_eq!(
             visible_column_slots(2, 1, false),
-            [None, None, Some(0), Some(1), None, None, None]
+            [None, None, None, Some(0), Some(1), None, None, None, None]
         );
+
+        // Render buffer slots (`-5..=+5`) wrap the 9 visible slots identically.
+        let vis = visible_column_slots(24, 0, true);
+        let ren = render_column_slots(24, 0, true);
+        assert_eq!(ren[0], Some(19));
+        assert_eq!(&ren[1..10], &vis[..]);
+        assert_eq!(ren[10], Some(5));
+    }
+
+    #[test]
+    fn column_slide_direction_handles_wrapping_bounds_and_two_item_hints() {
+        assert_eq!(column_slide_direction(24, 9, 10, true, 0), 1);
+        assert_eq!(column_slide_direction(24, 9, 8, true, 0), -1);
+        assert_eq!(column_slide_direction(24, 23, 0, true, 0), 1);
+        assert_eq!(column_slide_direction(24, 0, 23, true, 0), -1);
+        assert_eq!(column_slide_direction(2, 0, 1, true, -1), -1);
+        assert_eq!(column_slide_direction(2, 0, 1, true, 1), 1);
+        assert_eq!(column_slide_direction(2, 0, 1, false, 0), 1);
+        assert_eq!(column_slide_direction(2, 1, 0, false, 0), -1);
+        assert_eq!(column_slide_direction(24, 5, 5, true, 1), 0);
     }
 
     #[test]
@@ -1578,9 +1741,23 @@ mod tests {
         assert_eq!(format_hour_display(23).as_ref(), "23");
 
         assert_eq!(TIME_PICKER_MIN_WIDTH, 242.0);
-        assert_eq!(VISIBLE_ROWS, 7);
-        assert_eq!(FLYOUT_BODY_HEIGHT, 280.0);
-        assert_eq!(HIGHLIGHT_BAND_TOP, 120.0);
+        assert_eq!(TIME_PICKER_TRIGGER_HEIGHT, 30.0);
+        assert_eq!(TIME_PICKER_CELL_PAD_TOP, 3.0);
+        assert_eq!(TIME_PICKER_CELL_PAD_BOTTOM, 6.0);
+        assert_eq!(VISIBLE_ROWS, 9);
+        assert_eq!(CENTER_ROW_SLOT, 4);
+        assert_eq!(FLYOUT_BODY_HEIGHT, 356.0);
+        assert_eq!(HIGHLIGHT_BAND_TOP, 158.0);
+        assert_eq!(HIGHLIGHT_BAND_HEIGHT, 40.0);
+        assert_eq!(FLYOUT_TOTAL_HEIGHT, 398.0);
+        assert_eq!(ROW_STACK_TOP, -42.0);
+        assert_eq!(
+            (TIME_PICKER_TRIGGER_HEIGHT + FLYOUT_CENTER_OFFSET_Y)
+                + STROKE_THIN
+                + HIGHLIGHT_BAND_TOP
+                + HIGHLIGHT_BAND_HEIGHT * 0.5,
+            TIME_PICKER_TRIGGER_HEIGHT * 0.5
+        );
         assert_eq!(STEP_BTN_HEIGHT, 34.0);
         assert_eq!(ACCEPT_GLYPH_SIZE, 16.0);
         assert_eq!(CANCEL_GLYPH_SIZE, 16.0);
@@ -1646,13 +1823,15 @@ mod tests {
         assert_eq!(
             visible_column_slots(3, 1, true),
             [
+                Some(0),
+                Some(1),
+                Some(2),
+                Some(0),
                 Some(1),
                 Some(2),
                 Some(0),
                 Some(1),
                 Some(2),
-                Some(0),
-                Some(1)
             ]
         );
 

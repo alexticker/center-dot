@@ -10,23 +10,25 @@
 //!   `BackgroundSizing="InnerBorderEdge"` with `83ms` `ControlFastOutSlowIn` fill transitions
 //!   (`ControlFillColorDefault`/`Secondary`/`Tertiary`) + `ControlElevationBorderBrush`
 //!   directional bevel, left formatted date or `TextFillColorSecondary` placeholder, and right
-//!   `16px` [`SegoeGlyph::Calendar`] (`U+E787`) in `TextFillColorSecondary`.
-//! - Popup (`CalendarView`): `OverlayCornerRadius = 8px`, `300px` width, cross-HWND
-//!   `WindowsBackdrop` In-App Acrylic (`acrylic_in_app_surface`) + `1px`
-//!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]),
-//!   `on_press_outside` & `Esc` dismiss with focus restore:
-//!   - `44px` header row with clickable `CalendarViewHeaderButton` (`YYYY年M月` in Month mode,
+//!   `12px` [`SegoeGlyph::Calendar`] (`U+E787`) in `TextFillColorPrimary` when a date is selected
+//!   (`TextFillColorSecondary` when unselected or pressed).
+//! - Popup (`CalendarView`): `OverlayCornerRadius = 8px`, `300px` width, horizontally centered
+//!   under the trigger (`Align::Center`), cross-HWND `WindowsBackdrop` In-App Acrylic
+//!   (`acrylic_in_app_surface`) + `1px` `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation
+//!   shadow ([`THEME_SHADOW_32`]), `on_press_outside` & `Esc` dismiss with focus restore:
+//!   - `48px` header row with clickable `CalendarViewHeaderButton` (`YYYY年M月` in Month mode,
 //!     `YYYY年` in Year mode, disabled `YYYY - YYYY` in Decade mode; `BodyStrong` Medium,
 //!     `ControlCornerRadius = 4px`, `SubtleFillColorSecondary`/`Tertiary` hover/press,
 //!     `TextFillColorDisabled` when disabled in Decade mode) and `32×32` subtle prev/next
 //!     scope buttons (`CaretUpSolid8` / `CaretDownSolid8`, stepping ±1 month / ±1 year / ±1
 //!     decade and disabled at `[min_date, max_date]` / year `1..=9999` bounds).
 //!   - `1px` `DividerStrokeColorDefault` separator.
-//!   - Fixed-height `293px` clipped view stack with WinUI 3 GPU-only zoom/fade transitions
+//!   - Fixed-height `306px` clipped view stack with WinUI 3 GPU-only zoom/fade transitions
 //!     (`scale` `0.84`/`1.29` + `opacity`, `0ms` under `reduce_motion()`) across all 3 display
 //!     modes (`Month` / `Year` / `Decade`) with zero DOM teardown/remount:
-//!     - **Month view**: 7-column weekday header (`日 一 二 三 四 五 六`) + 6×7 (`42`-cell)
-//!       `40×40` circular day cells (`2px` column gap, `3px` row gap).
+//!     - **Month view**: `40px` 7-column weekday header (`日 一 二 三 四 五 六`, Medium weight) +
+//!       6×7 (`42`-cell) `40×40` circular day cells (`2px` column gap, `4px` row gap; out-of-scope
+//!       days in `TextFillColorSecondary`).
 //!     - **Year view**: 4×4 (`16`-cell) `56×56` circular month cells (`1月`–`12月` in-scope +
 //!       next year's `1月`–`4月` muted out-of-scope), solid accent today-month highlight.
 //!     - **Decade view**: 4×4 (`16`-cell) `56×56` circular year cells (aligned to WinUI 3's
@@ -61,10 +63,11 @@ use nsh_core::{
 use std::{cell::Cell, f32::consts::TAU, rc::Rc};
 
 const DEFAULT_TRIGGER_MIN_WIDTH: f32 = 160.0;
-const CALENDAR_ICON_SIZE: f32 = 16.0;
+/// Official WinUI 3 `CalendarGlyph` (`U+E787`) font size (`CalendarDatePicker_themeresources.xaml:218`).
+const CALENDAR_ICON_SIZE: f32 = 12.0;
 const CALENDAR_ICON_SLOT_W: f32 = 32.0;
 const CALENDAR_POPUP_WIDTH: f32 = 300.0;
-const CALENDAR_HEADER_HEIGHT: f32 = 44.0;
+const CALENDAR_HEADER_HEIGHT: f32 = 48.0;
 const CALENDAR_HEADER_PAD_X: f32 = 6.0;
 const CALENDAR_HEADER_BTN_PAD_X: f32 = 8.0;
 const CALENDAR_NAV_BTN_SIZE: f32 = 32.0;
@@ -74,13 +77,14 @@ const CALENDAR_CELL_SIZE: f32 = 40.0;
 /// `roundedItemMargin` from `CalendarViewGeneratorHost::GetItemMargin()` = `56px`).
 const CALENDAR_MONTH_YEAR_CELL_SIZE: f32 = 56.0;
 const CALENDAR_GRID_GAP: f32 = 2.0;
-const CALENDAR_ROW_GAP: f32 = 3.0;
+const CALENDAR_ROW_GAP: f32 = 4.0;
 /// `(300 - (7 * 40 + 6 * 2)) / 2 = 4px` exact horizontal padding inside the 300px popup.
 const CALENDAR_GRID_PAD_X: f32 = 4.0;
 const CALENDAR_GRID_PAD_BOTTOM: f32 = 6.0;
-const CALENDAR_WEEKDAY_ROW_HEIGHT: f32 = 32.0;
-/// Fixed body height shared by Month, Year, and Decade views (`32 + 6*40 + 5*3 + 6 = 293px`)
-/// so switching display modes never resizes the popup HWND.
+const CALENDAR_WEEKDAY_ROW_HEIGHT: f32 = 40.0;
+/// Fixed body height shared by Month, Year, and Decade views (`40 + 6*40 + 5*4 + 6 = 306px`,
+/// total popup height `48 + 1 + 306 + 2 = 357px` matching WinUI 3's `~358 DIP`) so switching
+/// display modes never resizes the popup HWND.
 const CALENDAR_BODY_HEIGHT: f32 = CALENDAR_WEEKDAY_ROW_HEIGHT
     + 6.0 * CALENDAR_CELL_SIZE
     + 5.0 * CALENDAR_ROW_GAP
@@ -1806,6 +1810,7 @@ pub fn calendar_date_picker(
     })
     .pointer_events(PointerEvents::None);
 
+    let value_for_icon = Rc::clone(&value_fn);
     let calendar_glyph = view()
         .w(px(CALENDAR_ICON_SLOT_W))
         .h(px(CONTROL_HEIGHT))
@@ -1815,10 +1820,15 @@ pub fn calendar_date_picker(
         .pointer_events(PointerEvents::None)
         .child(
             canvas(move || {
+                let icon_color = if value_for_icon().is_some() && !pressed.get() {
+                    FluentColors::text_primary()
+                } else {
+                    FluentColors::text_secondary()
+                };
                 paint_segoe_glyph(
                     SegoeGlyph::Calendar,
                     CALENDAR_ICON_SIZE,
-                    resolve_color(FluentColors::text_secondary()),
+                    resolve_color(icon_color),
                 )
             })
             .size(px(CALENDAR_ICON_SIZE)),
@@ -2088,7 +2098,7 @@ pub fn calendar_date_picker(
                             text(day_name)
                                 .text_size(px(TYPE_CAPTION))
                                 .line_height(px(LINE_HEIGHT_CAPTION))
-                                .font_weight(FontWeight::NORMAL)
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(FluentColors::text_primary()),
                         ),
                 );
@@ -2189,10 +2199,12 @@ pub fn calendar_date_picker(
                                 };
                             }
                             if !meta.in_month {
-                                return if cell_hovered.get() && !cell_pressed.get() {
+                                return if cell_pressed.get() {
+                                    FluentColors::text_tertiary()
+                                } else if cell_hovered.get() {
                                     FluentColors::text_primary()
                                 } else {
-                                    FluentColors::text_tertiary()
+                                    FluentColors::text_secondary()
                                 };
                             }
                             if cell_pressed.get() {
@@ -2680,7 +2692,7 @@ pub fn calendar_date_picker(
             overlay()
                 .anchor(&trigger_ref)
                 .placement(Placement::Bottom)
-                .align(Align::Start)
+                .align(Align::Center)
                 .offset(px(CALENDAR_POPUP_OFFSET_Y))
                 .margin(px(8.0))
                 .closing(move || closing.get())
@@ -2852,16 +2864,15 @@ mod tests {
 
     #[test]
     fn calendar_popup_metrics_match_winui3() {
-        let popup_height = CALENDAR_HEADER_HEIGHT
-            + STROKE_THIN
-            + CALENDAR_WEEKDAY_ROW_HEIGHT
-            + 6.0 * CALENDAR_CELL_SIZE
-            + 5.0 * CALENDAR_ROW_GAP
-            + CALENDAR_GRID_PAD_BOTTOM
-            + 2.0 * STROKE_THIN;
+        assert_eq!(CALENDAR_ICON_SIZE, 12.0);
+        assert_eq!(CALENDAR_HEADER_HEIGHT, 48.0);
+        assert_eq!(CALENDAR_WEEKDAY_ROW_HEIGHT, 40.0);
+        assert_eq!(CALENDAR_BODY_HEIGHT, 306.0);
+        let popup_height =
+            CALENDAR_HEADER_HEIGHT + STROKE_THIN + CALENDAR_BODY_HEIGHT + 2.0 * STROKE_THIN;
         assert!(
-            (336.0..=340.0).contains(&popup_height),
-            "expected CalendarView popup height in 336..=340 DIP, got {popup_height}"
+            (356.0..=358.0).contains(&popup_height),
+            "expected CalendarView popup height in 356..=358 DIP, got {popup_height}"
         );
         assert_eq!(CALENDAR_POPUP_OFFSET_Y, 6.0);
         assert_eq!(TODAY_SELECTED_INNER_RING_INSET, 1.5);
