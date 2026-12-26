@@ -30,21 +30,36 @@ crates/fluent-ui/
     │   └── segoe_glyphs.rs       # Cached SegoeIcons.ttf paths & 0°↔180° rotating chevron
     ├── icons/                    # Decoupled Standalone `.svg` & Path Icon System
     │   └── mod.rs                # WinUI 3 IconSource, zero-dep cached SVG parser, paint_icon, icon/icon_colored/icon_sized
-    └── components/               # Production WinUI 3 Components (13 component families)
+    └── components/               # Production WinUI 3 Components (28 component modules)
         ├── mod.rs
+        ├── auto_suggest_box.rs   # AutoSuggestBox (query icon + Acrylic suggestion flyout)
+        ├── badge.rs              # InfoBadge (Dot, Value pill, Icon across 5 severities)
+        ├── breadcrumb_bar.rs     # BreadcrumbBar (interactive path segments + chevron separators)
         ├── button.rs             # Button, ToggleButton, IconButton, ToolTip
-        ├── toggle_switch.rs      # ToggleSwitch
-        ├── slider.rs             # Slider
-        ├── number_box.rs         # NumberBox (Compact SpinButton + UpDownPopup)
-        ├── text_box.rs           # TextBox (InnerBorderEdge + curved focus bevel)
-        ├── combo_box.rs          # ComboBox (Acrylic flyout + animated selection pill)
-        ├── segmented.rs          # Segmented (GPU spring sliding-pill control)
-        ├── info_bar.rs           # InfoBar (Informational, Success, Warning, Error)
-        ├── settings.rs           # SettingsCard, SettingsExpander, SettingsGroup, SectionHeader, Divider
-        ├── navigation.rs         # TitleBar, NavigationView pane, ContentSurface, PageContainer
-        ├── dialog.rs             # ContentDialog & animated ContentDialogHost
+        ├── checkbox.rs           # CheckBox (2-state, tri-state Indeterminate, disabled)
         ├── color_picker.rs       # ColorPicker inside ContentDialog (HSV spectrum + Value slider)
-        └── keycap.rs             # Keyboard shortcut keycap pills & chord rows
+        ├── combo_box.rs          # ComboBox (Acrylic flyout + animated selection pill)
+        ├── dialog.rs             # ContentDialog & animated ContentDialogHost
+        ├── drop_down_button.rs   # DropDownButton & SplitButton with anchored flyouts
+        ├── expander.rs           # WinUI 3 Expander (standalone collapsible header + body)
+        ├── flyout.rs             # Flyout surface/trigger & TeachingTip card/overlay
+        ├── hyperlink.rs          # HyperlinkButton (accent text link with subtle hover surface)
+        ├── info_bar.rs           # InfoBar (Informational, Success, Warning, Error)
+        ├── keycap.rs             # Keyboard shortcut keycap pills & chord rows
+        ├── list_view.rs          # ListView (single-select & multi-select with selection indicator)
+        ├── menu_flyout.rs        # MenuFlyout (Item, Toggle, Radio, Separator, nested SubMenu)
+        ├── navigation.rs         # TitleBar, NavigationView pane, ContentSurface, PageContainer
+        ├── number_box.rs         # NumberBox (Compact SpinButton + UpDownPopup)
+        ├── password_box.rs       # PasswordBox (Peek / Hidden / Visible reveal button)
+        ├── progress.rs           # ProgressBar & ProgressRing (determinate, indeterminate, paused/error)
+        ├── radio.rs              # RadioButton & RadioButtons group with roving keyboard focus
+        ├── segmented.rs          # Segmented (GPU spring sliding-pill control)
+        ├── selector_bar.rs       # SelectorBar (horizontal filter bar with sliding bottom indicator)
+        ├── settings.rs           # SettingsCard, SettingsExpander, SettingsGroup, SectionHeader, Divider
+        ├── slider.rs             # Slider
+        ├── tab_view.rs           # TabView (closable/addable tabs joining seamlessly into TabPanel)
+        ├── text_box.rs           # TextBox (InnerBorderEdge + curved focus bevel)
+        └── toggle_switch.rs      # ToggleSwitch
 ```
 
 ---
@@ -56,9 +71,9 @@ All visual constants live in `fluent_ui::tokens` (also re-exported flat at `flue
 | Module | Purpose | Highlights |
 | --- | --- | --- |
 | `tokens::accent` | Live Windows 11 system accent | Single `#[cfg(windows)]` `advapi32::RegGetValueW` reader for `HKCU\...\Explorer\Accent\AccentPalette` (`AccentSlot::Light3`..`Dark3`) + reactive `reactive_accent_color()` subscription |
-| `tokens::color` | Semantic Light/Dark palette | `FluentColors` (`text_*`, `layer_*`, `surface_*`, `card_*`, `control_*`, `subtle_*`, `accent_*`, `elevation_border_*`, `focus_stroke_*`, `success`/`caution`/`critical`/`info_bg`, `shadow_*`) + `FluentPalette` |
+| `tokens::color` | Semantic Light/Dark palette | `FluentColors` (`text_*`, `text_on_accent_*`, `accent_text_*`, `layer_*`, `surface_*`, `card_*`, `control_*`, `control_alt_*`, `control_strong_stroke_*`, `subtle_*`, `accent_*`, `status_*`, `elevation_border_*`, `focus_stroke_*`, `success`/`caution`/`critical`/`info_bg`, `shadow_*`) + `FluentPalette` |
 | `tokens::typography` | Segoe UI Variable type ramp | `TYPE_CAPTION_2` (`10px`) through `TYPE_DISPLAY` (`68px`), paired `LINE_HEIGHT_*`, `FONT_UI` (`Segoe UI Variable`), `FONT_MONO` (`Cascadia Code`), `FONT_ICONS` (`Segoe Fluent Icons`) |
-| `tokens::shape` | Radii, strokes & control geometry | `RADIUS_NONE`..`RADIUS_CIRCULAR`, `CONTROL_CORNER_RADIUS` (`4px`), `OVERLAY_CORNER_RADIUS` (`8px`), `STROKE_THIN`..`STROKE_THICKEST` (`1–4px`), `CONTROL_HEIGHT` (`32px`), `SWITCH_*`, `SLIDER_*`, `SETTINGS_*`, `NAV_*` |
+| `tokens::shape` | Radii, strokes & control geometry | `RADIUS_NONE`..`RADIUS_CIRCULAR`, `CONTROL_CORNER_RADIUS` (`4px`), `OVERLAY_CORNER_RADIUS` (`8px`), `STROKE_THIN`..`STROKE_THICKEST` (`1–4px`), `CONTROL_HEIGHT` (`32px`), `CHECKBOX_SIZE`, `RADIO_SIZE`, `PROGRESS_*`, `BADGE_*`, `MENU_ITEM_HEIGHT`, `LIST_ITEM_HEIGHT`, `TAB_ITEM_HEIGHT`, `EXPANDER_HEADER_MIN_HEIGHT`, `SWITCH_*`, `SLIDER_*`, `SETTINGS_*`, `NAV_*` |
 | `tokens::spacing` | Fluent 2 spacing ladder | `SPACE_XXS` (`2px`) through `SPACE_XXXL` (`32px`), `CONTROL_PAD_X` (`12px`), `SETTINGS_CARD_PAD_X` (`16px`), `DIALOG_PAD` (`24px`) |
 | `tokens::elevation` | Overlay shadow ladder | `FluentElevation` (`ELEVATION_2`..`ELEVATION_64`) for tooltips, flyouts, popovers, and modal dialogs (flat controls carry no drop shadow) |
 | `tokens::motion` | Durations, curves & springs | `50ms`–`500ms` ladder (WinUI 3 60Hz core `83`/`167`/`250`/`333ms`), `FAST_OUT_SLOW_IN`, `SLOW_OUT_FAST_IN`, `CURVE_*`, `bezier_easing()`, `switch_spring()`, `slider_thumb_spring()`, `nav_indicator_spring()`, `segmented_spring()`, `page_entrance()`, `expander_reveal()`, `dialog_enter()`, `dialog_exit()`, `scrim_fade()`, `scrim_fade_out()` |
@@ -76,23 +91,38 @@ All visual constants live in `fluent_ui::tokens` (also re-exported flat at `flue
 
 ## Component Catalog
 
-`fluent-ui` follows an **actively-used-first** scope: every control below is production-tested across **Luma** and **CenterDot** and visually audited against native WinUI 3 Gallery. Additional WinUI 3 controls can be added cleanly onto `tokens/` and `primitives/` as needed.
+`fluent-ui` provides **28 production WinUI 3 component modules** shared identically across **Luma** and **CenterDot** and visually audited side-by-side against native Microsoft WinUI 3 controls in Light and Dark themes.
 
 | # | Component Family | Module | Key Exports | WinUI 3 Highlights |
 | --- | --- | --- | --- | --- |
 | 1 | **Button, ToggleButton, IconButton & ToolTip** | `components::button` | `ButtonVariant`, `fluent_button`, `fluent_button_stretch`, `accent_button`, `subtle_button`, `destructive_button`, `fluent_icon_button`, `fluent_toggle_button`, `fluent_tooltip` | `InnerBorderEdge` / `OuterBorderEdge`, `ControlElevationBorderBrush`, `ButtonPadding=11,5,11,6`, official disabled fills, `16dp` `ToolTip` |
-| 2 | **ToggleSwitch** | `components::toggle_switch` | `toggle_switch` | `40×20` track, `12px` thumb (`14px` hover, `17×14` pressed stretch), drag physics, hit slop, `ControlFastOutSlowIn` cubic-bezier timing |
-| 3 | **Slider** | `components::slider` | `fluent_slider` | `4px` rail, `22×22` shadowless outer thumb + `12px` inner dot bloom/squish, zero-layout GPU `AnimatedValue` continuous drag physics (`bind_translate_x` + `ScaleX`), reactive accent |
-| 4 | **NumberBox** | `components::number_box` | `fluent_number_box` | `Compact` mode, `SegoeIcons.ttf` `U+EC8F`/`U+E894`/`U+E70E`/`U+E70D` glyphs, `DeleteButton`, non-focus-stealing `UpDownPopup`, wheel & keyboard stepping |
-| 5 | **TextBox** | `components::text_box` | `fluent_text_box`, `SubmitHandler` | `32px` `InnerBorderEdge` shell, resting `2px` bottom gradient, focused `2px` curved accent bevel with zero vertical jump |
-| 6 | **ComboBox** | `components::combo_box` | `ComboBoxOption`, `combo_box`, `combo_box_sized` | `InnerBorderEdge` trigger, `U+E70D` chevron, `SurfaceStrokeColorFlyoutBrush` popup, animated `3×16` selection pill |
-| 7 | **Segmented** | `components::segmented` | `segmented`, `segmented_reactive`, `segmented_compact` | Custom Fluent-styled GPU sliding-pill segmented control driven by `segmented_spring()` |
-| 8 | **InfoBar** | `components::info_bar` | `InfoSeverity`, `info_bar` | `Informational`/`Success`/`Warning`/`Error`, `SegoeIcons.ttf` `U+F136` + `U+F13C`–`F13F` badges, live attention accent, `InnerBorderEdge` flush outline |
-| 9 | **SettingsCard & SettingsExpander** | `components::settings` | `section_header`, `divider`, `settings_group`, `settings_stack`, `settings_card_standalone`, `settings_card`, `settings_sub_row`, `settings_card_with_body`, `settings_expander`, `settings_expander_row` | `68px` cards, `52px` sub-rows (`58px` indent), full-header toggle, zero chevron hover box, smooth `0°↔180°` rotating chevron, lockstep `333ms`/`167ms` height+clip expand/collapse |
-| 10 | **NavigationView & TitleBar** | `components::navigation` | `NavItemSpec`, `title_bar`, `title_bar_with_icon`, `navigation_pane`, `content_surface`, `page_container` | `32px` title bar, `188px` left pane, `36px`/`40px` stride, `3×16` `ControlFastOutSlowIn` cubic-bezier indicator pill, `4×4` `InfoBadge`, `8px` top-left `InnerBorderEdge` content surface |
-| 11 | **ContentDialog** | `components::dialog` | `content_dialog`, `content_dialog_host` | `OverlayCornerRadius=8`, `MinWidth=320`, `MaxWidth=548`, `24px` padding, `1px` `SurfaceStrokeColorDefault` flush outline, `50/50` footer, open/close scale+scrim animations |
-| 12 | **ColorPickerDialog** | `components::color_picker` | `ColorPickerLabels`, `color_picker_dialog` | `240×240` Hue×Saturation bitmap + GPU brightness overlay, `44×240` preview bar, `22px` Value slider, `RGB`/`HSV` mode & `#RRGGBB` hex inputs, animated `More` channels |
-| 13 | **Keycap** | `components::keycap` | `keycap`, `shortcut_keys` | `22px` shortcut keycap pills with `InnerBorderEdge` + `ControlElevationBorderBrush` bevel & `+`-separated chord layout |
+| 2 | **HyperlinkButton** | `components::hyperlink` | `hyperlink_button`, `hyperlink_button_disabled` | `32px` min-height, `4px` corner radius, `SubtleFillColor*` surfaces, live `AccentTextFillColor*` foregrounds, UIA `Link` role |
+| 3 | **DropDownButton & SplitButton** | `components::drop_down_button` | `drop_down_button`, `split_button` | All `ButtonVariant` styles, optional leading `16px` icon, `12×12` animated chevron (`+1.875px` press / `-0.75px` bounce-back), `SplitButton` `35px` segments + `1px` divider (`control_stroke_on_accent_tertiary` on Accent) + partial pressed bevel flattening, single-Tab-stop wrapper (`Space`/`Enter`/`Alt+Down`/`F4`), `250ms`/`83ms` anchored flyout |
+| 4 | **CheckBox** | `components::checkbox` | `CheckState`, `checkbox`, `checkbox_tri_state`, `checkbox_disabled` | `20×20` box (`InnerBorderEdge` unchecked, `OuterBorderEdge` checked/indeterminate), Direct2D `AnimatedAcceptVisualSource` rounded-cap stroke draw-in (`317ms` `TrimEnd` / `67ms` `TrimStart`), `120px` min-width, `-7,-3,-7,-3` focus adorner, UIA `Checkbox` (`False`/`True`/`Mixed`), click/`Space` (`+`/`-` in 2-state) |
+| 5 | **RadioButton & RadioButtons** | `components::radio` | `RadioOption`, `radio_button`, `radio_button_disabled`, `radio_group` | `20×20` ring (`InnerBorderEdge`), `12px` `InnerBorderEdge` inner dot (`12px` rest / `14px` hover / `10px` pressed, `4→10px` `167ms` unchecked pressed bloom, `14px` checked disabled), `8px` row spacing, `120px` min-width, single-Tab-stop clamped roving arrow-key navigation (`Ctrl+Arrow` focus-only) |
+| 6 | **ToggleSwitch** | `components::toggle_switch` | `toggle_switch` | `40×20` track, `12px` thumb (`14px` hover, `17×14` pressed stretch), drag physics, hit slop, `ControlFastOutSlowIn` cubic-bezier timing |
+| 7 | **Slider** | `components::slider` | `fluent_slider` | `4px` rail, `22×22` shadowless outer thumb + `12px` inner dot bloom/squish, zero-layout GPU `AnimatedValue` continuous drag physics (`bind_translate_x` + `ScaleX`), reactive accent |
+| 8 | **NumberBox** | `components::number_box` | `fluent_number_box` | `Compact` mode, `SegoeIcons.ttf` `U+EC8F`/`U+E894`/`U+E70E`/`U+E70D` glyphs, `DeleteButton`, non-focus-stealing `UpDownPopup`, wheel & keyboard stepping |
+| 9 | **TextBox** | `components::text_box` | `fluent_text_box`, `SubmitHandler` | `32px` `InnerBorderEdge` shell, resting `2px` bottom gradient, focused `2px` curved accent bevel with zero vertical jump |
+| 10 | **PasswordBox** | `components::password_box` | `PasswordRevealMode`, `password_box` | `32px` `InnerBorderEdge` + curved focus bevel, native masked input, `28×24` non-focus-stealing `RevealButton` (`SegoeGlyph::RevealPassword`, gated on focused + typed text + `width > 70px`) with pure hold-to-peek & `Alt+F8`, auto-mask on release/blur/clear |
+| 11 | **AutoSuggestBox** | `components::auto_suggest_box` | `auto_suggest_box` | `32px` text shell (`(4,4,0,0)` flush-merged with `(0,0,8,8)` `ELEVATION_32` Acrylic suggestion dropdown, `374px` max height, `36px` pills / `40px` stride), `DeleteButton`/`QueryButton`, `None`-stop Up/Down live preview + `Esc` restore |
+| 12 | **ComboBox** | `components::combo_box` | `ComboBoxOption`, `combo_box`, `combo_box_sized` | `InnerBorderEdge` trigger, `U+E70D` chevron, `SurfaceStrokeColorFlyoutBrush` popup, animated `3×16` selection pill |
+| 13 | **Segmented** | `components::segmented` | `segmented`, `segmented_reactive`, `segmented_compact` | Custom Fluent-styled GPU sliding-pill segmented control driven by `segmented_spring()` |
+| 14 | **ProgressBar & ProgressRing** | `components::progress` | `ProgressState`, `progress_bar`, `progress_bar_indeterminate`, `progress_ring`, `progress_ring_indeterminate` | `3px` rounded pill over `1px` rail (`Running`/`Paused`/`Error` with `750ms`/`333ms` indeterminate pause/error bar slide), Direct2D round-cap `Painter::arc` ring (`32px` default, `0.5px` AA inset, `2000ms` / `1080°` travel / `180°` peak-sweep indeterminate choreography), UIA `Progressbar` |
+| 15 | **InfoBadge** | `components::badge` | `BadgeSeverity`, `BadgeKind`, `info_badge`, `badge_dot`, `badge_dot_sized`, `badge_dot_small`, `badge_value`, `badge_icon`, `badge_icon_preset` | `4×4` default dot (`badge_dot`) & custom-sized dots (`badge_dot_sized`), `16px` numeric value pills (`11px` Regular), `16×16` icon badges with `8px` preset `SegoeGlyph` icons (`badge_icon_preset`) across 5 severities |
+| 16 | **InfoBar** | `components::info_bar` | `InfoSeverity`, `info_bar` | `Informational`/`Success`/`Warning`/`Error`, `SegoeIcons.ttf` `U+F136` + `U+F13C`–`F13F` badges, live attention accent, `InnerBorderEdge` flush outline |
+| 17 | **MenuFlyout** | `components::menu_flyout` | `MenuFlyoutEntry`, `menu_flyout_panel`, `menu_flyout_trigger` | `OverlayCornerRadius=8`, `acrylic_in_app_default()` + `ELEVATION_32` (`+8dp`/submenu tier), `250ms`/`83ms` `MenuPopupThemeTransition` clip reveal/fade, `RadioBullet` (`U+E915`) + optional icon, `400ms` submenu hover open/close delays, `-4px` overlap, full keyboard & stacked `Esc` navigation |
+| 18 | **Flyout & TeachingTip** | `components::flyout` | `FlyoutPlacement`, `flyout_surface`, `flyout_trigger`, `TeachingTipSpec`, `teaching_tip_card`, `teaching_tip` | Anchored `Bottom`/`Top`/`Left`/`Right` Acrylic flyouts (`ELEVATION_32`, `456px` max-width, `20px` slide / `83ms` fade), `304–320px` `TeachingTip` (`Top` default, Direct2D `16×8` tail, `surface_tertiary()` / `surface_stroke()`, `300ms`/`200ms` tail-anchored scale, `on_close`, optional `LightDismiss`) |
+| 19 | **SelectorBar** | `components::selector_bar` | `SelectorBarItemSpec`, `selector_bar` | `40px` transparent-surface filter items with optional `16px` icon, fixed `16×3px` `accent_default` GPU sliding bottom pill (`167ms` `FAST_OUT_SLOW_IN`), Left/Right/Home/End roving tab navigation |
+| 20 | **TabView** | `components::tab_view` | `TabItemSpec`, `tab_view` | `40px` tab strip (`8px` top inset + `32px` equal-width `100–240px` tabs), opaque `surface_tertiary()` active tab with `4px` outward bottom fillets joining `TabPanel`, `32×24` `ChromeClose` & `Add` buttons, `Ctrl+F4`/`Ctrl+Tab`/middle-click |
+| 21 | **BreadcrumbBar** | `components::breadcrumb_bar` | `BreadcrumbItem`, `breadcrumb_bar`, `breadcrumb_bar_sized` | `14px` (`TYPE_BODY`) default, transparent-surface interactive ancestor buttons (`text_primary`→`secondary`→`tertiary`), `Regular` current segment (`AccessibilityCurrent::Page`), `12px` `SegoeGlyph::ChevronRightMed` separators, single-Tab-stop roving focus |
+| 22 | **NavigationView & TitleBar** | `components::navigation` | `NavItemSpec`, `title_bar`, `title_bar_with_icon`, `navigation_pane`, `content_surface`, `page_container` | `32px` title bar, `188px` left pane, `36px`/`40px` stride, `3×16` `ControlFastOutSlowIn` cubic-bezier indicator pill, `4×4` `InfoBadge`, `8px` top-left `InnerBorderEdge` content surface |
+| 23 | **ListView** | `components::list_view` | `ListViewItemSpec`, `list_view`, `list_view_multi` | `40px` stride with `(4,2,4,2)` inset `36px` backplate pill, `3×16px` (or tall-row scaled) `ScaleY` + opacity `SelectionIndicator` (single) or inline `CheckBox` (multi), `SingleSelectionFollowsFocus`, roving Tab stop (`Ctrl+Arrow` focus-only) |
+| 24 | **Expander** | `components::expander` | `expander`, `expander_with_header` | Standard WinUI 3 `Expander` (`48px` exact single-line `card_default()` header + `32×32` subtle chevron button + non-toggling trailing slot, `card_secondary()` collapsible body with `48px` min-height and lockstep `333ms`/`167ms` height+clip motion) |
+| 25 | **SettingsCard & SettingsExpander** | `components::settings` | `section_header`, `divider`, `settings_group`, `settings_stack`, `settings_card_standalone`, `settings_card`, `settings_sub_row`, `settings_card_with_body`, `settings_expander`, `settings_expander_row` | `68px` cards, `52px` sub-rows (`58px` indent), full-header toggle, zero chevron hover box, smooth `0°↔180°` rotating chevron, lockstep `333ms`/`167ms` height+clip expand/collapse |
+| 26 | **ContentDialog** | `components::dialog` | `content_dialog`, `content_dialog_host` | `OverlayCornerRadius=8`, `MinWidth=320`, `MaxWidth=548`, `24px` padding, `1px` `SurfaceStrokeColorDefault` flush outline, `50/50` footer, open/close scale+scrim animations |
+| 27 | **ColorPickerDialog** | `components::color_picker` | `ColorPickerLabels`, `color_picker_dialog` | `240×240` Hue×Saturation bitmap + GPU brightness overlay, `44×240` preview bar, `22px` Value slider, `RGB`/`HSV` mode & `#RRGGBB` hex inputs, animated `More` channels |
+| 28 | **Keycap** | `components::keycap` | `keycap`, `shortcut_keys` | `22px` shortcut keycap pills with `InnerBorderEdge` + `ControlElevationBorderBrush` bevel & `+`-separated chord layout |
 
 ---
 
@@ -180,13 +210,64 @@ let card = settings_expander(
 );
 ```
 
+### 4. Selection, Progress, Flyout Menus & Expander
+
+```rust
+use fluent_ui::{
+    BadgeSeverity, ButtonVariant, MenuFlyoutEntry, ProgressState, RadioOption, badge_value,
+    checkbox, drop_down_button, expander, menu_flyout_panel, progress_bar, radio_group,
+};
+use nsh_core::{geometry::px, prelude::*};
+
+let auto_save = signal(true);
+let mode = signal(0_u8);
+let progress = signal(0.65_f64);
+let open = signal(false);
+
+let panel = view()
+    .flex_col()
+    .gap(px(12.0))
+    .child(checkbox("Auto-save", move || auto_save.get(), move |v| auto_save.set(v)))
+    .child(radio_group(
+        Some("Refresh rate"),
+        vec![RadioOption::new(0_u8, "Auto"), RadioOption::new(1_u8, "120 Hz")],
+        move || mode.get(),
+        move |v| mode.set(v),
+    ))
+    .child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(progress_bar(move || progress.get(), || ProgressState::Running))
+            .child(badge_value(3, BadgeSeverity::Attention)),
+    )
+    .child(drop_down_button("File", ButtonVariant::Standard, None, move |close| {
+        menu_flyout_panel(
+            vec![
+                MenuFlyoutEntry::item_with_shortcut("Save", "Ctrl+S", || {}),
+                MenuFlyoutEntry::separator(),
+                MenuFlyoutEntry::toggle(
+                    "Auto-save",
+                    move || auto_save.get(),
+                    move |v| auto_save.set(v),
+                ),
+            ],
+            close,
+        )
+    }))
+    .child(expander(text("Advanced options"), open, || {
+        text("Hardware-accelerated Direct2D rendering enabled.").into_element()
+    }));
+```
+
 ---
 
 ## Accessibility & Motion
 
-- **ARIA Roles & States**: Interactive controls expose semantic NSH accessibility roles (`AccessibilityRole::Switch`, `AccessibilityRole::Spinbutton`, `AccessibilityRole::Button`), checked/disabled states, value announcements, and localized accessibility labels.
+- **ARIA Roles & States**: Interactive controls expose semantic NSH accessibility roles (`Button`, `Checkbox`, `Radio`, `Radiogroup`, `Switch`, `Spinbutton`, `Link`, `Progressbar`, `Menu`, `Menuitem`, `TabList`, `Tab`, `TabPanel`, `Navigation`), checked/disabled states, value announcements, and localized accessibility labels.
 - **Keyboard Focus Visuals**: Controls share `fluent_ui::primitives::surface::focus_ring`, rendering WinUI 3's two-tone focus indicator (`2px` `FocusStrokeColorOuter` + `1px` `FocusStrokeColorInner` offset) exclusively on `:focus-visible`.
-- **Windows Reduce Motion**: Animated components (`ContentDialogHost`, `SettingsExpander`, `ColorPickerDialog`, `PageContainer`, `NavigationView`) observe NSH's `reduce_motion()` signal and snap instantaneously to target states when Windows visual animations are disabled.
+- **Windows Reduce Motion**: Animated components (`ContentDialogHost`, `SettingsExpander`, `Expander`, `ColorPickerDialog`, `PageContainer`, `NavigationView`, `SelectorBar`, `RadioButton`, `ProgressBar`, `ProgressRing`, `MenuFlyout`, `Flyout`) observe NSH's `reduce_motion()` signal and snap instantaneously to target states when Windows visual animations are disabled.
 
 ---
 
