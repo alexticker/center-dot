@@ -13,20 +13,24 @@
 //!   `ControlStrokeColorDefault` vertical dividers:
 //!   - [`ClockFormat::Hour24`]: `[ h | MM ]` (2 equal cells, no leading zero on hours).
 //!   - [`ClockFormat::Hour12`]: `[ 上午/下午 | h | MM ]` (3 equal cells, zh-CN period-first order).
-//! - Popup (`TimePickerFlyout`): `OverlayCornerRadius = 8px`, `242×398px`, cross-HWND
-//!   `WindowsBackdrop` In-App Acrylic (`acrylic_in_app_surface`) + `1px`
-//!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]),
-//!   opened centered directly over the trigger (`HighlightRect` aligned over trigger),
-//!   `on_press_outside` & `Esc` cancel:
-//!   - `356px` clipped column picker body (9 visible `40px` rows centered inside `356px`) with
-//!     centered `40px` `AccentFillColorDefault` selection highlight band (`y = 158..198`) spanning
-//!     across the columns, `FontWeight::NORMAL` center text (`MonochromaticOverlayPresenter`),
-//!     smooth `120ms` vertical slide transition on step/wheel, hover-only `34px`
-//!     `CaretUpSolid8`/`CaretDownSolid8` step buttons occluding rows 0 & 8, continuous looping
-//!     hour/minute columns, click-to-center rows, and mouse-wheel stepping per column.
+//! - Popup (`TimePickerFlyout`): `ControlCornerRadius = 4px` (`TimePicker_themeresources.xaml:269`),
+//!   `242×398px`, cross-HWND `WindowsBackdrop` In-App Acrylic (`acrylic_in_app_surface`) + `1px`
+//!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]) placed
+//!   directly on the inner acrylic surface (zero fractional-DPI shadow gap), opened centered
+//!   directly over the trigger (`HighlightRect` aligned over trigger), `on_press_outside` & `Esc`
+//!   cancel:
+//!   - `356px` clipped column picker body (9 visible `40px` rows centered inside `356px`) driven by
+//!     a continuous `request_animation_frame` virtual `scroll_pos` (`1 row = 40px`) with mandatory
+//!     `40px` snap points, smooth multi-row click glides (`180 + 35*(|k|-1)ms` ease-out cubic),
+//!     accumulating multi-notch wheel momentum & precision touchpad follow+snap, two-layer
+//!     `MonochromaticOverlayPresenter` mask (13-slot dark base layer + fixed `40px`
+//!     `AccentFillColorDefault` highlight band at `y = 158..198` clipping a synchronized 3-slot
+//!     white-text clone), scroll-suppressed hover pills, and hover-only `34px` `RepeatButton`
+//!     `CaretUpSolid8`/`CaretDownSolid8` step buttons (opaque flyout occlusion plate, transparent
+//!     hover chrome, caret-ink darkening, `350ms` delay / `80ms` hold-to-repeat).
 //!   - `1px` `DividerStrokeColorDefault` separator.
 //!   - `39px` 50/50 bottom action bar (`1px` divider + `39px` bar + `2px` border = `398px` total):
-//!     left `16px` `✓` ([`SegoeGlyph::CheckMark`]) commits `on_change(draft)` and right `16px` `×`
+//!     left `16px` `✓` ([`SegoeGlyph::Accept`]) commits `on_change(draft)` and right `16px` `×`
 //!     ([`SegoeGlyph::ChromeClose`]) cancels and discards draft.
 
 use crate::{
@@ -39,8 +43,8 @@ use crate::{
     },
     tokens::{
         CONTROL_CORNER_RADIUS, DURATION_FAST_MS, DURATION_FASTER_MS, FAST_OUT_SLOW_IN,
-        FluentColors, FluentElevation, LINE_HEIGHT_BODY, OVERLAY_CORNER_RADIUS, STROKE_THIN,
-        TYPE_BODY, bezier_easing, elevation::THEME_SHADOW_32,
+        FluentColors, FluentElevation, LINE_HEIGHT_BODY, STROKE_THIN, TYPE_BODY, bezier_easing,
+        elevation::THEME_SHADOW_32,
     },
 };
 use nsh_core::{
@@ -51,12 +55,9 @@ use nsh_core::{
     geometry::{Bounds, Point, Points, px},
     keymap::Keystroke,
     prelude::*,
+    time::Instant,
 };
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 const TIME_PICKER_MIN_WIDTH: f32 = 242.0;
 /// Official WinUI 3 `TimePicker` trigger height (`TimePicker_themeresources.xaml:120,235`:
@@ -64,26 +65,38 @@ const TIME_PICKER_MIN_WIDTH: f32 = 242.0;
 const TIME_PICKER_TRIGGER_HEIGHT: f32 = 30.0;
 const TIME_PICKER_CELL_PAD_TOP: f32 = 3.0;
 const TIME_PICKER_CELL_PAD_BOTTOM: f32 = 6.0;
+/// Official WinUI 3 `TimePickerFlyout` corner radius (`TimePicker_themeresources.xaml:269`:
+/// `ControlCornerRadius = 4px`).
+const FLYOUT_CORNER_RADIUS: f32 = CONTROL_CORNER_RADIUS;
 /// Official WinUI 3 `TimePickerFlyout` (`TimePicker_themeresources.xaml:115,118,264`):
 /// `MaxHeight = 398`, `ItemHeight = 40`, `356px` clipped body showing 9 rows (`-4..=+4`) with
 /// `HighlightRect` centered at `y = 158..198`.
 const VISIBLE_ROWS: usize = 9;
 const CENTER_ROW_SLOT: usize = VISIBLE_ROWS / 2; // 4
-/// Two extra clipped buffer rows (`-5` and `+5`) keep the top/bottom edges seamlessly filled
-/// during the `±ROW_HEIGHT` vertical slide animation.
-const RENDER_ROWS: usize = VISIBLE_ROWS + 2; // 11
-const RENDER_CENTER_SLOT: usize = CENTER_ROW_SLOT + 1; // 5
+/// 13 continuous slots (`-6..=+6`) keep all 9 visible rows (`-4..=+4`) plus top/bottom
+/// overflow seamlessly covered across the full `frac_y ∈ (-40, 0]` range.
+const RENDER_ROWS: usize = VISIBLE_ROWS + 4; // 13
+const RENDER_CENTER_SLOT: usize = CENTER_ROW_SLOT + 2; // 6
+/// 3 synchronized white-text slots (`-1, 0, +1`) inside the fixed `40px` `HighlightRect` band
+/// implementing WinUI 3's `MonochromaticOverlayPresenter` mask.
+const OVERLAY_ROWS: usize = 3;
+const OVERLAY_CENTER_SLOT: usize = OVERLAY_ROWS / 2; // 1
 const ROW_HEIGHT: f32 = 40.0;
 const FLYOUT_BODY_HEIGHT: f32 = 356.0;
 const HIGHLIGHT_BAND_HEIGHT: f32 = ROW_HEIGHT; // 40px
 const HIGHLIGHT_BAND_TOP: f32 = (FLYOUT_BODY_HEIGHT - HIGHLIGHT_BAND_HEIGHT) * 0.5; // 158px
-const ROW_STACK_HEIGHT: f32 = ROW_HEIGHT * RENDER_ROWS as f32; // 440px
-const ROW_STACK_TOP: f32 = HIGHLIGHT_BAND_TOP - (RENDER_CENTER_SLOT as f32) * ROW_HEIGHT; // -42px
+const ROW_STACK_HEIGHT: f32 = ROW_HEIGHT * RENDER_ROWS as f32; // 520px
+const ROW_STACK_TOP: f32 = HIGHLIGHT_BAND_TOP - (RENDER_CENTER_SLOT as f32) * ROW_HEIGHT; // -82px
+const OVERLAY_STACK_HEIGHT: f32 = ROW_HEIGHT * OVERLAY_ROWS as f32; // 120px
+const OVERLAY_STACK_TOP: f32 = -(OVERLAY_CENTER_SLOT as f32) * ROW_HEIGHT; // -40px
 /// Official WinUI 3 `LoopingSelectorUpDownButtonHeight = 34` (`DateTimePickerFlyout_themeresources.xaml`),
 /// tall enough to completely occlude row 0 / row 8 text while leaving 7 inner rows unobstructed.
 const STEP_BTN_HEIGHT: f32 = 34.0;
 const STEP_BTN_PRESSED_SCALE: f32 = 0.875;
 const STEP_CARET_SIZE: f32 = 8.0;
+/// WinUI 3 `RepeatButton` hold-to-repeat timings for `LoopingSelectorUpDownButton`.
+const STEP_REPEAT_INITIAL_DELAY_MS: u64 = 350;
+const STEP_REPEAT_INTERVAL_MS: u64 = 80;
 /// Bottom action bar height (`2px` outer border + `356px` body + `1px` divider + `39px` bar = `398px`).
 const ACTION_BAR_HEIGHT: f32 = 39.0;
 const FLYOUT_TOTAL_HEIGHT: f32 =
@@ -98,14 +111,20 @@ const FLYOUT_CENTER_OFFSET_Y: f32 = -(TIME_PICKER_TRIGGER_HEIGHT * 0.5
 const ACCEPT_GLYPH_SIZE: f32 = 16.0;
 const CANCEL_GLYPH_SIZE: f32 = 16.0;
 const POPUP_ENTER_OFFSET_Y: f32 = -6.0;
-/// GPU-only vertical slide transition duration when stepping a picker column by wheel/click/keys.
-const COLUMN_SLIDE_DURATION_MS: f32 = 120.0;
-/// Precision wheel / touchpad vertical distance in DIPs per discrete row step (`1:1` with `ROW_HEIGHT`).
-const WHEEL_POINT_STEP_THRESHOLD: f32 = ROW_HEIGHT;
-/// Idle timeout after which residual fractional touchpad scroll delta is discarded.
-const WHEEL_IDLE_RESET: Duration = Duration::from_millis(200);
-/// Maximum discrete column steps emitted by a single wheel event to guard against spike deltas.
-const MAX_WHEEL_STEPS_PER_EVENT: i32 = 3;
+/// WinUI 3 `LoopingSelector` row-click glide duration (`LoopingSelector_Partial.cpp:896`):
+/// `180 + 35 * (|k| - 1)` ms ease-out cubic across all `|k|` intermediate rows.
+const CLICK_GLIDE_BASE_MS: f32 = 180.0;
+const CLICK_GLIDE_PER_ROW_MS: f32 = 35.0;
+/// Smooth deceleration glide duration range (`185..=240ms`) for wheel notches & step buttons.
+const WHEEL_GLIDE_MIN_MS: f32 = 185.0;
+const WHEEL_GLIDE_PER_EXTRA_ROW_MS: f32 = 18.0;
+const WHEEL_GLIDE_MAX_MS: f32 = 240.0;
+/// Precision touchpad idle delay before snapping smoothly to the nearest `k * ROW_HEIGHT` stop.
+const TOUCHPAD_SNAP_IDLE_MS: u64 = 120;
+/// Smooth snap-to-grid glide duration after a precision touchpad scroll goes idle.
+const TOUCHPAD_SNAP_GLIDE_MS: f32 = 180.0;
+/// Maximum discrete row steps emitted by a single wheel event to guard against spike deltas.
+const MAX_WHEEL_STEPS_PER_EVENT: i32 = 4;
 
 const PERIOD_AM_LABEL: &str = "上午";
 const PERIOD_PM_LABEL: &str = "下午";
@@ -317,88 +336,109 @@ fn surface_key_capture() -> KeyCapture {
     )
 }
 
-/// Zero-allocation wheel step accumulator for discrete notched mice (`WheelDelta::Lines`) and
-/// precision touchpads / high-resolution wheels (`WheelDelta::Points`).
-struct WheelStepAccumulator {
-    acc_points: Cell<f32>,
-    last_event: Cell<Option<Instant>>,
-}
-
-impl WheelStepAccumulator {
-    const fn new() -> Self {
-        Self {
-            acc_points: Cell::new(0.0),
-            last_event: Cell::new(None),
-        }
-    }
-
-    fn push(&self, delta: WheelDelta, now: Instant) -> i32 {
-        match delta {
-            WheelDelta::Lines(l) => {
-                if !l.y.is_finite() || l.y == 0.0 || l.x.abs() > l.y.abs() {
-                    return 0;
-                }
-                self.acc_points.set(0.0);
-                self.last_event.set(Some(now));
-                if l.y < 0.0 { -1 } else { 1 }
-            }
-            WheelDelta::Points(p) => {
-                let dx = p.x.0;
-                let dy = p.y.0;
-                if !dy.is_finite() || dy == 0.0 || dx.abs() > dy.abs() {
-                    return 0;
-                }
-                let mut acc = self.acc_points.get();
-                let expired = self
-                    .last_event
-                    .get()
-                    .is_some_and(|prev| now.saturating_duration_since(prev) > WHEEL_IDLE_RESET);
-                if expired || (acc != 0.0 && acc.signum() != dy.signum()) {
-                    acc = 0.0;
-                }
-                self.last_event.set(Some(now));
-                acc += dy;
-                let raw_steps = (acc / WHEEL_POINT_STEP_THRESHOLD).trunc() as i32;
-                if raw_steps != 0 {
-                    acc -= (raw_steps as f32) * WHEEL_POINT_STEP_THRESHOLD;
-                }
-                self.acc_points.set(acc);
-                raw_steps.clamp(-MAX_WHEEL_STEPS_PER_EVENT, MAX_WHEEL_STEPS_PER_EVENT)
-            }
-        }
-    }
-}
-
 /// Formats an hour for WinUI 3 trigger/flyout display without a leading zero (`"9"`, `"2"`).
 #[inline]
 fn format_hour_display(hour: u8) -> SharedString {
     SharedString::from(hour.to_string())
 }
 
-/// Computes `N` slots centered at `N / 2` around `current_idx` for a column of `len` items
-/// (`looping == true` wraps seamlessly modulo `len` whenever `len > 1`; `looping == false`
-/// leaves out-of-range slots empty so non-looping columns like AM/PM never duplicate items).
-fn column_slots<const N: usize>(
+/// Decomposes a continuous virtual scroll offset `scroll_pos` (in DIPs, `1 row = ROW_HEIGHT`)
+/// into `(base_idx, frac_y)` where `base_idx = floor(scroll_pos / ROW_HEIGHT)` and
+/// `frac_y = -(scroll_pos.rem_euclid(ROW_HEIGHT))` in `(-ROW_HEIGHT, 0.0]`.
+///
+/// Invariant: `(base_idx as f32) * ROW_HEIGHT - frac_y == scroll_pos` (within `f32` precision)
+/// for all finite positive, zero, and negative offsets.
+#[inline]
+fn scroll_anchor_and_offset(scroll_pos: f32) -> (i64, f32) {
+    if !scroll_pos.is_finite() {
+        return (0, 0.0);
+    }
+    let mut base_idx = (scroll_pos / ROW_HEIGHT).floor() as i64;
+    let mut rem = scroll_pos - (base_idx as f32) * ROW_HEIGHT;
+    if rem >= ROW_HEIGHT {
+        base_idx += 1;
+        rem = 0.0;
+    } else if rem < 0.0 {
+        rem = 0.0;
+    }
+    let frac_y = if rem == 0.0 { 0.0 } else { -rem };
+    (base_idx, frac_y)
+}
+
+/// Clamps `pos` to `[0.0, (len - 1) * ROW_HEIGHT]` for non-looping columns while keeping
+/// looping columns unbounded during active motion.
+#[inline]
+fn clamp_scroll_pos(pos: f32, len: usize, looping: bool) -> f32 {
+    if !pos.is_finite() || len <= 1 {
+        return 0.0;
+    }
+    if looping {
+        pos
+    } else {
+        pos.clamp(0.0, (len - 1) as f32 * ROW_HEIGHT)
+    }
+}
+
+/// Snaps `pos` to the nearest integer multiple of `ROW_HEIGHT`, respecting non-looping bounds.
+#[inline]
+fn snap_scroll_pos(pos: f32, len: usize, looping: bool) -> f32 {
+    if !pos.is_finite() || len <= 1 {
+        return 0.0;
+    }
+    let snapped = (pos / ROW_HEIGHT).round() * ROW_HEIGHT;
+    let snapped = if snapped == 0.0 { 0.0 } else { snapped };
+    clamp_scroll_pos(snapped, len, looping)
+}
+
+/// Maps any continuous `scroll_pos` to its nearest logical item index in `0..len`.
+#[inline]
+fn scroll_pos_to_item_index(pos: f32, len: usize, looping: bool) -> usize {
+    if len <= 1 || !pos.is_finite() {
+        return 0;
+    }
+    let snapped_idx = (pos / ROW_HEIGHT).round() as i64;
+    if looping {
+        snapped_idx.rem_euclid(len as i64) as usize
+    } else {
+        snapped_idx.clamp(0, (len - 1) as i64) as usize
+    }
+}
+
+/// Re-bases a settled snapped `scroll_pos` into `[0.0, len * ROW_HEIGHT)` so long looping
+/// sessions never lose `f32` precision while preserving the exact visual items and `frac_y == 0.0`.
+#[inline]
+fn rebase_settled_scroll(pos: f32, len: usize, looping: bool) -> f32 {
+    (scroll_pos_to_item_index(pos, len, looping) as f32) * ROW_HEIGHT
+}
+
+/// Resolves the logical item index for a slot at `base_idx + offset` (`looping == true` wraps
+/// modulo `len` when `len > 1`; `looping == false` returns `None` out of bounds).
+#[inline]
+fn slot_item_index(base_idx: i64, offset: i64, len: usize, looping: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let candidate = base_idx + offset;
+    if looping && len > 1 {
+        Some(candidate.rem_euclid(len as i64) as usize)
+    } else if candidate >= 0 && (candidate as usize) < len {
+        Some(candidate as usize)
+    } else {
+        None
+    }
+}
+
+/// Computes `N` continuous slots centered at `N / 2` around `base_idx`.
+fn continuous_column_slots<const N: usize>(
     len: usize,
-    current_idx: usize,
+    base_idx: i64,
     looping: bool,
 ) -> [Option<usize>; N] {
-    if len == 0 {
-        return [None; N];
-    }
-    let cur = current_idx.min(len - 1) as i32;
-    let half = (N / 2) as i32;
+    let half = (N / 2) as i64;
     let mut out = [None; N];
     for (slot, slot_out) in out.iter_mut().enumerate() {
-        let delta = slot as i32 - half;
-        if looping && len > 1 {
-            *slot_out = Some((cur + delta).rem_euclid(len as i32) as usize);
-        } else {
-            let candidate = cur + delta;
-            if candidate >= 0 && (candidate as usize) < len {
-                *slot_out = Some(candidate as usize);
-            }
-        }
+        let offset = slot as i64 - half;
+        *slot_out = slot_item_index(base_idx, offset, len, looping);
     }
     out
 }
@@ -410,51 +450,172 @@ fn visible_column_slots(
     current_idx: usize,
     looping: bool,
 ) -> [Option<usize>; VISIBLE_ROWS] {
-    column_slots::<VISIBLE_ROWS>(len, current_idx, looping)
+    let cur = if len == 0 {
+        0
+    } else {
+        current_idx.min(len - 1) as i64
+    };
+    continuous_column_slots::<VISIBLE_ROWS>(len, cur, looping)
 }
 
-/// Computes the 11-slot `(offset -5..=+5)` rendered item indices around `current_idx`
-/// (9 visible slots + 1 top and 1 bottom offscreen buffer row for seamless vertical slides).
-fn render_column_slots(
-    len: usize,
-    current_idx: usize,
-    looping: bool,
-) -> [Option<usize>; RENDER_ROWS] {
-    column_slots::<RENDER_ROWS>(len, current_idx, looping)
+/// Cubic ease-out deceleration curve (`1 - (1 - t)^3`): snappy onset, silky zero-overshoot stop.
+#[inline]
+fn ease_out_cubic(t: f32) -> f32 {
+    let clamped = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - clamped).powi(3)
 }
 
-/// Computes the signed vertical slide direction (`+1` = rows glide up as selection advances
-/// downward, `-1` = rows glide down as selection moves upward, `0` = no change) when a
-/// column's index changes from `old` to `new`.
-fn column_slide_direction(len: usize, old: usize, new: usize, looping: bool, hint: i8) -> i8 {
-    if len <= 1 || old == new {
+/// Evaluates an active ease-out cubic glide at `elapsed_ms`, returning `(pos, finished)`.
+#[inline]
+fn sample_glide_position(
+    start_pos: f32,
+    end_pos: f32,
+    elapsed_ms: f32,
+    duration_ms: f32,
+) -> (f32, bool) {
+    if duration_ms <= 0.0 || elapsed_ms >= duration_ms || (end_pos - start_pos).abs() < 0.05 {
+        return (end_pos, true);
+    }
+    let t = (elapsed_ms / duration_ms).clamp(0.0, 1.0);
+    let pos = start_pos + (end_pos - start_pos) * ease_out_cubic(t);
+    if (end_pos - pos).abs() < 0.05 {
+        (end_pos, true)
+    } else {
+        (pos, false)
+    }
+}
+
+/// WinUI 3 `LoopingSelector` row-click glide duration (`LoopingSelector_Partial.cpp:896`):
+/// `180.0 + 35.0 * (|k| - 1)` ms ease-out cubic across all `|k|` intermediate rows.
+#[inline]
+fn click_glide_duration_ms(rows_away: usize) -> f32 {
+    CLICK_GLIDE_BASE_MS + CLICK_GLIDE_PER_ROW_MS * (rows_away.saturating_sub(1) as f32)
+}
+
+/// Smooth deceleration glide duration (`185..=240ms`) for wheel notches and step buttons.
+#[inline]
+fn wheel_glide_duration_ms(distance_px: f32) -> f32 {
+    let rows = (distance_px.abs() / ROW_HEIGHT).max(1.0);
+    (WHEEL_GLIDE_MIN_MS + WHEEL_GLIDE_PER_EXTRA_ROW_MS * (rows - 1.0))
+        .clamp(WHEEL_GLIDE_MIN_MS, WHEEL_GLIDE_MAX_MS)
+}
+
+/// Maps a discrete wheel `WheelDelta::Lines` vector to signed row steps (ignoring
+/// horizontal-dominant swipes and clamping anomalous spikes to `±MAX_WHEEL_STEPS_PER_EVENT`).
+#[inline]
+fn wheel_line_steps(delta_x: f32, delta_y: f32) -> i32 {
+    if !delta_y.is_finite() || delta_y == 0.0 || delta_x.abs() > delta_y.abs() {
         return 0;
     }
-    if looping {
-        let fwd = (new + len - old) % len;
-        let bwd = (old + len - new) % len;
-        if fwd < bwd {
-            1
-        } else if bwd < fwd {
-            -1
-        } else if hint != 0 {
-            hint.signum()
+    let notches = (delta_y.abs() / 3.0).round().max(1.0) as i32;
+    let signed = if delta_y < 0.0 { -notches } else { notches };
+    signed.clamp(-MAX_WHEEL_STEPS_PER_EVENT, MAX_WHEEL_STEPS_PER_EVENT)
+}
+
+/// Advances a column's snapped `target_scroll` by `steps` rows from either `current_target`
+/// (accumulating smooth multi-notch momentum in the same direction) or anchored to `live_pos`
+/// when reversing direction mid-glide so the column immediately changes direction without drift.
+#[inline]
+fn next_target_after_step(
+    live_pos: f32,
+    current_target: f32,
+    steps: i32,
+    len: usize,
+    looping: bool,
+) -> f32 {
+    if len <= 1 || steps == 0 {
+        return snap_scroll_pos(current_target, len, looping);
+    }
+    let remaining = current_target - live_pos;
+    let reversed = remaining.abs() > 0.5 && remaining.signum() != (steps as f32).signum();
+    let base_row = if reversed {
+        if steps < 0 {
+            (live_pos / ROW_HEIGHT).ceil()
         } else {
-            1
+            (live_pos / ROW_HEIGHT).floor()
         }
-    } else if new > old {
-        1
     } else {
-        -1
+        (current_target / ROW_HEIGHT).round()
+    };
+    let next = (base_row + steps as f32) * ROW_HEIGHT;
+    let next = if next == 0.0 { 0.0 } else { next };
+    clamp_scroll_pos(next, len, looping)
+}
+
+/// Shortest signed row distance from `from_idx` to `to_idx` (wrapping modulo `len` when
+/// `looping == true`, direct signed difference when `looping == false`).
+#[inline]
+fn signed_step_distance(len: usize, from_idx: usize, to_idx: usize, looping: bool) -> i32 {
+    if len <= 1 || from_idx == to_idx {
+        return 0;
+    }
+    let from = from_idx.min(len - 1);
+    let to = to_idx.min(len - 1);
+    if looping {
+        let fwd = (to + len - from) % len;
+        let bwd = (from + len - to) % len;
+        if fwd <= bwd {
+            fwd as i32
+        } else {
+            -(bwd as i32)
+        }
+    } else {
+        to as i32 - from as i32
     }
 }
 
-/// Renders a single looping/steppable picker column (`h(356px)`, clipped) with 9 visible `40px`
-/// rows (+ 2 offscreen slide-buffer rows) reading memoized reactive text (zero DOM allocation
-/// on step/wheel), GPU-only `120ms` vertical `translate_y` slide transitions, hover-only `34px`
-/// top/bottom `CaretUpSolid8`/`CaretDownSolid8` step button overlays, click-to-center row
-/// selection, precision-aware mouse-wheel stepping, and keyboard (`Up`/`Down`/`Left`/`Right`/
-/// `Home`/`End`/`Enter`) support.
+struct GlideContext {
+    glide_id: u64,
+    anim_id: Rc<Cell<u64>>,
+    raf_task: Stored<Option<Spawned<()>>>,
+    scroll_pos: Signal<f32>,
+    is_scrolling: Signal<bool>,
+    target_scroll: Rc<Cell<f32>>,
+    start_pos: f32,
+    end_pos: f32,
+    start_time: Instant,
+    duration_ms: f32,
+    len: usize,
+    looping: bool,
+}
+
+fn schedule_glide_frame(ctx: GlideContext) {
+    let raf_slot = ctx.raf_task;
+    let handle = request_animation_frame(move |now| {
+        if ctx.anim_id.get() != ctx.glide_id {
+            return;
+        }
+        let _ = ctx.raf_task.try_with(Option::take);
+        let elapsed_ms = now.saturating_duration_since(ctx.start_time).as_secs_f32() * 1000.0;
+        let (next_pos, finished) =
+            sample_glide_position(ctx.start_pos, ctx.end_pos, elapsed_ms, ctx.duration_ms);
+        if finished {
+            let settled = rebase_settled_scroll(ctx.end_pos, ctx.len, ctx.looping);
+            ctx.target_scroll.set(settled);
+            batch(|| {
+                ctx.scroll_pos.set(settled);
+                ctx.is_scrolling.set(false);
+            });
+        } else {
+            ctx.scroll_pos.set(next_pos);
+            schedule_glide_frame(ctx);
+        }
+    });
+    if let Some(prev) = raf_slot.try_with(|slot| slot.replace(handle)).flatten() {
+        prev.cancel();
+    }
+}
+
+/// Renders a single WinUI 3 `LoopingSelector` column as a synchronized `(base_col, overlay_col)`
+/// pair sharing continuous virtual `scroll_pos`:
+/// - `base_col`: `h(356px)` clipped interactive column with 13 continuous `40px` slots (`-6..=+6`)
+///   rendered strictly in `FluentColors::text_primary()` (never white), scroll-suppressed hover
+///   pills, multi-row click glides, accumulating wheel momentum / precision touchpad follow+snap,
+///   keyboard navigation, and hover-only `34px` `RepeatButton` `▲`/`▼` overlays with opaque
+///   flyout occlusion plate and transparent hover chrome (caret-ink darkening + hold-to-repeat).
+/// - `overlay_col`: `h(40px)` clipped `pointer_events(None)` 3-slot (`-1, 0, +1`) white-text
+///   (`FluentColors::text_on_accent_primary()`) clone translated by the exact same `frac_y` inside
+///   the fixed `HighlightRect` band, reproducing WinUI 3's `MonochromaticOverlayPresenter`.
 #[allow(clippy::too_many_arguments)]
 fn picker_column(
     col_ref: ElementRef,
@@ -468,9 +629,8 @@ fn picker_column(
     col_label: &'static str,
     up_label: &'static str,
     down_label: &'static str,
-) -> impl IntoElement {
+) -> (View, View) {
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
-    let fast_out_slow_in = bezier_easing(FAST_OUT_SLOW_IN);
     let len = items.len();
     let always_populated = looping && len > 1;
     let cur_idx = computed(move || {
@@ -480,63 +640,181 @@ fn picker_column(
             current_index().min(len - 1)
         }
     });
-    let slots = computed(move || render_column_slots(len, cur_idx.get(), looping));
+    let initial_idx = untracked(|| cur_idx.get());
+    let initial_pos = (initial_idx as f32) * ROW_HEIGHT;
+
+    let scroll_pos = signal(initial_pos);
+    let is_scrolling = signal(false);
+    let col_hovered = signal(false);
+    let hovered_slot: Signal<Option<usize>> = signal(None);
+    let pressed_slot: Signal<Option<usize>> = signal(None);
+
+    let scroll_base_idx = computed(move || scroll_anchor_and_offset(scroll_pos.get()).0);
+    let scroll_frac_y = computed(move || scroll_anchor_and_offset(scroll_pos.get()).1);
+    let base_slots = computed(move || {
+        continuous_column_slots::<RENDER_ROWS>(len, scroll_base_idx.get(), looping)
+    });
+    let overlay_slots = computed(move || {
+        continuous_column_slots::<OVERLAY_ROWS>(len, scroll_base_idx.get(), looping)
+    });
+
+    let target_scroll = Rc::new(Cell::new(initial_pos));
+    let committed_idx = Rc::new(Cell::new(initial_idx));
+    let anim_id = Rc::new(Cell::new(0_u64));
+    let raf_task: Stored<Option<Spawned<()>>> = stored(None);
+    let touchpad_snap_task: Stored<Option<Spawned<()>>> = stored(None);
+
     let on_select_index: Rc<dyn Fn(usize)> = Rc::new(on_select_index);
     let on_focus_col: Rc<dyn Fn()> = Rc::new(on_focus_col);
     let on_move_col: Rc<dyn Fn(i32)> = Rc::new(on_move_col);
     let on_commit: Rc<dyn Fn()> = Rc::new(on_commit);
-    let col_hovered = signal(false);
 
-    let slide_ty = animated_value(0.0_f32);
-    cleanup(move || slide_ty.stop());
+    {
+        let anim_id_cleanup = Rc::clone(&anim_id);
+        cleanup(move || {
+            anim_id_cleanup.set(anim_id_cleanup.get().wrapping_add(1));
+            if let Some(task) = raf_task.try_with(Option::take).flatten() {
+                task.cancel();
+            }
+            if let Some(task) = touchpad_snap_task.try_with(Option::take).flatten() {
+                task.cancel();
+            }
+        });
+    }
 
-    let prev_idx: Cell<Option<usize>> = Cell::new(None);
-    let pending_dir: Rc<Cell<i8>> = Rc::new(Cell::new(0));
-    let pending_dir_eff = Rc::clone(&pending_dir);
-    effect(move || {
-        let next = cur_idx.get();
-        let Some(old) = prev_idx.replace(Some(next)) else {
-            return;
-        };
-        let hint = pending_dir_eff.replace(0);
-        let dir = column_slide_direction(len, old, next, looping, hint);
-        if dir == 0 {
-            return;
-        }
-        slide_ty.stop();
-        if reduce_motion() {
-            slide_ty.set(0.0);
-        } else {
-            slide_ty.set((dir as f32) * ROW_HEIGHT);
-            let _ = slide_ty.timing(0.0, COLUMN_SLIDE_DURATION_MS, fast_out_slow_in);
-        }
-    });
-
-    let step: Rc<dyn Fn(i32)> = {
+    let launch_glide: Rc<dyn Fn(f32, f32, bool)> = {
+        let anim_id = Rc::clone(&anim_id);
+        let target_scroll = Rc::clone(&target_scroll);
+        let committed_idx = Rc::clone(&committed_idx);
         let on_select_index = Rc::clone(&on_select_index);
-        let pending_dir = Rc::clone(&pending_dir);
-        Rc::new(move |delta: i32| {
-            if len == 0 || delta == 0 {
+        Rc::new(move |end_pos: f32, duration_ms: f32, notify_select: bool| {
+            if len == 0 {
                 return;
             }
-            let cur = cur_idx.get_untracked().min(len - 1) as i64;
-            let next = if looping {
-                (cur + delta as i64).rem_euclid(len as i64) as usize
-            } else {
-                (cur + delta as i64).clamp(0, (len - 1) as i64) as usize
-            };
-            if next != cur as usize {
-                pending_dir.set(delta.signum() as i8);
-                on_select_index(next);
+            if let Some(task) = touchpad_snap_task.try_with(Option::take).flatten() {
+                task.cancel();
             }
+            if let Some(task) = raf_task.try_with(Option::take).flatten() {
+                task.cancel();
+            }
+            let glide_id = anim_id.get().wrapping_add(1);
+            anim_id.set(glide_id);
+
+            let snapped_end = snap_scroll_pos(end_pos, len, looping);
+            let next_idx = scroll_pos_to_item_index(snapped_end, len, looping);
+            let prev_committed = committed_idx.replace(next_idx);
+            if notify_select && next_idx != prev_committed {
+                on_select_index(next_idx);
+            }
+
+            let start_pos = scroll_pos.get_untracked();
+            if reduce_motion() || duration_ms <= 0.0 || (snapped_end - start_pos).abs() < 0.05 {
+                let settled = rebase_settled_scroll(snapped_end, len, looping);
+                target_scroll.set(settled);
+                batch(|| {
+                    hovered_slot.set(None);
+                    pressed_slot.set(None);
+                    scroll_pos.set(settled);
+                    is_scrolling.set(false);
+                });
+                return;
+            }
+
+            target_scroll.set(snapped_end);
+            batch(|| {
+                hovered_slot.set(None);
+                pressed_slot.set(None);
+                is_scrolling.set(true);
+            });
+            schedule_glide_frame(GlideContext {
+                glide_id,
+                anim_id: Rc::clone(&anim_id),
+                raf_task,
+                scroll_pos,
+                is_scrolling,
+                target_scroll: Rc::clone(&target_scroll),
+                start_pos,
+                end_pos: snapped_end,
+                start_time: nsh_core::time::now(),
+                duration_ms,
+                len,
+                looping,
+            });
+        })
+    };
+
+    // Keep continuous `scroll_pos` synchronized when `draft` changes externally (e.g., surface
+    // fallback arrow keys or re-opening the flyout mid-close fade).
+    {
+        let launch_ext = Rc::clone(&launch_glide);
+        let committed_ext = Rc::clone(&committed_idx);
+        let target_ext = Rc::clone(&target_scroll);
+        effect(move || {
+            let next = cur_idx.get();
+            let prev = committed_ext.get();
+            if next == prev {
+                return;
+            }
+            let delta = signed_step_distance(len, prev, next, looping);
+            let next_target =
+                clamp_scroll_pos(target_ext.get() + (delta as f32) * ROW_HEIGHT, len, looping);
+            let duration = if delta.unsigned_abs() <= 1 {
+                WHEEL_GLIDE_MIN_MS
+            } else {
+                click_glide_duration_ms(delta.unsigned_abs() as usize)
+            };
+            launch_ext(next_target, duration, false);
+        });
+    }
+
+    let step: Rc<dyn Fn(i32)> = {
+        let launch = Rc::clone(&launch_glide);
+        let target_scroll = Rc::clone(&target_scroll);
+        Rc::new(move |delta: i32| {
+            if len <= 1 || delta == 0 {
+                return;
+            }
+            let live = scroll_pos.get_untracked();
+            let next_target =
+                next_target_after_step(live, target_scroll.get(), delta, len, looping);
+            let dist = (next_target - live).abs();
+            if dist < 0.05 && !is_scrolling.get_untracked() {
+                return;
+            }
+            launch(next_target, wheel_glide_duration_ms(dist), true);
+        })
+    };
+
+    let jump_to_index: Rc<dyn Fn(usize)> = {
+        let launch = Rc::clone(&launch_glide);
+        let target_scroll = Rc::clone(&target_scroll);
+        Rc::new(move |dest_idx: usize| {
+            if len <= 1 {
+                return;
+            }
+            let clamped_dest = dest_idx.min(len - 1);
+            let cur_target = target_scroll.get();
+            let cur_target_idx = scroll_pos_to_item_index(cur_target, len, looping);
+            let delta = signed_step_distance(len, cur_target_idx, clamped_dest, looping);
+            if delta == 0 && !is_scrolling.get_untracked() {
+                return;
+            }
+            let next_target =
+                clamp_scroll_pos(cur_target + (delta as f32) * ROW_HEIGHT, len, looping);
+            let rows_away = ((next_target - scroll_pos.get_untracked()).abs() / ROW_HEIGHT)
+                .round()
+                .max(1.0) as usize;
+            launch(next_target, click_glide_duration_ms(rows_away), true);
         })
     };
 
     let make_step_btn = |glyph: SegoeGlyph, delta: i32, is_top: bool, a11y: &'static str| {
         let hovered = signal(false);
         let pressed = signal(false);
+        let repeat_task: Stored<Option<Spawned<()>>> = stored(None);
         let step_btn = Rc::clone(&step);
         let on_focus_btn = Rc::clone(&on_focus_col);
+
         let can_step = move || {
             if len <= 1 {
                 return false;
@@ -557,6 +835,15 @@ fn picker_column(
             let cur = cur_idx.get_untracked().min(len - 1);
             if delta < 0 { cur > 0 } else { cur + 1 < len }
         };
+
+        let stop_repeat = move || {
+            if let Some(task) = repeat_task.try_with(Option::take).flatten() {
+                task.cancel();
+            }
+        };
+        cleanup(move || {
+            stop_repeat();
+        });
 
         let caret = canvas(move || {
             let active = (hovered.get() || pressed.get()) && col_hovered.get() && can_step();
@@ -596,6 +883,9 @@ fn picker_column(
             .h(px(STEP_BTN_HEIGHT))
             .px(px(4.0))
             .py(px(2.0))
+            // Opaque flyout-matching mask plate occludes the top/bottom scrolled edge digit cleanly
+            // while keeping hover/press chrome strictly transparent (caret ink darkens only),
+            // matching WinUI 3 `DateTimePickerFlyout_themeresources.xaml:15-16,221-222`.
             .bg(FluentColors::acrylic_in_app_default())
             .items_center()
             .justify_center()
@@ -622,49 +912,64 @@ fn picker_column(
                     s.pointer_events(PointerEvents::None)
                 }
             })
-            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+            .on_mouse_enter(move |_: &MouseEvent| {
+                hovered.set(true);
+                hovered_slot.set(None);
+            })
             .on_mouse_leave(move |_: &MouseEvent| {
                 hovered.set(false);
                 pressed.set(false);
+                stop_repeat();
             })
-            .on_press_down(move |_: &PressEvent| pressed.set(true))
-            .on_press_up(move |_: &PressEvent| pressed.set(false))
-            .on_press(move |_: &PressEvent| {
+            .on_press_down(move |_: &PressEvent| {
                 col_ref.focus();
                 on_focus_btn();
+                stop_repeat();
+                if !can_step_untracked() {
+                    hovered.set(false);
+                    pressed.set(false);
+                    return;
+                }
+                pressed.set(true);
                 step_btn(delta);
                 if !can_step_untracked() {
                     hovered.set(false);
                     pressed.set(false);
+                    return;
                 }
+                let step_repeat = Rc::clone(&step_btn);
+                let task = spawn(async move {
+                    timer(Duration::from_millis(STEP_REPEAT_INITIAL_DELAY_MS)).await;
+                    loop {
+                        if !pressed.get_untracked()
+                            || !col_hovered.get_untracked()
+                            || !can_step_untracked()
+                        {
+                            break;
+                        }
+                        step_repeat(delta);
+                        if !can_step_untracked() {
+                            hovered.set(false);
+                            pressed.set(false);
+                            break;
+                        }
+                        timer(Duration::from_millis(STEP_REPEAT_INTERVAL_MS)).await;
+                    }
+                });
+                if let Some(prev) = repeat_task.try_with(|slot| slot.replace(task)).flatten() {
+                    prev.cancel();
+                }
+            })
+            .on_press_up(move |_: &PressEvent| {
+                pressed.set(false);
+                stop_repeat();
             })
             .child(
                 view()
                     .w_full()
                     .h_full()
-                    .rounded(px(CONTROL_CORNER_RADIUS))
                     .items_center()
                     .justify_center()
-                    .bg(move || {
-                        if !col_hovered.get() || !can_step() {
-                            AdaptiveColor::TRANSPARENT
-                        } else if pressed.get() {
-                            FluentColors::subtle_tertiary()
-                        } else if hovered.get() {
-                            FluentColors::subtle_secondary()
-                        } else {
-                            AdaptiveColor::TRANSPARENT
-                        }
-                    })
-                    .transition_colors()
-                    .duration(move || {
-                        if reduce_motion() {
-                            0.0
-                        } else {
-                            DURATION_FASTER_MS
-                        }
-                    })
-                    .ease_bezier(x1, y1, x2, y2)
                     .pointer_events(PointerEvents::None)
                     .child(caret),
             );
@@ -677,13 +982,18 @@ fn picker_column(
         btn
     };
 
-    let wheel_acc = WheelStepAccumulator::new();
     let step_wheel = Rc::clone(&step);
     let step_key = Rc::clone(&step);
-    let select_key = Rc::clone(&on_select_index);
+    let jump_key = Rc::clone(&jump_to_index);
     let on_focus_evt = Rc::clone(&on_focus_col);
     let move_col_key = Rc::clone(&on_move_col);
     let commit_key = Rc::clone(&on_commit);
+
+    let anim_id_wheel = Rc::clone(&anim_id);
+    let target_scroll_wheel = Rc::clone(&target_scroll);
+    let committed_wheel = Rc::clone(&committed_idx);
+    let on_select_wheel = Rc::clone(&on_select_index);
+    let launch_wheel = Rc::clone(&launch_glide);
 
     let col = view()
         .element_ref(&col_ref)
@@ -700,11 +1010,75 @@ fn picker_column(
         .items_stretch()
         .on_focus(move || on_focus_evt())
         .on_mouse_enter(move |_: &MouseEvent| col_hovered.set(true))
-        .on_mouse_leave(move |_: &MouseEvent| col_hovered.set(false))
-        .on_wheel(move |ev: &WheelEvent| {
-            let steps = wheel_acc.push(ev.delta, Instant::now());
-            if steps != 0 {
-                step_wheel(steps);
+        .on_mouse_leave(move |_: &MouseEvent| {
+            col_hovered.set(false);
+            hovered_slot.set(None);
+            pressed_slot.set(None);
+        })
+        .on_wheel(move |ev: &WheelEvent| match ev.delta {
+            WheelDelta::Lines(l) => {
+                let steps = wheel_line_steps(l.x, l.y);
+                if steps != 0 {
+                    step_wheel(steps);
+                }
+            }
+            WheelDelta::Points(p) => {
+                let dx = p.x.0;
+                let dy = p.y.0;
+                if len <= 1 || !dy.is_finite() || dy == 0.0 || dx.abs() > dy.abs() {
+                    return;
+                }
+                let live_pos = scroll_pos.get_untracked();
+                let max_step_px = (MAX_WHEEL_STEPS_PER_EVENT as f32) * ROW_HEIGHT;
+                let next_pos =
+                    clamp_scroll_pos(live_pos + dy.clamp(-max_step_px, max_step_px), len, looping);
+                let snapped = snap_scroll_pos(next_pos, len, looping);
+                if (next_pos - live_pos).abs() < 1e-4
+                    && (next_pos - snapped).abs() < 0.05
+                    && !is_scrolling.get_untracked()
+                {
+                    return;
+                }
+
+                if let Some(task) = raf_task.try_with(Option::take).flatten() {
+                    task.cancel();
+                }
+                if let Some(task) = touchpad_snap_task.try_with(Option::take).flatten() {
+                    task.cancel();
+                }
+                let glide_id = anim_id_wheel.get().wrapping_add(1);
+                anim_id_wheel.set(glide_id);
+
+                target_scroll_wheel.set(snapped);
+                let next_idx = scroll_pos_to_item_index(snapped, len, looping);
+                if committed_wheel.replace(next_idx) != next_idx {
+                    on_select_wheel(next_idx);
+                }
+
+                batch(|| {
+                    hovered_slot.set(None);
+                    pressed_slot.set(None);
+                    scroll_pos.set(next_pos);
+                    is_scrolling.set(true);
+                });
+
+                let anim_id_snap = Rc::clone(&anim_id_wheel);
+                let launch_snap = Rc::clone(&launch_wheel);
+                let snap_task =
+                    set_timeout(Duration::from_millis(TOUCHPAD_SNAP_IDLE_MS), move || {
+                        if anim_id_snap.get() != glide_id {
+                            return;
+                        }
+                        let cur_live = scroll_pos.get_untracked();
+                        let snap_target = snap_scroll_pos(cur_live, len, looping);
+                        launch_snap(snap_target, TOUCHPAD_SNAP_GLIDE_MS, true);
+                    });
+                if let Some(prev) = touchpad_snap_task
+                    .try_with(|slot| slot.replace(snap_task))
+                    .flatten()
+                {
+                    prev.cancel();
+                }
             }
         })
         .on_key_down(move |ev: &KeyEvent| {
@@ -714,8 +1088,8 @@ fn picker_column(
             match ev.key.as_ref() {
                 "ArrowUp" => step_key(-1),
                 "ArrowDown" => step_key(1),
-                "Home" if !ev.repeat && len > 0 => select_key(0),
-                "End" if !ev.repeat && len > 0 => select_key(len - 1),
+                "Home" if !ev.repeat && len > 0 => jump_key(0),
+                "End" if !ev.repeat && len > 0 => jump_key(len - 1),
                 "ArrowLeft" if !ev.repeat => move_col_key(-1),
                 "ArrowRight" if !ev.repeat => move_col_key(1),
                 "Enter" if !ev.repeat => commit_key(),
@@ -731,36 +1105,36 @@ fn picker_column(
         .h(px(ROW_STACK_HEIGHT))
         .flex_col()
         .items_stretch()
-        .bind_translate_y(&slide_ty);
+        .translate_y(move || px(scroll_frac_y.get()));
 
     for slot in 0..RENDER_ROWS {
         let is_center = slot == RENDER_CENTER_SLOT;
-        let row_hovered = signal(false);
-        let row_pressed = signal(false);
+        let slot_offset = slot as i64 - RENDER_CENTER_SLOT as i64;
         let items_label = Rc::clone(&items);
-        let select_for_press = Rc::clone(&on_select_index);
         let on_focus_row = Rc::clone(&on_focus_col);
-        let pending_dir_press = Rc::clone(&pending_dir);
+        let launch_click = Rc::clone(&launch_glide);
 
-        let row_text = text(
-            move || match slots.get()[slot].and_then(|idx| items_label.get(idx)) {
-                Some(s) => s.clone(),
-                None => SharedString::from(""),
-            },
-        )
-        .text_size(px(TYPE_BODY))
-        .line_height(px(LINE_HEIGHT_BODY))
-        .font_weight(FontWeight::NORMAL)
-        .text_color(move || {
-            if is_center {
-                FluentColors::text_on_accent_primary()
-            } else if row_pressed.get() {
-                FluentColors::text_secondary()
-            } else {
-                FluentColors::text_primary()
-            }
-        })
-        .pointer_events(PointerEvents::None);
+        // Base column layer ALWAYS renders in `text_primary()` (or `text_secondary()` when
+        // resting & pressed); white center text is rendered exclusively by the clipped
+        // `HighlightRect` overlay band so glyphs never teleport white outside the blue band.
+        let row_text =
+            text(
+                move || match base_slots.get()[slot].and_then(|idx| items_label.get(idx)) {
+                    Some(s) => s.clone(),
+                    None => SharedString::from(""),
+                },
+            )
+            .text_size(px(TYPE_BODY))
+            .line_height(px(LINE_HEIGHT_BODY))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(move || {
+                if !is_center && !is_scrolling.get() && pressed_slot.get() == Some(slot) {
+                    FluentColors::text_secondary()
+                } else {
+                    FluentColors::text_primary()
+                }
+            })
+            .pointer_events(PointerEvents::None);
 
         let row_inner = view()
             .focusable(false)
@@ -770,25 +1144,47 @@ fn picker_column(
             .py(px(2.0))
             .items_center()
             .justify_center()
-            .on_mouse_enter(move |_: &MouseEvent| row_hovered.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| {
-                row_hovered.set(false);
-                row_pressed.set(false);
-            })
-            .on_press_down(move |_: &PressEvent| {
-                if !is_center && slots.get_untracked()[slot].is_some() {
-                    row_pressed.set(true);
+            .on_mouse_enter(move |_: &MouseEvent| {
+                if !is_scrolling.get_untracked() && !is_center {
+                    hovered_slot.set(Some(slot));
                 }
             })
-            .on_press_up(move |_: &PressEvent| row_pressed.set(false))
+            .on_mouse_leave(move |_: &MouseEvent| {
+                if hovered_slot.get_untracked() == Some(slot) {
+                    hovered_slot.set(None);
+                }
+                if pressed_slot.get_untracked() == Some(slot) {
+                    pressed_slot.set(None);
+                }
+            })
+            .on_press_down(move |_: &PressEvent| {
+                if !is_center
+                    && !is_scrolling.get_untracked()
+                    && base_slots.get_untracked()[slot].is_some()
+                {
+                    pressed_slot.set(Some(slot));
+                }
+            })
+            .on_press_up(move |_: &PressEvent| {
+                if pressed_slot.get_untracked() == Some(slot) {
+                    pressed_slot.set(None);
+                }
+            })
             .on_press(move |_: &PressEvent| {
                 col_ref.focus();
                 on_focus_row();
-                if !is_center && let Some(target_idx) = slots.get_untracked()[slot] {
-                    let delta = slot as i32 - RENDER_CENTER_SLOT as i32;
-                    pending_dir_press.set(delta.signum() as i8);
-                    select_for_press(target_idx);
+                let live_pos = scroll_pos.get_untracked();
+                let (base_idx, _) = scroll_anchor_and_offset(live_pos);
+                if slot_item_index(base_idx, slot_offset, len, looping).is_none() {
+                    return;
                 }
+                let clicked_virtual = base_idx + slot_offset;
+                let desired = clamp_scroll_pos((clicked_virtual as f32) * ROW_HEIGHT, len, looping);
+                if (desired - live_pos).abs() < 0.05 && !is_scrolling.get_untracked() {
+                    return;
+                }
+                let rows_away = ((desired - live_pos).abs() / ROW_HEIGHT).round().max(1.0) as usize;
+                launch_click(desired, click_glide_duration_ms(rows_away), true);
             })
             .child(
                 view()
@@ -798,15 +1194,15 @@ fn picker_column(
                     .items_center()
                     .justify_center()
                     .bg(move || {
-                        if is_center {
+                        if is_center || is_scrolling.get() {
                             return AdaptiveColor::TRANSPARENT;
                         }
-                        if !always_populated && slots.get()[slot].is_none() {
+                        if !always_populated && base_slots.get()[slot].is_none() {
                             return AdaptiveColor::TRANSPARENT;
                         }
-                        if row_pressed.get() {
+                        if pressed_slot.get() == Some(slot) {
                             FluentColors::subtle_tertiary()
-                        } else if row_hovered.get() {
+                        } else if hovered_slot.get() == Some(slot) {
                             FluentColors::subtle_secondary()
                         } else {
                             AdaptiveColor::TRANSPARENT
@@ -835,7 +1231,8 @@ fn picker_column(
         .pointer_events(PointerEvents::None)
         .group_focus_visible(focus_ring);
 
-    col.child(rows_stack)
+    let base_col = col
+        .child(rows_stack)
         .child(focus_overlay)
         .child(make_step_btn(SegoeGlyph::CaretUpSolid8, -1, true, up_label))
         .child(make_step_btn(
@@ -843,7 +1240,66 @@ fn picker_column(
             1,
             false,
             down_label,
-        ))
+        ));
+
+    // Synchronized 3-slot (`-1, 0, +1`) white-text overlay clipped strictly inside the `40px`
+    // `HighlightRect` band, translated by the exact same `scroll_frac_y` (`0.00px` alignment).
+    let mut overlay_rows_stack = view()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(OVERLAY_STACK_TOP))
+        .h(px(OVERLAY_STACK_HEIGHT))
+        .flex_col()
+        .items_stretch()
+        .pointer_events(PointerEvents::None)
+        .translate_y(move || px(scroll_frac_y.get()));
+
+    for slot in 0..OVERLAY_ROWS {
+        let items_overlay = Rc::clone(&items);
+        let overlay_text =
+            text(
+                move || match overlay_slots.get()[slot].and_then(|idx| items_overlay.get(idx)) {
+                    Some(s) => s.clone(),
+                    None => SharedString::from(""),
+                },
+            )
+            .text_size(px(TYPE_BODY))
+            .line_height(px(LINE_HEIGHT_BODY))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(FluentColors::text_on_accent_primary())
+            .pointer_events(PointerEvents::None);
+
+        let overlay_row = view()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .px(px(4.0))
+            .py(px(2.0))
+            .items_center()
+            .justify_center()
+            .pointer_events(PointerEvents::None)
+            .child(
+                view()
+                    .w_full()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(overlay_text),
+            );
+
+        overlay_rows_stack = overlay_rows_stack.child(overlay_row);
+    }
+
+    let overlay_col = view()
+        .relative()
+        .flex_1()
+        .h(px(HIGHLIGHT_BAND_HEIGHT))
+        .overflow_hidden()
+        .pointer_events(PointerEvents::None)
+        .child(overlay_rows_stack);
+
+    (base_col, overlay_col)
 }
 
 /// Action button (`✓` accept or `×` cancel) in the `39px` 50/50 bottom bar of `TimePickerFlyout`.
@@ -1309,7 +1765,7 @@ pub fn time_picker(
             let hour_col_idx = initial_col;
             let minute_col_idx = col_count - 1;
             let commit_hour = Rc::clone(&commit);
-            let hour_col = picker_column(
+            let (hour_col, hour_overlay) = picker_column(
                 hour_col_ref,
                 Rc::clone(&hour_items_flyout),
                 true,
@@ -1341,7 +1797,7 @@ pub fn time_picker(
 
             let minute_looping = stops_len > 1;
             let commit_minute = Rc::clone(&commit);
-            let minute_col = picker_column(
+            let (minute_col, minute_overlay) = picker_column(
                 minute_col_ref,
                 Rc::clone(&minute_items_flyout),
                 minute_looping,
@@ -1369,15 +1825,36 @@ pub fn time_picker(
                     .pointer_events(PointerEvents::None)
             };
 
+            let overlay_spacer = || {
+                view()
+                    .w(px(STROKE_THIN))
+                    .h_full()
+                    .flex_shrink(0.0)
+                    .pointer_events(PointerEvents::None)
+            };
+
             let mut columns_row = view()
                 .w_full()
                 .h(px(FLYOUT_BODY_HEIGHT))
                 .flex_row()
                 .items_stretch();
 
+            // `overlay_columns_row` expands `-4px` on each horizontal side inside the `left(4px)`/
+            // `right(4px)` `HighlightRect` so each column's white-text clip shares 0.00px-identical
+            // flex geometry with `columns_row`.
+            let mut overlay_columns_row = view()
+                .absolute()
+                .left(px(-4.0))
+                .right(px(-4.0))
+                .top(px(0.0))
+                .h(px(HIGHLIGHT_BAND_HEIGHT))
+                .flex_row()
+                .items_stretch()
+                .pointer_events(PointerEvents::None);
+
             if format == ClockFormat::Hour12 {
                 let commit_period = Rc::clone(&commit);
-                let period_col = picker_column(
+                let (period_col, period_overlay) = picker_column(
                     period_col_ref,
                     Rc::clone(&period_items_flyout),
                     false,
@@ -1394,17 +1871,27 @@ pub fn time_picker(
                     "PM",
                 );
                 columns_row = columns_row.child(period_col).child(col_divider());
+                overlay_columns_row = overlay_columns_row
+                    .child(period_overlay)
+                    .child(overlay_spacer());
             }
 
             columns_row = columns_row
                 .child(hour_col)
                 .child(col_divider())
                 .child(minute_col);
+            overlay_columns_row = overlay_columns_row
+                .child(hour_overlay)
+                .child(overlay_spacer())
+                .child(minute_overlay);
 
             let highlight_ref = element_ref();
             let highlight_ready = signal(false);
 
-            // Centered 40px accent selection highlight band behind the center row of all columns.
+            // Fixed centered 40px `HighlightRect` overlay band (`MonochromaticOverlayPresenter`):
+            // sits above `columns_row` with `pointer_events(None)` and opaque `accent_default` fill
+            // so dark base glyphs are cleanly masked and synchronized white glyphs clip pixel-exact
+            // at `y = 158..198` with zero AA halo or white-text teleporting.
             let highlight_band = view()
                 .element_ref(&highlight_ref)
                 .absolute()
@@ -1414,20 +1901,22 @@ pub fn time_picker(
                 .h(px(HIGHLIGHT_BAND_HEIGHT))
                 .rounded(px(CONTROL_CORNER_RADIUS))
                 .bg(FluentColors::accent_default)
+                .overflow_hidden()
                 .pointer_events(PointerEvents::None)
                 .on_layout(move |_: &Bounds<Points>| {
                     if !highlight_ready.get_untracked() {
                         highlight_ready.set(true);
                     }
-                });
+                })
+                .child(overlay_columns_row);
 
             let picker_body = view()
                 .relative()
                 .w_full()
                 .h(px(FLYOUT_BODY_HEIGHT))
                 .overflow_hidden()
-                .child(highlight_band)
-                .child(columns_row);
+                .child(columns_row)
+                .child(highlight_band);
 
             let separator = view()
                 .w_full()
@@ -1443,7 +1932,7 @@ pub fn time_picker(
                 .flex_row()
                 .items_stretch()
                 .child(flyout_action_button(
-                    SegoeGlyph::CheckMark,
+                    SegoeGlyph::Accept,
                     ACCEPT_GLYPH_SIZE,
                     "Accept",
                     move || commit_btn(),
@@ -1468,6 +1957,9 @@ pub fn time_picker(
                 .inset(px(-shadow_reserve_outset))
                 .pointer_events(PointerEvents::None);
 
+            // Drop shadow lives directly on `acrylic_in_app_surface` (NOT the outer `p(1px)`
+            // wrapper) so the shadow cutout matches the inner surface + flush `outline(1px)` with
+            // zero fractional-DPI white gap at 125%/150%/175%/225% scales.
             let surface = view()
                 .element_ref(&popup_ref)
                 .relative()
@@ -1475,8 +1967,6 @@ pub fn time_picker(
                 .focusable(true)
                 .capture_keys(surface_key_capture())
                 .p(px(STROKE_THIN))
-                .rounded(px(OVERLAY_CORNER_RADIUS))
-                .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                 .on_key_down(move |ev: &KeyEvent| {
                     if ev.modifiers.ctrl || ev.modifiers.alt || ev.modifiers.cmd {
                         return;
@@ -1493,9 +1983,10 @@ pub fn time_picker(
                 .child(shadow_bounds_reserve)
                 .child(
                     acrylic_in_app_surface(
-                        OVERLAY_CORNER_RADIUS,
+                        FLYOUT_CORNER_RADIUS,
                         FluentColors::surface_stroke_flyout(),
                     )
+                    .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                     .role(AccessibilityRole::Dialog)
                     .w(px(TIME_PICKER_MIN_WIDTH - 2.0 * STROKE_THIN))
                     .overflow_hidden()
@@ -1711,25 +2202,126 @@ mod tests {
             [None, None, None, Some(0), Some(1), None, None, None, None]
         );
 
-        // Render buffer slots (`-5..=+5`) wrap the 9 visible slots identically.
+        // Continuous 13-slot base buffer (`-6..=+6`) wraps the 9 visible slots identically.
         let vis = visible_column_slots(24, 0, true);
-        let ren = render_column_slots(24, 0, true);
-        assert_eq!(ren[0], Some(19));
-        assert_eq!(&ren[1..10], &vis[..]);
-        assert_eq!(ren[10], Some(5));
+        let ren = continuous_column_slots::<RENDER_ROWS>(24, 0, true);
+        assert_eq!(ren[0], Some(18));
+        assert_eq!(ren[1], Some(19));
+        assert_eq!(&ren[2..11], &vis[..]);
+        assert_eq!(ren[11], Some(5));
+        assert_eq!(ren[12], Some(6));
+
+        // 3-slot `MonochromaticOverlayPresenter` slice matches center `-1, 0, +1` of base slots.
+        let ov = continuous_column_slots::<OVERLAY_ROWS>(24, 0, true);
+        assert_eq!(ov, [Some(23), Some(0), Some(1)]);
+        assert_eq!(ov, [ren[5], ren[6], ren[7]]);
     }
 
     #[test]
-    fn column_slide_direction_handles_wrapping_bounds_and_two_item_hints() {
-        assert_eq!(column_slide_direction(24, 9, 10, true, 0), 1);
-        assert_eq!(column_slide_direction(24, 9, 8, true, 0), -1);
-        assert_eq!(column_slide_direction(24, 23, 0, true, 0), 1);
-        assert_eq!(column_slide_direction(24, 0, 23, true, 0), -1);
-        assert_eq!(column_slide_direction(2, 0, 1, true, -1), -1);
-        assert_eq!(column_slide_direction(2, 0, 1, true, 1), 1);
-        assert_eq!(column_slide_direction(2, 0, 1, false, 0), 1);
-        assert_eq!(column_slide_direction(2, 1, 0, false, 0), -1);
-        assert_eq!(column_slide_direction(24, 5, 5, true, 1), 0);
+    fn scroll_anchor_and_offset_handles_positive_negative_and_boundaries() {
+        assert_eq!(scroll_anchor_and_offset(0.0), (0, 0.0));
+        assert_eq!(scroll_anchor_and_offset(40.0), (1, 0.0));
+        assert_eq!(scroll_anchor_and_offset(-40.0), (-1, 0.0));
+        assert_eq!(scroll_anchor_and_offset(15.0), (0, -15.0));
+        assert_eq!(scroll_anchor_and_offset(55.5), (1, -15.5));
+        assert_eq!(scroll_anchor_and_offset(-15.0), (-1, -25.0));
+        assert_eq!(scroll_anchor_and_offset(-95.0), (-3, -25.0));
+        // Tiny negative float rounds cleanly to (0, 0.0) instead of (-1, -40.0).
+        assert_eq!(scroll_anchor_and_offset(-1e-7), (0, 0.0));
+        assert_eq!(scroll_anchor_and_offset(f32::NAN), (0, 0.0));
+
+        // Reconstruction invariant: `base_idx * ROW_HEIGHT - frac_y == scroll_pos`
+        for step in -200..=200 {
+            let pos = (step as f32) * 3.7;
+            let (base_idx, frac_y) = scroll_anchor_and_offset(pos);
+            assert!(
+                (-ROW_HEIGHT < frac_y) && (frac_y <= 0.0),
+                "frac_y out of range for pos={pos}: {frac_y}"
+            );
+            let reconstructed = (base_idx as f32) * ROW_HEIGHT - frac_y;
+            assert!(
+                (reconstructed - pos).abs() < 1e-3,
+                "reconstruction mismatch for pos={pos}: got {reconstructed}"
+            );
+        }
+
+        // Negative looping base_idx wraps cleanly across 0/23; non-looping leaves out-of-range None.
+        let neg_loop = continuous_column_slots::<OVERLAY_ROWS>(24, -1, true);
+        assert_eq!(neg_loop, [Some(22), Some(23), Some(0)]);
+        let neg_nonloop = continuous_column_slots::<OVERLAY_ROWS>(2, -1, false);
+        assert_eq!(neg_nonloop, [None, None, Some(0)]);
+        let edge_nonloop = continuous_column_slots::<OVERLAY_ROWS>(2, 1, false);
+        assert_eq!(edge_nonloop, [Some(0), Some(1), None]);
+    }
+
+    #[test]
+    fn continuous_scroll_glides_snap_invariants_and_wheel_momentum_work() {
+        // Multi-row click duration matches `LoopingSelector_Partial.cpp:896`: `180 + 35*(|k|-1)` ms.
+        assert_eq!(click_glide_duration_ms(1), 180.0);
+        assert_eq!(click_glide_duration_ms(2), 215.0);
+        assert_eq!(click_glide_duration_ms(3), 250.0);
+        assert_eq!(click_glide_duration_ms(4), 285.0);
+
+        // Wheel glide duration stays within smooth 185..=240ms range.
+        assert_eq!(wheel_glide_duration_ms(ROW_HEIGHT), 185.0);
+        assert!((wheel_glide_duration_ms(2.0 * ROW_HEIGHT) - 203.0).abs() < 1e-4);
+        assert_eq!(wheel_glide_duration_ms(10.0 * ROW_HEIGHT), 240.0);
+
+        // Ease-out cubic is strictly monotonic from 0 to 1 with fast initial velocity.
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
+
+        // Glide sampling starts at start_pos, advances smoothly, and finishes at exact end_pos.
+        let (p0, done0) = sample_glide_position(0.0, 120.0, 0.0, 250.0);
+        assert_eq!(p0, 0.0);
+        assert!(!done0);
+        let (p_mid, done_mid) = sample_glide_position(0.0, 120.0, 125.0, 250.0);
+        assert!((p_mid - 105.0).abs() < 1e-3);
+        assert!(!done_mid);
+        let (p_end, done_end) = sample_glide_position(0.0, 120.0, 250.0, 250.0);
+        assert_eq!(p_end, 120.0);
+        assert!(done_end);
+
+        // Snap-to-grid and looping re-base invariants.
+        assert_eq!(snap_scroll_pos(19.0, 24, true), 0.0);
+        assert_eq!(snap_scroll_pos(21.0, 24, true), 40.0);
+        assert_eq!(snap_scroll_pos(-21.0, 24, true), -40.0);
+        assert_eq!(snap_scroll_pos(-21.0, 2, false), 0.0);
+        assert_eq!(snap_scroll_pos(999.0, 2, false), 40.0);
+        assert_eq!(scroll_pos_to_item_index(-40.0, 24, true), 23);
+        assert_eq!(scroll_pos_to_item_index(960.0, 24, true), 0);
+        assert_eq!(rebase_settled_scroll(-40.0, 24, true), 23.0 * ROW_HEIGHT);
+        assert_eq!(rebase_settled_scroll(1000.0, 24, true), 1.0 * ROW_HEIGHT);
+
+        // Shortest signed distance for external sync & Home/End.
+        assert_eq!(signed_step_distance(24, 9, 10, true), 1);
+        assert_eq!(signed_step_distance(24, 9, 8, true), -1);
+        assert_eq!(signed_step_distance(24, 23, 0, true), 1);
+        assert_eq!(signed_step_distance(24, 0, 23, true), -1);
+        assert_eq!(signed_step_distance(2, 0, 1, false), 1);
+        assert_eq!(signed_step_distance(2, 1, 0, false), -1);
+        assert_eq!(signed_step_distance(24, 5, 5, true), 0);
+
+        // Multi-notch wheel accumulation & immediate mid-glide direction reversal.
+        assert_eq!(next_target_after_step(0.0, 0.0, 1, 24, true), 40.0);
+        // Same direction mid-glide accumulates onto target_scroll without resetting live_pos.
+        assert_eq!(next_target_after_step(18.0, 40.0, 1, 24, true), 80.0);
+        assert_eq!(next_target_after_step(38.0, 80.0, 1, 24, true), 120.0);
+        // Reversing direction mid-glide anchors at live_pos (55.0 -> row 1 = 40.0), never drifting forward.
+        assert_eq!(next_target_after_step(55.0, 120.0, -1, 24, true), 40.0);
+        assert_eq!(next_target_after_step(65.0, 0.0, 1, 24, true), 80.0);
+        // Non-looping AM/PM clamps strictly to [0.0, 40.0].
+        assert_eq!(next_target_after_step(0.0, 0.0, -1, 2, false), 0.0);
+        assert_eq!(next_target_after_step(40.0, 40.0, 1, 2, false), 40.0);
+
+        // Discrete wheel line parsing.
+        assert_eq!(wheel_line_steps(0.0, -3.0), -1);
+        assert_eq!(wheel_line_steps(0.0, 3.0), 1);
+        assert_eq!(wheel_line_steps(0.0, 6.0), 2);
+        assert_eq!(wheel_line_steps(0.0, 99.0), MAX_WHEEL_STEPS_PER_EVENT);
+        assert_eq!(wheel_line_steps(5.0, 1.0), 0);
+        assert_eq!(wheel_line_steps(0.0, f32::NAN), 0);
     }
 
     #[test]
@@ -1744,13 +2336,29 @@ mod tests {
         assert_eq!(TIME_PICKER_TRIGGER_HEIGHT, 30.0);
         assert_eq!(TIME_PICKER_CELL_PAD_TOP, 3.0);
         assert_eq!(TIME_PICKER_CELL_PAD_BOTTOM, 6.0);
+        assert_eq!(FLYOUT_CORNER_RADIUS, CONTROL_CORNER_RADIUS);
+        assert_eq!(FLYOUT_CORNER_RADIUS, 4.0);
         assert_eq!(VISIBLE_ROWS, 9);
         assert_eq!(CENTER_ROW_SLOT, 4);
+        assert_eq!(RENDER_ROWS, 13);
+        assert_eq!(RENDER_CENTER_SLOT, 6);
+        assert_eq!(OVERLAY_ROWS, 3);
+        assert_eq!(OVERLAY_CENTER_SLOT, 1);
         assert_eq!(FLYOUT_BODY_HEIGHT, 356.0);
         assert_eq!(HIGHLIGHT_BAND_TOP, 158.0);
         assert_eq!(HIGHLIGHT_BAND_HEIGHT, 40.0);
         assert_eq!(FLYOUT_TOTAL_HEIGHT, 398.0);
-        assert_eq!(ROW_STACK_TOP, -42.0);
+        assert_eq!(ROW_STACK_TOP, -82.0);
+        assert_eq!(OVERLAY_STACK_TOP, -40.0);
+        // Base center slot and overlay center slot align to exact 0.00px at `HIGHLIGHT_BAND_TOP`.
+        assert_eq!(
+            ROW_STACK_TOP + (RENDER_CENTER_SLOT as f32) * ROW_HEIGHT,
+            HIGHLIGHT_BAND_TOP
+        );
+        assert_eq!(
+            HIGHLIGHT_BAND_TOP + OVERLAY_STACK_TOP + (OVERLAY_CENTER_SLOT as f32) * ROW_HEIGHT,
+            HIGHLIGHT_BAND_TOP
+        );
         assert_eq!(
             (TIME_PICKER_TRIGGER_HEIGHT + FLYOUT_CENTER_OFFSET_Y)
                 + STROKE_THIN
@@ -1759,8 +2367,11 @@ mod tests {
             TIME_PICKER_TRIGGER_HEIGHT * 0.5
         );
         assert_eq!(STEP_BTN_HEIGHT, 34.0);
+        assert_eq!(STEP_REPEAT_INITIAL_DELAY_MS, 350);
+        assert_eq!(STEP_REPEAT_INTERVAL_MS, 80);
         assert_eq!(ACCEPT_GLYPH_SIZE, 16.0);
         assert_eq!(CANCEL_GLYPH_SIZE, 16.0);
+        assert_eq!(SegoeGlyph::Accept.codepoint(), '\u{E8FB}');
     }
 
     #[test]
@@ -1859,88 +2470,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn wheel_step_accumulator_handles_notches_touchpad_and_reversals() {
-        let acc = WheelStepAccumulator::new();
-        let t0 = Instant::now();
-
-        // Standard discrete wheel notches (`Lines`: negative = up/-1, positive = down/+1).
-        assert_eq!(acc.push(WheelDelta::Lines(Point::new(0.0, -3.0)), t0), -1);
-        assert_eq!(acc.push(WheelDelta::Lines(Point::new(0.0, 3.0)), t0), 1);
-        // Horizontal-dominant swipe ignored.
-        assert_eq!(acc.push(WheelDelta::Lines(Point::new(5.0, 1.0)), t0), 0);
-
-        // Precision touchpad: micro-deltas accumulate until `ROW_HEIGHT` (40px) is crossed.
-        let t1 = t0 + Duration::from_millis(16);
-        assert_eq!(
-            acc.push(WheelDelta::Points(Point::new(px(0.0), px(15.0))), t1),
-            0
-        );
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(15.0))),
-                t1 + Duration::from_millis(16)
-            ),
-            0
-        );
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(15.0))),
-                t1 + Duration::from_millis(32)
-            ),
-            1
-        );
-        // Remainder (5px) carries forward: +35px reaches 40px -> +1.
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(35.0))),
-                t1 + Duration::from_millis(48)
-            ),
-            1
-        );
-
-        // Direction reversal clears stale residual immediately.
-        let t2 = t1 + Duration::from_millis(64);
-        assert_eq!(
-            acc.push(WheelDelta::Points(Point::new(px(0.0), px(25.0))), t2),
-            0
-        );
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(-40.0))),
-                t2 + Duration::from_millis(16)
-            ),
-            -1
-        );
-
-        // Idle timeout (> 200ms) discards stale partial delta.
-        let t3 = t2 + Duration::from_millis(50);
-        assert_eq!(
-            acc.push(WheelDelta::Points(Point::new(px(0.0), px(30.0))), t3),
-            0
-        );
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(20.0))),
-                t3 + Duration::from_millis(250)
-            ),
-            0
-        );
-
-        // Large anomalous spike is clamped to `±MAX_WHEEL_STEPS_PER_EVENT`.
-        let t4 = t3 + Duration::from_millis(300);
-        assert_eq!(
-            acc.push(WheelDelta::Points(Point::new(px(0.0), px(500.0))), t4),
-            MAX_WHEEL_STEPS_PER_EVENT
-        );
-        assert_eq!(
-            acc.push(
-                WheelDelta::Points(Point::new(px(0.0), px(-500.0))),
-                t4 + Duration::from_millis(16)
-            ),
-            -MAX_WHEEL_STEPS_PER_EVENT
-        );
     }
 }
