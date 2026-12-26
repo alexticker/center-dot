@@ -74,8 +74,12 @@ const INDETERMINATE_RESUME_SLIDE_OUT_MS: f32 = DURATION_EXPAND_MS;
 
 /// Base stroke thickness at `32px` for indeterminate `ProgressRing` (`3.0px`, `ProgressRingIndeterminate.cpp:192`).
 const PROGRESS_RING_BASE_STROKE: f32 = 3.0;
-/// Base stroke thickness at `32px` for determinate `ProgressRing` (`2.655px`, `ProgressRingDeterminate.cpp:197`).
+/// Base arc radius at `32px` for indeterminate `ProgressRing` (`7.0 * 5.0 * (32/80) = 14.0px`, `ProgressRingIndeterminate.cpp:150,166,299`).
+const PROGRESS_RING_INDETERMINATE_BASE_RADIUS: f32 = 14.0;
+/// Base stroke thickness at `32px` for determinate `ProgressRing` (`1.5 * 1.77 = 2.655px`, `ProgressRingDeterminate.cpp:197`).
 const PROGRESS_RING_DETERMINATE_BASE_STROKE: f32 = 2.655;
+/// Base arc radius at `32px` for determinate `ProgressRing` (`8.0 * 1.77 = 14.16px`, `ProgressRingDeterminate.cpp:163,194`).
+const PROGRESS_RING_DETERMINATE_BASE_RADIUS: f32 = 14.16;
 /// Minimum stroke thickness for compact `ProgressRing` sizes.
 const PROGRESS_RING_MIN_STROKE: f32 = 1.5;
 /// Subpixel AA margin inset from canvas edges (`0.5px`) so cardinal arc points never clip.
@@ -90,9 +94,16 @@ const INDETERMINATE_RING_EASING: (f32, f32, f32, f32) = (0.167, 0.167, 0.833, 0.
 const PROGRESS_RING_TRIM_EPSILON: f32 = 1e-4;
 /// Minimum resting arc sweep (`1e-4 * TAU ≈ 0.0006283 rad` = `0.036°`) at `t = 0.0`.
 const INDETERMINATE_RING_MIN_SWEEP: f32 = PROGRESS_RING_TRIM_EPSILON * TAU;
-/// Sweep threshold (`0.04 rad ≈ 2.3°`) over which the indeterminate arc fades from `0` to `1`
-/// alpha so the 12:00 turnaround winks out cleanly like WinUI 3 instead of leaving a solid dot.
-const INDETERMINATE_RING_FADE_SWEEP: f32 = 0.04;
+/// Crisp zero-sweep cull window (`[0.0012, 0.0013]` rad) matching WinUI 3
+/// `ProgressRingIndeterminate.cpp`: `t = 0.0` (`0.000628 rad`) and `t = 1.0` (`0 rad`) cull cleanly
+/// to `0` alpha, while every non-zero frame renders at full `1.0` foreground opacity with no
+/// washed-out grey ghost dot at 12:00.
+const INDETERMINATE_RING_CULL_LO: f32 = 0.0012;
+const INDETERMINATE_RING_CULL_HI: f32 = 0.0013;
+/// WinUI 3 `ProgressRingDeterminate.cpp:292` `ShapeVisibilityAnimation` step threshold
+/// (`0.00833333377` turns ≈ `3.0°`): invisible at `0%`, crisp full `1.0` opacity once active.
+const DETERMINATE_RING_VIS_LO: f32 = 0.0082 * TAU;
+const DETERMINATE_RING_VIS_HI: f32 = 0.0084 * TAU;
 /// Mid-cycle tail angle (`2.5π` = `450°`) at `t = 0.5` (`ProgressRingIndeterminate.cpp:267`).
 const INDETERMINATE_RING_MID_TAIL: f32 = 2.5 * PI;
 /// Mid-cycle head angle (`3.5π` = `630°`, yielding exact `180°` peak sweep) at `t = 0.5`.
@@ -303,31 +314,69 @@ fn resolve_ring_size(size: f32) -> f32 {
     }
 }
 
-/// Computes `(center, radius, stroke)` for a `ProgressRing` of diameter `size` with a `0.5px`
-/// AA margin so cardinal arc extremities never clip against canvas edges.
+/// Computes `(center, radius, stroke)` for a `ProgressRing` of diameter `size`, scaling both
+/// radius and stroke proportionally from the `32px` Lottie design space (`Stretch="fill"`) while
+/// preserving at least a `0.5px` AA margin at compact sizes so cardinal extremities never clip.
 #[inline]
-fn ring_metrics_for_stroke(size: f32, base_stroke: f32) -> (f32, f32, f32) {
+fn ring_metrics_for_spec(size: f32, base_radius: f32, base_stroke: f32) -> (f32, f32, f32) {
     let eff = resolve_ring_size(size);
-    let stroke = (base_stroke * (eff / PROGRESS_RING_SIZE))
+    let scale = eff / PROGRESS_RING_SIZE;
+    let stroke = (base_stroke * scale)
         .max(PROGRESS_RING_MIN_STROKE)
         .min(eff * 0.45);
     let center = eff * 0.5;
-    let radius = ((eff - stroke) * 0.5 - PROGRESS_RING_AA_MARGIN).max(0.5);
+    let max_safe_radius = ((eff - stroke) * 0.5 - PROGRESS_RING_AA_MARGIN).max(0.5);
+    let radius = (base_radius * scale).min(max_safe_radius).max(0.5);
     (center, radius, stroke)
 }
 
 /// Computes the scaled stroke width (`3.0px` at `32px`) and arc radius (`14.0px` at `32px`)
-/// for an indeterminate `ProgressRing`.
+/// for an indeterminate `ProgressRing` (`ProgressRingIndeterminate.cpp:150,166,192,299`).
 #[inline]
 fn ring_metrics(size: f32) -> (f32, f32, f32) {
-    ring_metrics_for_stroke(size, PROGRESS_RING_BASE_STROKE)
+    ring_metrics_for_spec(
+        size,
+        PROGRESS_RING_INDETERMINATE_BASE_RADIUS,
+        PROGRESS_RING_BASE_STROKE,
+    )
 }
 
-/// Computes the scaled stroke width (`2.655px` at `32px`) and arc radius (`~14.17px` at `32px`)
+/// Computes the scaled stroke width (`2.655px` at `32px`) and arc radius (`14.16px` at `32px`)
 /// for a determinate `ProgressRing` (`ProgressRingDeterminate.cpp:163,194,197`).
 #[inline]
 fn determinate_ring_metrics(size: f32) -> (f32, f32, f32) {
-    ring_metrics_for_stroke(size, PROGRESS_RING_DETERMINATE_BASE_STROKE)
+    ring_metrics_for_spec(
+        size,
+        PROGRESS_RING_DETERMINATE_BASE_RADIUS,
+        PROGRESS_RING_DETERMINATE_BASE_STROKE,
+    )
+}
+
+/// Evaluates the crisp zero-sweep cull alpha used by [`progress_ring_indeterminate`].
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline]
+fn indeterminate_ring_alpha(sweep_rad: f32) -> f32 {
+    if sweep_rad <= INDETERMINATE_RING_CULL_LO {
+        0.0
+    } else if sweep_rad >= INDETERMINATE_RING_CULL_HI {
+        1.0
+    } else {
+        (sweep_rad - INDETERMINATE_RING_CULL_LO)
+            / (INDETERMINATE_RING_CULL_HI - INDETERMINATE_RING_CULL_LO)
+    }
+}
+
+/// Evaluates the crisp `ShapeVisibilityAnimation` alpha used by [`progress_ring`].
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline]
+fn determinate_ring_alpha(sweep_rad: f32) -> f32 {
+    if sweep_rad <= DETERMINATE_RING_VIS_LO {
+        0.0
+    } else if sweep_rad >= DETERMINATE_RING_VIS_HI {
+        1.0
+    } else {
+        (sweep_rad - DETERMINATE_RING_VIS_LO) / (DETERMINATE_RING_VIS_HI - DETERMINATE_RING_VIS_LO)
+    }
 }
 
 /// Computes `(start_rad, end_rad)` for a determinate `ProgressRing` starting at `-90°`.
@@ -701,8 +750,12 @@ pub fn progress_ring(value: impl Fn() -> f64 + 'static, size: f32) -> impl IntoE
     let initial_sweep = initial_end - initial_start;
     let sweep_anim = animated_value(initial_sweep);
     let end_angle = sweep_anim.add(RING_START_ANGLE);
-    // Fade out near zero sweep so `LineCap::Round` never paints a stray dot at `0%`.
-    let arc_alpha = sweep_anim.interpolate(&[0.0, 0.015], &[0.0, 1.0]);
+    // Match WinUI 3 `ProgressRingDeterminate.cpp:292` `ShapeVisibilityAnimation` step at `0.833%`
+    // so `0%` never paints a stray `LineCap::Round` dot and `>= 1%` is 100% solid opaque.
+    let arc_alpha = sweep_anim.interpolate(
+        &[0.0, DETERMINATE_RING_VIS_LO, DETERMINATE_RING_VIS_HI],
+        &[0.0, 0.0, 1.0],
+    );
 
     {
         let value_fn = Rc::clone(&value_fn);
@@ -763,10 +816,14 @@ pub fn progress_ring_indeterminate(size: f32) -> impl IntoElement {
     let start_angle = tail_anim.add(RING_START_ANGLE);
     let end_angle = head_anim.add(RING_START_ANGLE);
     // Match WinUI 3 `ProgressRingIndeterminate.cpp` (`SpriteShape_1` `TrimStart=TrimEnd=0.5`
-    // -> exact `0` sweep at `t = 1.0`, WinComp subpixel cull at `t = 0.0`) so `LineCap::Round`
-    // cleanly winks out at 12:00 instead of leaving a solid stationary dot.
+    // -> exact `0` sweep at `t = 1.0`, full `1.0` foreground opacity on every non-zero frame)
+    // with a crisp zero-sweep cull so `LineCap::Round` cleanly winks out at 12:00 without
+    // fading into a pale grey ghost dot.
     let sweep_anim = head_anim.sub(&tail_anim);
-    let arc_alpha = sweep_anim.interpolate(&[0.0, INDETERMINATE_RING_FADE_SWEEP], &[0.0, 1.0]);
+    let arc_alpha = sweep_anim.interpolate(
+        &[0.0, INDETERMINATE_RING_CULL_LO, INDETERMINATE_RING_CULL_HI],
+        &[0.0, 0.0, 1.0],
+    );
 
     effect(move || {
         if reduce_motion() {
@@ -881,16 +938,24 @@ mod tests {
         assert!((r32 - 14.0).abs() < 1e-6);
         assert!((c32 + r32 + st32 * 0.5 - 31.5).abs() < 1e-5);
 
-        // Determinate 32px: 2.655px stroke, ~14.17px radius (0.5px AA margin).
+        // Determinate 32px: exact ProgressRingDeterminate.cpp 2.655px stroke, 14.16px radius.
         let (dc32, dr32, dst32) = determinate_ring_metrics(0.0);
         assert!((dc32 - 16.0).abs() < 1e-6);
         assert!((dst32 - 2.655).abs() < 1e-5);
-        assert!((dr32 - 14.1725).abs() < 1e-4);
-        assert!((dc32 + dr32 + dst32 * 0.5 - 31.5).abs() < 1e-5);
+        assert!((dr32 - 14.16).abs() < 1e-4);
+        assert!(dc32 + dr32 + dst32 * 0.5 <= 31.5);
 
-        // 64px ring doubles stroke to 6px; tiny 16px ring keeps >= 1.5px stroke & 0.5px margin.
-        let (_, _, st64) = ring_metrics(64.0);
+        // 64px ring scales proportionally (Stretch="fill"): 6px stroke, 28px radius (indet);
+        // 5.31px stroke, 28.32px radius (det).
+        let (c64, r64, st64) = ring_metrics(64.0);
+        assert!((c64 - 32.0).abs() < 1e-6);
         assert!((st64 - 6.0).abs() < 1e-6);
+        assert!((r64 - 28.0).abs() < 1e-5);
+        let (_, dr64, dst64) = determinate_ring_metrics(64.0);
+        assert!((dst64 - 5.31).abs() < 1e-4);
+        assert!((dr64 - 28.32).abs() < 1e-4);
+
+        // Tiny 16px ring keeps >= 1.5px stroke & >= 0.5px AA margin.
         let (c16, r16, st16) = ring_metrics(16.0);
         assert!((st16 - 1.5).abs() < 1e-6);
         assert!(r16 > 0.0);
@@ -1028,12 +1093,62 @@ mod tests {
             );
         }
 
-        // Exact 0 sweep at t = 1.0 (12:00 wink-out) and full alpha once sweep >= 0.04 rad.
+        // Exact 0 sweep at t = 1.0 (12:00 wink-out), crisp cull at t = 0.0/1.0, and full 1.0
+        // solid foreground opacity on every non-zero frame (no pale grey ghost dot!).
+        let (s0, e0) = evaluate_indeterminate_ring(0.0);
         let (s1, e1) = evaluate_indeterminate_ring(1.0);
         assert!((e1 - s1).abs() < 1e-6);
+        assert_eq!(indeterminate_ring_alpha(e0 - s0), 0.0);
+        assert_eq!(indeterminate_ring_alpha(e1 - s1), 0.0);
+        for t in [0.002_f32, 0.01, 0.125, 0.25, 0.5, 0.75, 0.99, 0.998] {
+            let (s, e) = evaluate_indeterminate_ring(t);
+            let sweep = e - s;
+            assert!(
+                sweep > 0.0 && sweep <= PI + 1e-5,
+                "t={t}: sweep {sweep} out of (0, π]"
+            );
+            assert_eq!(
+                indeterminate_ring_alpha(sweep),
+                1.0,
+                "t={t}: non-zero frame must be 100% opaque (no grey ghost fade)"
+            );
+        }
+        // Turnaround angle continuity: 1080° (6π) wraps cleanly back to 0° (12:00).
+        assert!(((s1 - s0) - 3.0 * TAU).abs() < 1e-4);
+        assert_eq!(determinate_ring_alpha(0.0), 0.0);
+        assert_eq!(determinate_ring_alpha(0.01 * TAU), 1.0);
         const {
-            assert!(INDETERMINATE_RING_MIN_SWEEP < INDETERMINATE_RING_FADE_SWEEP);
-            assert!(INDETERMINATE_RING_REDUCED_SWEEP > INDETERMINATE_RING_FADE_SWEEP);
+            assert!(INDETERMINATE_RING_MIN_SWEEP < INDETERMINATE_RING_CULL_LO);
+            assert!(INDETERMINATE_RING_CULL_LO < INDETERMINATE_RING_CULL_HI);
+            assert!(INDETERMINATE_RING_REDUCED_SWEEP > INDETERMINATE_RING_CULL_HI);
+        }
+    }
+
+    #[test]
+    fn cubic_bezier_solver_is_monotonic_and_matches_winui3_curves() {
+        for &(x1, y1, x2, y2) in &[INDETERMINATE_BAR_EASING, INDETERMINATE_RING_EASING] {
+            assert_eq!(solve_cubic_bezier(x1, y1, x2, y2, 0.0), 0.0);
+            assert_eq!(solve_cubic_bezier(x1, y1, x2, y2, 1.0), 1.0);
+            let mut prev = -1.0_f32;
+            for i in 0..=100 {
+                let p = i as f32 / 100.0;
+                let y = solve_cubic_bezier(x1, y1, x2, y2, p);
+                assert!(y >= prev - 1e-5, "non-monotonic at p={p}: {y} < {prev}");
+                prev = y;
+            }
+        }
+        // Symmetric ProgressBar spline (0.4, 0.0, 0.6, 1.0): f(0.5) = 0.5, f(1-p) = 1 - f(p).
+        let (bx1, by1, bx2, by2) = INDETERMINATE_BAR_EASING;
+        assert!((solve_cubic_bezier(bx1, by1, bx2, by2, 0.5) - 0.5).abs() < 1e-4);
+        for p in [0.1_f32, 0.25, 0.375] {
+            let a = solve_cubic_bezier(bx1, by1, bx2, by2, p);
+            let b = solve_cubic_bezier(bx1, by1, bx2, by2, 1.0 - p);
+            assert!((a + b - 1.0).abs() < 1e-4);
+        }
+        // ProgressRing Lottie spline (0.167, 0.167, 0.833, 0.833) lies on y = x.
+        let (rx1, ry1, rx2, ry2) = INDETERMINATE_RING_EASING;
+        for p in [0.1_f32, 0.25, 0.5, 0.75, 0.9] {
+            assert!((solve_cubic_bezier(rx1, ry1, rx2, ry2, p) - p).abs() < 1e-4);
         }
     }
 
