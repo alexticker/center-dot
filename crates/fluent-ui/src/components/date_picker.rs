@@ -16,7 +16,7 @@
 //!   `SurfaceStrokeColorFlyoutBrush` outline + `32dp` elevation shadow ([`THEME_SHADOW_32`]),
 //!   `on_press_outside` & `Esc` dismiss with focus restore:
 //!   - `44px` header row with clickable `CalendarViewHeaderButton` (`YYYY年M月` in Month mode,
-//!     `YYYY年` in Year mode, disabled `YYYY - YYYY` in Decade mode; `BodyStrong` SemiBold,
+//!     `YYYY年` in Year mode, disabled `YYYY - YYYY` in Decade mode; `BodyStrong` Medium,
 //!     `ControlCornerRadius = 4px`, `SubtleFillColorSecondary`/`Tertiary` hover/press,
 //!     `TextFillColorDisabled` when disabled in Decade mode) and `32×32` subtle prev/next
 //!     scope buttons (`CaretUpSolid8` / `CaretDownSolid8`, stepping ±1 month / ±1 year / ±1
@@ -1027,17 +1027,8 @@ fn elevation_shadows(elev: FluentElevation) -> [BoxShadow; 2] {
     ]
 }
 
-#[inline]
-fn is_activate_key(ev: &KeyEvent) -> bool {
-    !ev.repeat
-        && !ev.modifiers.ctrl
-        && !ev.modifiers.alt
-        && !ev.modifiers.cmd
-        && (ev.key.as_ref() == "Enter" || ev.key.as_ref() == " " || ev.code.as_ref() == "Space")
-}
-
 /// Official WinUI 3 `CalendarView` `HeaderButton` (`HeaderNavigationButtonStyle`):
-/// full-width left-aligned `BodyStrong` SemiBold button (`ControlCornerRadius = 4px`,
+/// full-width left-aligned `BodyStrong` Medium button (`ControlCornerRadius = 4px`,
 /// `SubtleFillColorSecondary` hover, `SubtleFillColorTertiary` press, `TextFillColorDisabled`
 /// when disabled in `Decade` mode).
 fn calendar_header_button(
@@ -1058,14 +1049,11 @@ fn calendar_header_button(
     let enabled_bg = Rc::clone(&enabled);
     let enabled_down = Rc::clone(&enabled);
     let enabled_press = Rc::clone(&enabled);
-    let enabled_key = Rc::clone(&enabled);
-    let on_click = Rc::new(on_click);
-    let on_click_key = Rc::clone(&on_click);
 
     let title = text(move || label())
         .text_size(px(TYPE_BODY_STRONG))
         .line_height(px(LINE_HEIGHT_BODY))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(move || {
             if !enabled_text() {
                 FluentColors::text_disabled()
@@ -1127,11 +1115,6 @@ fn calendar_header_button(
                 on_click();
             }
         })
-        .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) && enabled_key() {
-                on_click_key();
-            }
-        })
         .child(title)
 }
 
@@ -1153,9 +1136,6 @@ fn calendar_nav_button(
     let enabled_bg = Rc::clone(&enabled);
     let enabled_down = Rc::clone(&enabled);
     let enabled_press = Rc::clone(&enabled);
-    let enabled_key = Rc::clone(&enabled);
-    let on_click = Rc::new(on_click);
-    let on_click_key = Rc::clone(&on_click);
 
     let icon = canvas(move || {
         let color = if !enabled_icon() {
@@ -1216,11 +1196,6 @@ fn calendar_nav_button(
         .on_press(move |_: &PressEvent| {
             if enabled_press() {
                 on_click();
-            }
-        })
-        .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) && enabled_key() {
-                on_click_key();
             }
         })
         .child(icon)
@@ -1850,7 +1825,6 @@ pub fn calendar_date_picker(
         );
 
     let toggle_press = Rc::clone(&toggle_open);
-    let toggle_key = Rc::clone(&toggle_open);
     let open_alt_down = Rc::clone(&open_popup);
     let mut trigger = view()
         .element_ref(&trigger_ref)
@@ -1886,11 +1860,7 @@ pub fn calendar_date_picker(
             toggle_press();
         })
         .on_key_down(move |ev: &KeyEvent| {
-            if is_activate_key(ev) {
-                cancel_suppress_reset_raf();
-                suppress_next_open.replace(false);
-                toggle_key();
-            } else if is_alt_down_key(ev) && !open.get_untracked() {
+            if is_alt_down_key(ev) && !open.get_untracked() {
                 cancel_suppress_reset_raf();
                 suppress_next_open.replace(false);
                 open_alt_down();
@@ -2124,7 +2094,6 @@ pub fn calendar_date_picker(
                 );
             }
 
-            let on_commit_key = Rc::clone(&on_change_for_popup);
             let mut day_rows = view()
                 .w_full()
                 .px(px(CALENDAR_GRID_PAD_X))
@@ -2138,17 +2107,6 @@ pub fn calendar_date_picker(
                             step_active_scope(-1, false);
                         } else if dy > 0.0 {
                             step_active_scope(1, false);
-                        }
-                    }
-                })
-                .on_key_down(move |ev: &KeyEvent| {
-                    if display_mode.get_untracked() == CalendarViewDisplayMode::Month
-                        && is_activate_key(ev)
-                    {
-                        let target = focused_date.get_untracked();
-                        if is_date_selectable(target, min_date, max_date) {
-                            on_commit_key(target);
-                            open.set(false);
                         }
                     }
                 });
@@ -2334,14 +2292,6 @@ pub fn calendar_date_picker(
                             step_active_scope(1, false);
                         }
                     }
-                })
-                .on_key_down(move |ev: &KeyEvent| {
-                    if display_mode.get_untracked() == CalendarViewDisplayMode::Year
-                        && is_activate_key(ev)
-                    {
-                        let target = focused_date.get_untracked();
-                        select_month_and_drill_down(target.year, target.month);
-                    }
                 });
 
             for row in 0..4 {
@@ -2501,14 +2451,6 @@ pub fn calendar_date_picker(
                         } else if dy > 0.0 {
                             step_active_scope(1, false);
                         }
-                    }
-                })
-                .on_key_down(move |ev: &KeyEvent| {
-                    if display_mode.get_untracked() == CalendarViewDisplayMode::Decade
-                        && is_activate_key(ev)
-                    {
-                        let target = focused_date.get_untracked();
-                        select_year_and_drill_down(target.year);
                     }
                 });
 
