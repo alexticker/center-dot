@@ -158,10 +158,9 @@ fn elevation_shadows(elev: FluentElevation) -> [BoxShadow; 2] {
 pub fn flyout_surface(content: impl IntoElement) -> AnyElement {
     view()
         .p(px(STROKE_THIN))
-        .rounded(px(OVERLAY_CORNER_RADIUS))
-        .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
         .child(
             acrylic_in_app_surface(OVERLAY_CORNER_RADIUS, FluentColors::surface_stroke_flyout())
+                .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                 .role(AccessibilityRole::Dialog)
                 .min_w(px(FLYOUT_MIN_WIDTH))
                 .max_w(px(FLYOUT_MAX_WIDTH))

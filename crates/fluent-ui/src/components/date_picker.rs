@@ -2619,8 +2619,6 @@ pub fn calendar_date_picker(
                 .relative()
                 .focusable(true)
                 .p(px(STROKE_THIN))
-                .rounded(px(OVERLAY_CORNER_RADIUS))
-                .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                 .on_key_down(move |ev: &KeyEvent| {
                     if let Some(dir) = parse_mode_switch_key(ev) {
                         let cur_mode = display_mode.get_untracked();
@@ -2680,6 +2678,7 @@ pub fn calendar_date_picker(
                         OVERLAY_CORNER_RADIUS,
                         FluentColors::surface_stroke_flyout(),
                     )
+                    .style_with(|s| s.shadow(elevation_shadows(THEME_SHADOW_32)))
                     .role(AccessibilityRole::Dialog)
                     .w(px(CALENDAR_POPUP_WIDTH))
                     .overflow_hidden()

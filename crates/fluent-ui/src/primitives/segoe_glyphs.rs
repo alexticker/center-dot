@@ -99,9 +99,11 @@ pub enum SegoeGlyph {
     /// `U+EDDC` — `CaretDownSolid8` (`8×8` em-box, `8×6` rounded down caret;
     /// `CalendarView` / `TimePicker` `DateTimePickerFlyout` / `ScrollBar` / `PipsPager` down arrow).
     CaretDownSolid8,
+    /// Accept checkmark glyph (Segoe Fluent Icons `\u{E8FB}`).
+    Accept,
 }
 
-const GLYPH_COUNT: usize = 31;
+const GLYPH_COUNT: usize = 32;
 
 const GLYPH_U_EC8F: &str = "M1.5 4.5C1.5 4.398 1.537 4.311 1.611 4.236L5.707 0.123C5.789 0.041 5.887 0 6 0C6.113 0 6.211 0.041 6.293 0.123L10.389 4.236C10.463 4.311 10.5 4.398 10.5 4.5C10.5 4.602 10.463 4.689 10.389 4.764C10.314 4.838 10.227 4.875 10.125 4.875C10.023 4.875 9.936 4.838 9.861 4.764L6 0.891L2.139 4.764C2.064 4.838 1.977 4.875 1.875 4.875C1.773 4.875 1.686 4.838 1.611 4.764C1.537 4.689 1.5 4.602 1.5 4.5ZM1.5 7.5C1.5 7.398 1.537 7.311 1.611 7.236C1.686 7.162 1.773 7.125 1.875 7.125C1.977 7.125 2.064 7.162 2.139 7.236L6 11.109L9.861 7.236C9.936 7.162 10.023 7.125 10.125 7.125C10.227 7.125 10.314 7.162 10.389 7.236C10.463 7.311 10.5 7.398 10.5 7.5C10.5 7.602 10.463 7.689 10.389 7.764L6.293 11.877C6.211 11.959 6.113 12 6 12C5.887 12 5.789 11.959 5.707 11.877L1.611 7.764C1.537 7.689 1.5 7.602 1.5 7.5Z";
 const GLYPH_U_E70E: &str = "M2 10.5C2 10.365 2.049 10.247 2.148 10.148L7.648 4.648C7.747 4.549 7.865 4.5 8 4.5C8.135 4.5 8.253 4.549 8.352 4.648L13.852 10.148C13.951 10.247 14 10.365 14 10.5C14 10.635 13.951 10.753 13.852 10.852C13.753 10.951 13.635 11 13.5 11C13.365 11 13.247 10.951 13.148 10.852L8 5.711L2.852 10.852C2.753 10.951 2.635 11 2.5 11C2.365 11 2.247 10.951 2.148 10.852C2.049 10.753 2 10.635 2 10.5Z";
@@ -169,6 +171,7 @@ impl SegoeGlyph {
         Self::More,
         Self::CaretUpSolid8,
         Self::CaretDownSolid8,
+        Self::Accept,
     ];
 
     /// Unicode PUA codepoint in `SegoeIcons.ttf`.
@@ -205,6 +208,7 @@ impl SegoeGlyph {
             Self::More => '\u{E712}',
             Self::CaretUpSolid8 => '\u{EDDB}',
             Self::CaretDownSolid8 => '\u{EDDC}',
+            Self::Accept => '\u{E8FB}',
         }
     }
 
@@ -242,7 +246,8 @@ impl SegoeGlyph {
             | Self::Contact
             | Self::FavoriteStar
             | Self::FavoriteStarFill
-            | Self::More => 16.0,
+            | Self::More
+            | Self::Accept => 16.0,
         }
     }
 
@@ -280,6 +285,7 @@ impl SegoeGlyph {
             Self::More => GLYPH_U_E712,
             Self::CaretUpSolid8 => GLYPH_U_EDDB,
             Self::CaretDownSolid8 => GLYPH_U_EDDC,
+            Self::Accept => GLYPH_U_E8FB,
         }
     }
 
@@ -417,7 +423,7 @@ mod tests {
     fn all_segoe_glyph_paths_parse_cleanly() {
         use nsh_core::canvas::{PathOp, parse_svg_path};
 
-        assert_eq!(GLYPH_COUNT, 31);
+        assert_eq!(GLYPH_COUNT, 32);
         assert_eq!(SegoeGlyph::ALL.len(), GLYPH_COUNT);
         for (idx, glyph) in SegoeGlyph::ALL.into_iter().enumerate() {
             assert_eq!(glyph as usize, idx);
@@ -525,6 +531,12 @@ mod tests {
         assert_eq!(SegoeGlyph::More.em_box(), 16.0);
         assert_eq!(SegoeGlyph::CaretUpSolid8.em_box(), 8.0);
         assert_eq!(SegoeGlyph::CaretDownSolid8.em_box(), 8.0);
+        assert_eq!(SegoeGlyph::Accept.codepoint(), '\u{E8FB}');
+        assert_eq!(SegoeGlyph::Accept.em_box(), 16.0);
+        assert_eq!(
+            SegoeGlyph::Accept.svg_path_data(),
+            SegoeGlyph::BadgeAccept.svg_path_data()
+        );
     }
 
     #[test]
