@@ -1,15 +1,21 @@
-//! Official Microsoft WinUI 3 `PipsPager` (`PipsPager.xaml` & `PipsPager_themeresources.xaml`).
+//! Official Microsoft WinUI 3 `PipsPager` (`PipsPager.xaml`, `PipsPager_themeresources.xaml`,
+//! and `PipsPager.cpp`).
 //!
 //! Fidelity guarantees:
-//! - Horizontal row (`items_center`, `4px` gap) with optional `20×20px` transparent previous (`◀`
-//!   [`SegoeGlyph::CaretLeftSolid8`]) and next (`▶` [`SegoeGlyph::CaretRightSolid8`]) navigation
-//!   buttons (`8px` glyph mirrored in RTL per `MirroredWhenRightToLeft="True"`,
-//!   `ControlStrongFillColorDefault` resting / `TextFillColorSecondary` hover & press, `0.875`
-//!   press scale per `PipsPagerNavigationButtonScalePressed`, hidden with `PointerEvents::None`
-//!   at the first/last page while preserving centered horizontal alignment).
-//! - Sliding viewport of at most `max_visible_pips` (`5` default when `0`) fixed-slot circular
-//!   pip buttons (`12×12px` hit target, `0px` gap -> `12px` pitch, zero DOM teardown on page
-//!   change):
+//! - Horizontal row (`items_center`, `0px` gap per `PipsPager.xaml:82`) with optional `24×24px`
+//!   transparent previous (`◀` [`SegoeGlyph::CaretLeftSolid8`]) and next (`▶`
+//!   [`SegoeGlyph::CaretRightSolid8`]) navigation buttons (`8px` glyph mirrored in RTL per
+//!   `MirroredWhenRightToLeft="True"`, `ControlStrongFillColorDefault` resting /
+//!   `TextFillColorSecondary` hover & press, `0.875` press scale per
+//!   `PipsPagerNavigationButtonScalePressed`, hidden with `PointerEvents::None` at the first/last
+//!   page while preserving centered horizontal alignment -> exact `108×24 DIP` with 5 visible pips
+//!   and `18 DIP` last-pip-center to next-caret-center).
+//! - Sliding viewport of at most `max_visible_pips` (`5` default when `0`) circular pip buttons
+//!   (`12×24px` hit target per `PipsPagerHorizontalOrientationButtonWidth=12` /
+//!   `Height=24`, `0px` gap -> `12px` pitch):
+//!   - Smooth horizontal GPU `translate_x` window scroll (`DURATION_FAST_MS = 167ms`,
+//!     `FAST_OUT_SLOW_IN`, `0ms` under `reduce_motion()`) inside an `overflow_hidden()` viewport
+//!     matching `PipsPager.cpp:240-252` (`ScrollToCenterOfViewport` with `AnimationDesired(true)`).
 //!   - Exact WinUI 3 `PipsPager_themeresources.xaml` (lines 15–18 & 45–48) brushes:
 //!     - Resting normal & selected pip: `ControlStrongFillColorDefault`
 //!       (`PipsPagerSelectionIndicatorForeground` / `PipsPagerSelectionIndicatorForegroundSelected`).
@@ -28,7 +34,7 @@ use crate::{
     },
     tokens::{
         CONTROL_CORNER_RADIUS, DURATION_FAST_MS, DURATION_FASTER_MS, FAST_OUT_SLOW_IN,
-        FluentColors, SPACE_XS,
+        FluentColors, SPACE_NONE, bezier_easing,
     },
 };
 use nsh_core::{
@@ -42,12 +48,19 @@ use nsh_core::{
 use std::{ops::Range, rc::Rc};
 
 const DEFAULT_MAX_VISIBLE_PIPS: usize = 5;
-const PIPS_ROW_GAP: f32 = SPACE_XS; // 4px
+/// Maximum `page_count` for mounting the full GPU-scrollable pip track (`PipsPager.cpp:240-252`);
+/// larger counts fall back cleanly to fixed sliding slots without unbounded element allocation.
+const MAX_ANIMATED_TRACK_PIPS: usize = 256;
+/// WinUI 3 `PipsPager.xaml:82` (`StackPanel` spacing `0`).
+const PIPS_ROW_GAP: f32 = SPACE_NONE;
 const PIP_STRIP_GAP: f32 = 0.0; // 12px hit target + 0px gap = 12px pitch
-const NAV_BUTTON_SIZE: f32 = 20.0;
+/// WinUI 3 `PipsPagerNavigationButtonWidth = 24`, `Height = 24` (`PipsPager_themeresources.xaml`).
+const NAV_BUTTON_SIZE: f32 = 24.0;
 const NAV_GLYPH_SIZE: f32 = 8.0; // `PipsPagerNavigationButtonFontSize = 8`
 const NAV_PRESS_SCALE: f32 = 0.875; // `PipsPagerNavigationButtonScalePressed = 0.875`
-const PIP_HIT_SIZE: f32 = 12.0;
+/// WinUI 3 `PipsPagerHorizontalOrientationButtonWidth = 12`, `Height = 24`.
+const PIP_HIT_WIDTH: f32 = 12.0;
+const PIP_HIT_HEIGHT: f32 = 24.0;
 const PIP_SELECTED_SIZE: f32 = 6.0; // `PipsPagerSelectedGlyphFontSize = 6`
 const PIP_NORMAL_SIZE: f32 = 4.0; // `PipsPagerNormalGlyphFontSize = 4`
 
@@ -149,8 +162,43 @@ pub(crate) fn pip_foreground(hovered: bool, pressed: bool) -> AdaptiveColor {
     }
 }
 
-/// Renders a transparent `20×20` WinUI 3 `PipsPager` previous/next caret button inside its
-/// reserved `20×20` column slot, collapsing/hiding completely with `PointerEvents::None` when
+/// Computes the horizontal GPU `translate_x` offset (in DIPs) that aligns `window_start` to the
+/// leading edge of the pip viewport (negative in LTR, positive in RTL, `+0.0` at start `0`).
+#[inline]
+pub(crate) fn pip_track_translate_x(window_start: usize, mirrored: bool) -> f32 {
+    if window_start == 0 {
+        return 0.0;
+    }
+    let offset = window_start as f32 * PIP_HIT_WIDTH;
+    if mirrored { offset } else { -offset }
+}
+
+/// Computes the exact horizontal viewport width (`visible_slots * 12.0` DIP) of the pip strip.
+#[inline]
+pub(crate) fn pip_viewport_width(page_count: usize, max_visible_pips: usize) -> f32 {
+    let visible = resolve_max_visible_pips(max_visible_pips).min(page_count);
+    visible as f32 * PIP_HIT_WIDTH
+}
+
+/// Computes the total width of the `PipsPager` (`24 + visible * 12 + 24 = 108` DIP with nav
+/// buttons and 5 visible pips).
+#[cfg(test)]
+#[inline]
+fn pips_pager_total_width(
+    page_count: usize,
+    max_visible_pips: usize,
+    show_nav_buttons: bool,
+) -> f32 {
+    let nav_w = if show_nav_buttons {
+        NAV_BUTTON_SIZE * 2.0 + PIPS_ROW_GAP * 2.0
+    } else {
+        0.0
+    };
+    nav_w + pip_viewport_width(page_count, max_visible_pips)
+}
+
+/// Renders a transparent `24×24` WinUI 3 `PipsPager` previous/next caret button inside its
+/// reserved `24×24` column slot, collapsing/hiding completely with `PointerEvents::None` when
 /// `hidden_memo` is `true`.
 fn nav_button(
     glyph: SegoeGlyph,
@@ -280,10 +328,10 @@ fn nav_button(
 /// Official WinUI 3 horizontal `PipsPager`.
 ///
 /// Renders a sliding window of up to `max_visible_pips` (`5` default when `0`) circular pip
-/// buttons (`12px` pitch) with smooth `4px <-> 6px` GPU scaling, optional `20×20` `◀`/`▶`
-/// navigation buttons (hidden with `PointerEvents::None` at boundary pages),
-/// `Left`/`Right`/`Home`/`End` keyboard navigation, WinUI 3 [`focus_ring`], and UIA `Navigation`
-/// accessibility.
+/// buttons (`12×24` hit boxes, `12px` pitch) with smooth GPU horizontal window-scroll animation
+/// and `4px <-> 6px` dot scaling, optional `24×24` `◀`/`▶` navigation buttons (`0px` gap, hidden
+/// with `PointerEvents::None` at boundary pages), `Left`/`Right`/`Home`/`End` keyboard
+/// navigation, WinUI 3 [`focus_ring`], and UIA `Navigation` accessibility.
 pub fn pips_pager(
     page_count: usize,
     selected_page: impl Fn() -> usize + 'static,
@@ -294,6 +342,7 @@ pub fn pips_pager(
     let (x1, y1, x2, y2) = FAST_OUT_SLOW_IN;
     let max_visible = resolve_max_visible_pips(max_visible_pips);
     let slot_count = max_visible.min(page_count);
+    let viewport_width = pip_viewport_width(page_count, max_visible);
     let current = computed(move || clamp_page(page_count, selected_page()));
     let window = computed(move || visible_pip_window(page_count, current.get(), max_visible));
     let on_change: Rc<dyn Fn(usize)> = Rc::new(on_change);
@@ -395,10 +444,200 @@ pub fn pips_pager(
     let a11y_prev = Rc::clone(&go_prev);
     let a11y_next = Rc::clone(&go_next);
 
-    let mut pips_strip = view()
+    let pips_viewport = if page_count <= MAX_ANIMATED_TRACK_PIPS {
+        let initial_tx =
+            pip_track_translate_x(window.get_untracked().start, mirrored.get_untracked());
+        let track_tx = animated_value(initial_tx);
+        let track_ease = bezier_easing(FAST_OUT_SLOW_IN);
+        let last_tx = signal(initial_tx);
+
+        effect(move || {
+            let target = pip_track_translate_x(window.get().start, mirrored.get());
+            let prev = last_tx.get_untracked();
+            if (target - prev).abs() > 0.01 {
+                last_tx.set(target);
+                if reduce_motion() {
+                    track_tx.set(target);
+                } else {
+                    let _ = track_tx.timing(target, DURATION_FAST_MS, track_ease);
+                }
+            }
+        });
+
+        let mut track = view()
+            .flex_row()
+            .items_center()
+            .gap(px(PIP_STRIP_GAP))
+            .w(px(page_count as f32 * PIP_HIT_WIDTH))
+            .h(px(PIP_HIT_HEIGHT))
+            .flex_shrink(0.0)
+            .bind_translate_x(&track_tx);
+
+        for page_idx in 0..page_count {
+            let hovered = signal(false);
+            let pressed = signal(false);
+            let go_to = Rc::clone(&go_to_page);
+
+            // Clear stale pointer state if a pip scrolls outside the visible viewport.
+            effect(move || {
+                if !window.get().contains(&page_idx) {
+                    hovered.set(false);
+                    pressed.set(false);
+                }
+            });
+
+            let pip_dot = view()
+                .size(px(PIP_SELECTED_SIZE))
+                .rounded_full()
+                .origin_center()
+                .pointer_events(PointerEvents::None)
+                .transition()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FAST_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .scale(move || {
+                    let is_selected = current.get() == page_idx;
+                    let diameter =
+                        pip_dot_diameter_for_state(is_selected, hovered.get(), pressed.get());
+                    diameter / PIP_SELECTED_SIZE
+                })
+                .bg(move || pip_foreground(hovered.get(), pressed.get()));
+
+            let pip_button = view()
+                .w(px(PIP_HIT_WIDTH))
+                .h(px(PIP_HIT_HEIGHT))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focusable(false)
+                .accessible(move || window.get().contains(&page_idx))
+                .role(AccessibilityRole::Button)
+                .label(format_page_label(page_idx, page_count))
+                .accessibility_state(move || {
+                    let is_selected = current.get() == page_idx;
+                    AccessibilityState {
+                        selected: is_selected,
+                        current: is_selected.then_some(AccessibilityCurrent::Page),
+                        ..Default::default()
+                    }
+                })
+                .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    hovered.set(false);
+                    pressed.set(false);
+                })
+                .on_press_down(move |_: &PressEvent| pressed.set(true))
+                .on_press_up(move |_: &PressEvent| pressed.set(false))
+                .on_press(move || go_to(page_idx))
+                .child(pip_dot);
+
+            track = track.child(pip_button);
+        }
+
+        view()
+            .flex_row()
+            .items_center()
+            .justify_start()
+            .w(px(viewport_width))
+            .h(px(PIP_HIT_HEIGHT))
+            .overflow_hidden()
+            .child(track)
+    } else {
+        // Fallback for very large `page_count > MAX_ANIMATED_TRACK_PIPS`: mount only the visible
+        // window slots so arbitrarily large page counts remain O(max_visible) in memory.
+        let render_slots = slot_count.min(MAX_ANIMATED_TRACK_PIPS);
+        let mut track = view()
+            .flex_row()
+            .items_center()
+            .gap(px(PIP_STRIP_GAP))
+            .w(px(render_slots as f32 * PIP_HIT_WIDTH))
+            .h(px(PIP_HIT_HEIGHT))
+            .flex_shrink(0.0);
+
+        for slot_idx in 0..render_slots {
+            let hovered = signal(false);
+            let pressed = signal(false);
+            let go_to = Rc::clone(&go_to_page);
+
+            let pip_dot = view()
+                .size(px(PIP_SELECTED_SIZE))
+                .rounded_full()
+                .origin_center()
+                .pointer_events(PointerEvents::None)
+                .transition()
+                .duration(move || {
+                    if reduce_motion() {
+                        0.0
+                    } else {
+                        DURATION_FAST_MS
+                    }
+                })
+                .ease_bezier(x1, y1, x2, y2)
+                .scale(move || {
+                    let page_idx = window.get().start + slot_idx;
+                    let is_selected = current.get() == page_idx;
+                    let diameter =
+                        pip_dot_diameter_for_state(is_selected, hovered.get(), pressed.get());
+                    diameter / PIP_SELECTED_SIZE
+                })
+                .bg(move || pip_foreground(hovered.get(), pressed.get()));
+
+            let pip_button = view()
+                .w(px(PIP_HIT_WIDTH))
+                .h(px(PIP_HIT_HEIGHT))
+                .flex_shrink(0.0)
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .focusable(false)
+                .role(AccessibilityRole::Button)
+                .label(move || format_page_label(window.get().start + slot_idx, page_count))
+                .accessibility_state(move || {
+                    let is_selected = current.get() == window.get().start + slot_idx;
+                    AccessibilityState {
+                        selected: is_selected,
+                        current: is_selected.then_some(AccessibilityCurrent::Page),
+                        ..Default::default()
+                    }
+                })
+                .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
+                .on_mouse_leave(move |_: &MouseEvent| {
+                    hovered.set(false);
+                    pressed.set(false);
+                })
+                .on_press_down(move |_: &PressEvent| pressed.set(true))
+                .on_press_up(move |_: &PressEvent| pressed.set(false))
+                .on_press(move || {
+                    let page_idx = window.get_untracked().start + slot_idx;
+                    go_to(page_idx);
+                })
+                .child(pip_dot);
+
+            track = track.child(pip_button);
+        }
+
+        view()
+            .flex_row()
+            .items_center()
+            .justify_start()
+            .w(px(render_slots as f32 * PIP_HIT_WIDTH))
+            .h(px(PIP_HIT_HEIGHT))
+            .overflow_hidden()
+            .child(track)
+    };
+
+    // Outer focusable strip (without `overflow_hidden()`) ensures the WinUI 3 keyboard focus ring
+    // renders cleanly around the clipped pip viewport.
+    let pips_strip = view()
         .flex_row()
         .items_center()
-        .gap(px(PIP_STRIP_GAP))
+        .h(px(PIP_HIT_HEIGHT))
         .rounded(px(CONTROL_CORNER_RADIUS))
         .focusable(page_count > 0)
         .focus_visible(focus_ring)
@@ -430,70 +669,8 @@ pub fn pips_pager(
             _ => {}
         })
         .on_focus(move || strip_focused.set(true))
-        .on_blur(move || strip_focused.set(false));
-
-    // Fixed `slot_count` slots stay mounted across window slides so GPU dot scaling animates
-    // cleanly with zero DOM teardown on page change.
-    for slot_idx in 0..slot_count {
-        let hovered = signal(false);
-        let pressed = signal(false);
-        let go_to = Rc::clone(&go_to_page);
-
-        let pip_dot = view()
-            .size(px(PIP_SELECTED_SIZE))
-            .rounded_full()
-            .origin_center()
-            .pointer_events(PointerEvents::None)
-            .transition()
-            .duration(move || {
-                if reduce_motion() {
-                    0.0
-                } else {
-                    DURATION_FAST_MS
-                }
-            })
-            .ease_bezier(x1, y1, x2, y2)
-            .scale(move || {
-                let page_idx = window.get().start + slot_idx;
-                let is_selected = current.get() == page_idx;
-                let diameter =
-                    pip_dot_diameter_for_state(is_selected, hovered.get(), pressed.get());
-                diameter / PIP_SELECTED_SIZE
-            })
-            .bg(move || pip_foreground(hovered.get(), pressed.get()));
-
-        let pip_button = view()
-            .size(px(PIP_HIT_SIZE))
-            .flex_shrink(0.0)
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .focusable(false)
-            .role(AccessibilityRole::Button)
-            .label(move || format_page_label(window.get().start + slot_idx, page_count))
-            .accessibility_state(move || {
-                let is_selected = current.get() == window.get().start + slot_idx;
-                AccessibilityState {
-                    selected: is_selected,
-                    current: is_selected.then_some(AccessibilityCurrent::Page),
-                    ..Default::default()
-                }
-            })
-            .on_mouse_enter(move |_: &MouseEvent| hovered.set(true))
-            .on_mouse_leave(move |_: &MouseEvent| {
-                hovered.set(false);
-                pressed.set(false);
-            })
-            .on_press_down(move |_: &PressEvent| pressed.set(true))
-            .on_press_up(move |_: &PressEvent| pressed.set(false))
-            .on_press(move || {
-                let page_idx = window.get_untracked().start + slot_idx;
-                go_to(page_idx);
-            })
-            .child(pip_dot);
-
-        pips_strip = pips_strip.child(pip_button);
-    }
+        .on_blur(move || strip_focused.set(false))
+        .child(pips_viewport);
 
     let mut root = view()
         .element_ref(&root_ref)
@@ -562,10 +739,32 @@ mod tests {
 
     #[test]
     fn pips_keep_uniform_size_and_compact_pitch_and_hide_boundary_nav() {
-        assert_eq!(PIP_HIT_SIZE + PIP_STRIP_GAP, 12.0);
-        assert_eq!(NAV_BUTTON_SIZE, 20.0);
+        assert_eq!(PIP_HIT_WIDTH + PIP_STRIP_GAP, 12.0);
+        assert_eq!(PIP_HIT_HEIGHT, 24.0);
+        assert_eq!(NAV_BUTTON_SIZE, 24.0);
+        assert_eq!(PIPS_ROW_GAP, 0.0);
         assert_eq!(NAV_GLYPH_SIZE, 8.0);
         assert_eq!(NAV_PRESS_SCALE, 0.875);
+
+        // Exact WinUI 3 `108×24 DIP` geometry (`24 + 5 * 12 + 24 = 108`) & `18 DIP` pip-to-caret.
+        assert_eq!(pip_viewport_width(8, 5), 60.0);
+        assert_eq!(pip_viewport_width(3, 5), 36.0);
+        assert_eq!(pip_viewport_width(0, 5), 0.0);
+        assert_eq!(pips_pager_total_width(8, 5, true), 108.0);
+        assert_eq!(pips_pager_total_width(8, 5, false), 60.0);
+        assert_eq!(
+            PIP_HIT_WIDTH * 0.5 + PIPS_ROW_GAP + NAV_BUTTON_SIZE * 0.5,
+            18.0
+        );
+
+        // Smooth GPU track translation offsets (LTR negative, RTL positive, `+0.0` at start 0).
+        let zero_ltr = pip_track_translate_x(0, false);
+        assert_eq!(zero_ltr, 0.0);
+        assert!(!zero_ltr.is_sign_negative());
+        assert_eq!(pip_track_translate_x(0, true), 0.0);
+        assert_eq!(pip_track_translate_x(1, false), -12.0);
+        assert_eq!(pip_track_translate_x(3, false), -36.0);
+        assert_eq!(pip_track_translate_x(3, true), 36.0);
 
         assert_eq!(pip_dot_diameter(true, false), 6.0);
         assert_eq!(pip_dot_diameter(false, true), 6.0);

@@ -7,23 +7,25 @@
 //!   `EvenOdd` `CardStrokeColorDefault` outer ring (`PersonPictureEllipseStrokeThickness = 1`,
 //!   `PersonPictureEllipseFillStrokeBrush = CardStrokeColorDefaultBrush`) inside a `1px`-padded
 //!   Direct2D canvas so per-primitive AA never flat-clips at the 4 cardinal points.
-//! - Smart UTF-8-safe, zero-intermediate-`Vec` initials extraction ([`extract_initials`]):
-//!   - Strips trailing org/role brackets (`"John Smith (OSG)"` -> `"JS"`, `"张三 (设计)"` ->
-//!     `"张三"`) matching `InitialsGenerator::StripTrailingBrackets`.
+//! - Smart UTF-8-safe, zero-intermediate-`Vec` initials extraction ([`extract_initials`]) matching
+//!   WinUI 3 `InitialsGenerator.cpp`:
+//!   - Strips trailing org/role brackets (`"John Smith (OSG)"` -> `"JS"`) matching
+//!     `InitialsGenerator::StripTrailingBrackets`.
 //!   - Preserves Unicode combining diacritical marks (`"e\u{0301}mile zola"` -> `"E\u{0301}Z"`)
 //!     matching `InitialsGenerator::GetFirstFullCharacter`.
-//!   - Multi-word Latin names -> uppercase first + last initial (`"Alex Ticker"` -> `"AT"`).
-//!   - Single-word Latin names -> uppercase first initial (`"Alex"` -> `"A"`).
-//!   - Pure CJK names -> last 1–2 characters (`"张三"` -> `"张三"`, `"李小明"` -> `"小明"`,
-//!     `"王"` -> `"王"`).
-//!   - Non-initializable RTL / cursive / abugida scripts (Arabic, Hebrew, Devanagari/Indic, Thai,
-//!     Lao per `InitialsGenerator::GetCharacterType`), empty, whitespace/bidi-only, or
-//!     pure-symbol/emoji strings -> empty string, falling back cleanly to a centered, AA-padded
-//!     [`SegoeGlyph::Contact`] (`U+E77B`, `50%` avatar diameter) while preserving the full display
-//!     name for UIA accessibility.
-//! - Default neutral WinUI 3 `PersonPictureEllipseFill` (`#E5E5E5` Light / `#454545` Dark) with
-//!   `FontWeight::NORMAL` initials in `TextFillColorPrimary` (while [`person_picture_with_initials`]
-//!   supports explicit `Option<AdaptiveColor>` overrides for custom colored avatars).
+//!   - Multi-word Latin/standard names -> uppercase first + last initial (`"Alex Ticker"` -> `"AT"`).
+//!   - Single-word Latin/standard names -> uppercase first initial (`"Alex"` -> `"A"`).
+//!   - Non-`Standard` scripts per `InitialsGenerator::GetCharacterType` — `Symbolic` (CJK
+//!     ideographs, Kana, Hangul) and `Glyph` (Arabic, Hebrew, Devanagari/Indic, Thai, Lao) —
+//!     as well as empty, whitespace/bidi-only, or pure-symbol/emoji strings -> empty string,
+//!     falling back cleanly to a centered, AA-padded [`SegoeGlyph::Contact`] (`U+E77B`, `42%`
+//!     avatar diameter per `PersonPicture.cpp:600`) while preserving the full display name for UIA
+//!     accessibility. Callers who explicitly want CJK initials can pass them via
+//!     [`person_picture_with_initials`].
+//! - Default neutral WinUI 3 `PersonPictureEllipseFillThemeBrush`
+//!   (`ControlAltFillColorQuarternary`) with `FontWeight::SEMIBOLD` initials (`PersonPicture.xaml:11`)
+//!   in `TextFillColorPrimary` (while [`person_picture_with_initials`] supports explicit
+//!   `Option<AdaptiveColor>` overrides for custom colored avatars).
 //! - Optional bottom-right [`PresenceStatus`] badge (`~28%` of avatar size, minimum `8px`,
 //!   surrounded by a crisp `2px` `SolidBackgroundFillColorBase` cutout ring with `1px` AA bleed
 //!   pad, centered horizontal bar for `DoNotDisturb`, and hollow `EvenOdd` ring for `Offline`).
@@ -40,7 +42,7 @@ use crate::{
 use nsh_core::{
     AccessibilityRole,
     canvas::FillRule,
-    color::{rgb, rgba},
+    color::rgb,
     element::{AdaptiveColor, FontWeight, IntoReactive, Painter, Reactive, canvas, dark},
     geometry::{Bounds, Point, Size, px},
     prelude::*,
@@ -67,10 +69,11 @@ const MIN_INITIALS_FONT_SIZE: f32 = 10.0;
 /// Minimum compact font size in DIPs for 2-char CJK on small (`24px`) avatars or 3+ char custom
 /// initials so glyph corners never touch the circular border.
 const MIN_COMPACT_INITIALS_FONT_SIZE: f32 = 8.0;
-/// Fallback [`SegoeGlyph::Contact`] ratio (`~50%` of avatar diameter).
-const CONTACT_GLYPH_RATIO: f32 = 0.5;
+/// Fallback [`SegoeGlyph::Contact`] ratio matching WinUI 3 `PersonPicture.cpp:600` (`0.42` of
+/// avatar diameter).
+const CONTACT_GLYPH_RATIO: f32 = 0.42;
 /// Minimum fallback [`SegoeGlyph::Contact`] diameter in DIPs.
-const CONTACT_GLYPH_MIN_SIZE: f32 = 12.0;
+const CONTACT_GLYPH_MIN_SIZE: f32 = 10.0;
 /// Presence indicator dot diameter ratio (`~28%` of avatar diameter, minimum `8px`).
 const PRESENCE_DOT_RATIO: f32 = 0.28;
 /// Minimum presence indicator inner dot diameter in DIPs.
@@ -305,55 +308,34 @@ fn push_upper_cluster(out: &mut String, cluster: &str, single_base_char: bool) {
     }
 }
 
-/// UTF-8-safe, zero-intermediate-`Vec` smart initials extraction matching WinUI 3 / Fluent 2
-/// avatar conventions:
-/// - Strips trailing org/role brackets (`"John Smith (OSG)"` -> `"JS"`, `"张三 (设计)"` -> `"张三"`).
-/// - Non-initializable RTL / cursive / abugida scripts (Arabic, Hebrew, Indic, Thai, Lao),
-///   empty, whitespace/bidi-only, or pure-punctuation/emoji strings return `""` (triggering the
+/// UTF-8-safe, zero-intermediate-`Vec` smart initials extraction matching WinUI 3
+/// `InitialsGenerator.cpp` (`InitialsFromDisplayName`):
+/// - Strips trailing org/role brackets (`"John Smith (OSG)"` -> `"JS"`).
+/// - Non-`Standard` scripts per `InitialsGenerator::GetCharacterType` — `Symbolic` (CJK
+///   ideographs, Kana, Hangul) and `Glyph` (Arabic, Hebrew, Indic, Thai, Lao) — as well as empty,
+///   whitespace/bidi-only, or pure-punctuation/emoji strings return `""` (triggering the
 ///   [`SegoeGlyph::Contact`] silhouette fallback).
-/// - Pure CJK names return the last 1–2 CJK characters (`"张三"` -> `"张三"`, `"李小明"` -> `"小明"`,
-///   `"王"` -> `"王"`).
-/// - Latin / alphabetic multi-word names return the uppercase first initial (preserving combining
+/// - Latin / standard multi-word names return the uppercase first initial (preserving combining
 ///   diacritics) of the first and last word (`"Alex Ticker"` -> `"AT"`,
 ///   `"Alex Middle Ticker"` -> `"AT"`).
-/// - Single-word Latin names return the uppercase first alphanumeric cluster (`"Alex"` -> `"A"`).
+/// - Single-word Latin / standard names return the uppercase first alphanumeric cluster
+///   (`"Alex"` -> `"A"`).
 pub(crate) fn extract_initials(name: &str) -> String {
     let cleaned = strip_trailing_brackets(name);
     if cleaned.is_empty() {
         return String::new();
     }
 
-    let mut has_cjk = false;
-    let mut has_non_cjk_alnum = false;
-    let mut prev_cjk: Option<char> = None;
-    let mut last_cjk: Option<char> = None;
-
     for c in cleaned.chars() {
         if is_ignorable_name_char(c) {
             continue;
         }
-        if is_non_initializable_script(c) {
+        // WinUI 3 `InitialsGenerator.cpp:77,114`: `InitialsFromDisplayName` only generates
+        // initials when `GetCharacterType == CharacterType::Standard`; CJK (`Symbolic`) and
+        // RTL/Indic (`Glyph`) scripts return `""` so the `Contact` silhouette is rendered.
+        if is_non_initializable_script(c) || is_cjk(c) {
             return String::new();
         }
-        if is_cjk(c) {
-            has_cjk = true;
-            prev_cjk = last_cjk;
-            last_cjk = Some(c);
-        } else if c.is_alphanumeric() {
-            has_non_cjk_alnum = true;
-        }
-    }
-
-    // Pure CJK name (e.g. "张三", "李小明", "张 小明"): take the last 1-2 CJK characters.
-    if has_cjk && !has_non_cjk_alnum {
-        let mut out = String::with_capacity(8);
-        if let Some(c) = prev_cjk {
-            out.push(c);
-        }
-        if let Some(c) = last_cjk {
-            out.push(c);
-        }
-        return out;
     }
 
     // First and last non-empty alphanumeric token clusters in a single allocation-free scan.
@@ -438,10 +420,11 @@ fn format_a11y_label(raw: &SharedString, presence: PresenceStatus) -> SharedStri
     }
 }
 
-/// Official WinUI 3 neutral `PersonPictureEllipseFill` (`#E5E5E5` Light / `#454545` Dark).
+/// Official WinUI 3 neutral `PersonPictureEllipseFillThemeBrush` (`PersonPicture_themeresources.xaml:8`):
+/// `ControlAltFillColorQuarternary`.
 #[inline]
 pub(crate) fn default_ellipse_fill() -> AdaptiveColor {
-    AdaptiveColor::new(rgba(0xE5E5E5FF), rgba(0x454545FF))
+    FluentColors::control_alt_quarternary()
 }
 
 /// Deterministic 64-bit FNV-1a hash (stable across Rust toolchains and target platforms).
@@ -698,7 +681,7 @@ fn person_picture_inner(
                 let font_size = initials_font_size(eff_size, initials.as_str());
                 let initials_label = text(initials)
                     .text_size(px(font_size))
-                    .font_weight(FontWeight::NORMAL)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(FluentColors::text_primary())
                     .text_center()
                     .whitespace_nowrap()
@@ -717,7 +700,7 @@ fn person_picture_inner(
 
             let initials_label = text(move || initials.get())
                 .text_size(move || px(font_size.get()))
-                .font_weight(FontWeight::NORMAL)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(FluentColors::text_primary())
                 .text_center()
                 .whitespace_nowrap()
@@ -752,9 +735,10 @@ fn person_picture_inner(
 
 /// Official WinUI 3 `PersonPicture` / Fluent 2 Avatar driven by a user's `display_name`.
 ///
-/// Automatically extracts smart Latin/CJK initials (falling back to [`SegoeGlyph::Contact`] when
-/// empty or non-initializable), uses WinUI 3's neutral `PersonPictureEllipseFill`, and optionally
-/// renders a bottom-right [`PresenceStatus`] badge.
+/// Automatically extracts WinUI 3 `Standard`-script initials (falling back to
+/// [`SegoeGlyph::Contact`] when empty, CJK/symbolic, or non-initializable per
+/// `InitialsGenerator.cpp`), uses WinUI 3's neutral `ControlAltFillColorQuarternary` fill, and
+/// optionally renders a bottom-right [`PresenceStatus`] badge.
 pub fn person_picture(
     display_name: impl IntoReactive<SharedString>,
     size: f32,
@@ -830,12 +814,25 @@ mod tests {
     }
 
     #[test]
-    fn extract_initials_handles_cjk_names_safely() {
-        assert_eq!(extract_initials("张三"), "张三");
-        assert_eq!(extract_initials("李小明"), "小明");
-        assert_eq!(extract_initials("欧阳修远"), "修远");
-        assert_eq!(extract_initials("王"), "王");
-        assert_eq!(extract_initials(" 张 小明 "), "小明");
+    fn extract_initials_returns_empty_for_cjk_matching_winui3() {
+        // WinUI 3 `InitialsGenerator.cpp:77,114`: CJK/Kana/Hangul are `CharacterType::Symbolic`,
+        // so `InitialsFromDisplayName` returns `""` and renders the `Contact` silhouette.
+        assert_eq!(extract_initials("林晓明"), "");
+        assert_eq!(extract_initials("张伟"), "");
+        assert_eq!(extract_initials("张三"), "");
+        assert_eq!(extract_initials("李小明"), "");
+        assert_eq!(extract_initials("欧阳修远"), "");
+        assert_eq!(extract_initials("王"), "");
+        assert_eq!(extract_initials(" 张 小明 "), "");
+        assert_eq!(extract_initials("张三 (设计)"), "");
+        assert_eq!(extract_initials("李小明（产品）"), "");
+        assert_eq!(extract_initials("山田太郎"), "");
+        assert_eq!(extract_initials("김철수"), "");
+        // Explicit CJK initials passed via `person_picture_with_initials` remain supported.
+        assert_eq!(
+            normalize_explicit_initials(&SharedString::new_static(" 晓明 ")).as_str(),
+            "晓明"
+        );
     }
 
     #[test]
@@ -844,8 +841,7 @@ mod tests {
         assert_eq!(extract_initials("Jane Doe [Contractor]"), "JD");
         assert_eq!(extract_initials("Alex {Admin}"), "A");
         assert_eq!(extract_initials("Alex [ENG] (Remote)"), "A");
-        assert_eq!(extract_initials("张三 (设计)"), "张三");
-        assert_eq!(extract_initials("李小明（产品）"), "小明");
+        assert_eq!(extract_initials("Alex (设计)"), "A");
         assert_eq!(extract_initials("(Alex)"), "A");
         assert_eq!(extract_initials("e\u{0301}mile zola"), "E\u{0301}Z");
         assert_eq!(extract_initials("ßeta ßmith"), "SS");
@@ -950,9 +946,12 @@ mod tests {
             Some(FluentColors::status_neutral())
         );
 
+        assert_eq!(CONTACT_GLYPH_RATIO, 0.42);
+        assert_eq!((36.0 * CONTACT_GLYPH_RATIO).round(), 15.0);
+        assert_eq!((48.0 * CONTACT_GLYPH_RATIO).round(), 20.0);
         assert_eq!(
             default_ellipse_fill(),
-            AdaptiveColor::new(rgba(0xE5E5E5FF), rgba(0x454545FF))
+            FluentColors::control_alt_quarternary()
         );
         assert_eq!(initials_font_size(24.0, "A"), 10.0);
         assert_eq!(initials_font_size(24.0, "AT"), 10.0);
