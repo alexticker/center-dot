@@ -49,7 +49,10 @@ fn main() -> std::process::ExitCode {
         ..AppOptions::default()
     };
 
-    let code = run_app(AppSource::Rust(Root::of::<ui::CenterDotApp>()), options);
+    let code = run_app(
+        AppSource::Rust(Root::of::<ui::CenterDotApp>().tokens(fluent_ui::fluent_tokens())),
+        options,
+    );
     overlay.stop();
     code
 }

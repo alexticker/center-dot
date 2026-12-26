@@ -40,4 +40,4 @@ pub use components::{
     toggle_switch, tree_view, tree_view_multi,
 };
 pub use icons::{IconSource, icon, icon_colored, icon_sized, paint_icon};
-pub use tokens::{FLUENT_THEME_JSON, FluentColors, FluentPalette};
+pub use tokens::{FLUENT_THEME_JSON, FluentColors, FluentPalette, fluent_tokens};

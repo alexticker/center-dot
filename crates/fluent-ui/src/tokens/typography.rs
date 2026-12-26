@@ -67,15 +67,46 @@ pub const LINE_HEIGHT_CAPTION_2: f32 = 14.0;
 
 // ── Font Families ────────────────────────────────────────────────────────────
 /// Official Windows 11 UI font family stack.
-pub const FONT_UI: &str = "Segoe UI Variable";
+///
+/// Windows 11 registers `SegUIVar.ttf` under DirectWrite WSS family names
+/// (`"Segoe UI Variable Text"`, `"Segoe UI Variable Small"`, `"Segoe UI Variable Display"`)
+/// rather than `"Segoe UI Variable"`, so `"Segoe UI Variable Text, Segoe UI"` resolves to
+/// `SegUIVar.ttf` on Windows 11 (auto-falling back to `Microsoft YaHei UI` for CJK) and falls
+/// back cleanly to `"Segoe UI"` on Windows 10.
+#[cfg(windows)]
+pub const FONT_UI: &str = "Segoe UI Variable Text, Segoe UI";
+/// Official Windows 11 UI font family stack (non-Windows fallback).
+#[cfg(not(windows))]
+pub const FONT_UI: &str = "Segoe UI Variable, Segoe UI";
 /// Official Windows 11 monospace font family (`DESIGN.md` / Windows Terminal standard).
 pub const FONT_MONO: &str = "Cascadia Code";
 /// Official Windows 11 icon font family.
 pub const FONT_ICONS: &str = "Segoe Fluent Icons";
 
+/// Returns NSH [`nsh_core::element::Tokens`] configured with [`FONT_UI`] as the default
+/// sans-serif font stack (`font-sans`), ensuring all text elements resolve to
+/// `Segoe UI Variable Text` (with automatic DirectWrite CJK fallback) instead of the legacy
+/// `NONCLIENTMETRICS` message font.
+pub fn fluent_tokens() -> nsh_core::element::Tokens {
+    let mut tokens = nsh_core::element::Tokens::default();
+    tokens.set_font(nsh_core::element::FONT_SANS, FONT_UI);
+    tokens
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fluent_tokens_sets_default_sans_font() {
+        let tokens = fluent_tokens();
+        assert_eq!(
+            tokens
+                .font(nsh_core::element::FONT_SANS)
+                .map(|s| s.as_ref()),
+            Some(FONT_UI)
+        );
+    }
 
     #[test]
     fn type_ramp_is_strictly_monotonic() {
